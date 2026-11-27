@@ -28,6 +28,9 @@
 //        in full (the settle's line, the run's summary) while a run with CATCH_UP=off pays the cut win; a failed rating write
 //        goes out again with the same number; CATCH_UP=off sweeps the rows that carry one; the table throwing leaves the run
 //        settling (fail-open)
+//   [5b] a brawl of four (the plan's scripted order, section 6.3): the board's leader wins -- his line is the one of a run
+//        with CATCH_UP=off, bit for bit; the player under his number, second, is raised to his own full (smaller) win; the
+//        two gold players settle the same either way
 //   [9] the soft top tier end to end: a master's promotion lands on the line + 20, a grandmaster's loss under the line lands
 //       150 under it with the receipt's SERIES
 //   [T9] wiring: every settleLine( call of validate.js is a versus line (versusLine / lineMode), every plan row built for a
@@ -286,8 +289,10 @@ const XP0 = () => ({ [v.pid(A)]: { lastWinDay: 0, games: 40, cm: { '1:0': [25, 9
 const LP0 = () => ({ [A]: 4500, [B]: 2400, [E]: 6400, [C]: 5000, [D]: 4800 });
 function play(hash, files, lp, env, script, ros, third) {
   const R2 = ros || [A, B];
-  const S = R2.map((s, seat) => ({ sid: s, d: H.rec(0xB2, 2, hash, seat, 0, false, R2, [0, 0]) }));
-  const R = R2.map((s, seat) => ({ sid: s, d: H.rec(0xB1, 2, hash, seat, seat === 0 ? 1 : 2, seat === 0, R2, [6100, 3000]) }));
+  // the seats finish in seat order (seat 0 first); scores to match
+  const sc = R2.map((s, seat) => 6100 - 900 * seat);
+  const S = R2.map((s, seat) => ({ sid: s, d: H.rec(0xB2, 2, hash, seat, 0, false, R2, R2.map(() => 0)) }));
+  const R = R2.map((s, seat) => ({ sid: s, d: H.rec(0xB1, 2, hash, seat, seat + 1, seat === 0, R2, sc) }));
   const boards = (recs) => H.shardBoards(recs, [{ id: 5, name: 'progress', entries: [] }, { id: RATING, name: 'rating', entries: [] },
     { id: POINTS, name: 'points', entries: Object.keys(lp).map((s) => ({ steamID: s, score: lp[s] })) }, { id: 8, name: 'cp_bank', entries: [] }]);
   const rs = [];
@@ -352,6 +357,19 @@ T('[5] A\'s receipt carries the raised delta (+30) and no SERIES; his row is pub
   const st = JSON.parse(J(m1.last.state)); st.SKILL_FILE[v.pid(A)].cu = 4517;
   const m = second(null, null, st);
   T('[5] 7 under the number: he stops at it (+17: 4510 -> 4527)', settled(m) && J(pointsWrites(m, A)) === J([4527]) && /\[CATCH-UP \+7 toward 4517\]/.test(m.out), J(pointsWrites(m, A)));
+}
+
+// ---- [5b] a brawl of four: the leader wins, the player under his number is second ----
+{
+  const P4 = H.SID(4908);
+  const lp4 = Object.assign({}, lp1, { [P4]: 2500 });
+  const four = (env) => play(0xE104, m1.last.state, lp4, env, null, [E, A, B, P4]);
+  const on = four(), off = four({ CATCH_UP: 'off' });
+  const all = (m) => [E, A, B, P4].map((x) => pointsWrites(m, x));
+  T('[5b] the leader (6400, no deserved points over his own) wins: 6404 with the rule and without; the two gold players the same either way',
+    settled(on) && settled(off) && J(pointsWrites(on, E)) === J([6404]) && J(pointsWrites(off, E)) === J([6404]) && J(pointsWrites(on, B)) === J(pointsWrites(off, B)) && J(pointsWrites(on, P4)) === J(pointsWrites(off, P4)), J([all(on), all(off)]));
+  T('[5b] the player under his number, second of four: his smaller win in full (+11, not +5)', J(pointsWrites(on, A)) === J([4521]) && J(pointsWrites(off, A)) === J([4515]) && /pts 4510\+11->4521 \[CATCH-UP \+6 toward 6400\]/.test(on.out) && !/CATCH-UP/.test(off.out), J([pointsWrites(on, A), pointsWrites(off, A)]));
+  T('[5b] the leader has 1 ranked game in this world (under the games gate): his rating row carries 0', (() => { const w = ratingWrites(on, E); return w.length === 1 && w[0].details[3] === 0 && !('cu' in skillOf(on, E)); })(), J(ratingWrites(on, E)));
 }
 
 // ---- [6] a rating write that failed goes out again with the same int ----
