@@ -176,9 +176,9 @@ const SC = [9000, 100, 7000, 5000];
 const TURN = () => CHARS(4).concat(TD(3, 2, { abs: { 1: [3, 4, 5, 6] } }));
 const turnedTable = (mt, h, o) => {
   o = o || {};
-  const tail = o.tail || TURN;
-  return [settle(mt, h, 0, ROS, { rank: 1, win: 1, scores: SC, tail: tail(0) }), settle(mt, h, 2, ROS, { rank: 2, win: 1, scores: SC, tail: tail(2) }),
-    settle(mt, h, 3, ROS, { rank: (o.rank3 == null ? 3 : o.rank3), win: 1, scores: SC, tail: tail(3) })]
+  const tail = o.tail || TURN, sc = o.scores || SC, up = o.rankUp | 0;   // rankUp: the leaver holds more money than all three (their places among the four move down one)
+  return [settle(mt, h, 0, ROS, { rank: 1 + up, win: 1, scores: sc, tail: tail(0) }), settle(mt, h, 2, ROS, { rank: 2 + up, win: 1, scores: sc, tail: tail(2) }),
+    settle(mt, h, 3, ROS, { rank: (o.rank3 == null ? 3 + up : o.rank3), win: 1, scores: sc, tail: tail(3) })]
     .concat(o.noStarts ? [] : [startRec(mt, h, 0, ROS), startRec(mt, h, 2, ROS), startRec(mt, h, 3, ROS)], (o.noStarts || o.noStartB) ? [] : [startRec(mt, h, 1, ROS)]);
 };
 const STRUCK = /team2 (lone|team) dissent /, FLAGGED = /sanity-flagged|inconsistent\/invalid|rank-conflict/;
@@ -277,6 +277,17 @@ try {
     return out;
   };
   for (const [l, c, d] of baseChecks(base, '[2]')) T(l, c, d);
+  // the leaver's conviction keeps what his own result would have given him, should it come in late (Q228): read with the
+  //   same ranking and the same plan as the settle -- last of four in a brawl, held at -10 (a team loss would be -7)
+  const cvOf = (r, sid, key) => ((r.state.CONFESSIONS_FILE || {})[v.pid(sid) + '|' + key]) || {};
+  T('[2] B\'s conviction keeps the line his own result would have had: last of the four, -10', cvOf(base.r3, B, keyOf(6, H2)).cv === 1 && cvOf(base.r3, B, keyOf(6, H2)).w === -10, J(cvOf(base.r3, B, keyOf(6, H2))));
+  //   ... and a leaver who held the most money when he left would have been first of the four: +30
+  const H2B = 0x946A, RICH = { scores: [9000, 20000, 7000, 5000], rankUp: 1 };
+  const rich = threeRuns(turnedTable(6, H2B, RICH));
+  T('[2] a leaver holding the most money: the three settle as in [2] (places among those who finished), his would-be line is first of four, +30',
+    rich.allOk && J([ptsOf(rich.r3, A), ptsOf(rich.r3, C), ptsOf(rich.r3, D), ptsOf(rich.r3, B)]) === J([2530, 2521, 2521, 2400]) && cvOf(rich.r3, B, keyOf(6, H2B)).w === 30,
+    J([ptsOf(rich.r3, A), ptsOf(rich.r3, C), ptsOf(rich.r3, D), ptsOf(rich.r3, B)]) + ' ' + J(cvOf(rich.r3, B, keyOf(6, H2B))));
+  base.cvOf = cvOf; base.rich = { H2B, RICH };
 
   // ---- [3] old records settle as they did ----
   //   the same money as a team match team B won (C first, D second, A third): no block at all (a build before this) against a
@@ -413,7 +424,15 @@ try {
       const x = threeRuns(turnedTable(6, H2), { script }), r = red(x, 'm');
       return ['[2] goes red -- A takes a team loss', r.some((l) => /A \(stayed, first\)/.test(l)), r.join(' | ').slice(0, 300)];
     });
-    M('the floor whatever the dropped team\'s seats', [['const turnedFloor = !!(turned && turnedOpp >= 0 && lossSide && lossSide.counted);', 'const turnedFloor = !!(turned && turnedOpp >= 0);']], 'j', (script) => {
+    M('the late-result shadow planned as a team match', [['            turned ? { conv: { mask: turned.mask, floor: turnedFloor } } : null));   // O1094: the plan of the settle', '            null));   // O1094: the plan of the settle']], 'o', (script) => {
+      const x = threeRuns(turnedTable(6, H2), { script }), w = base.cvOf(x.r3, B, keyOf(6, H2)).w;
+      return ['[2] goes red -- his would-be line is a team loss', x.allOk && w !== -10 && w != null, String(w)];
+    });
+    M('the late-result shadow ranked by the teams', [['          if (isTeamMt(matchType) && !turned) {   // (O1094: a turned match ranks by money)', '          if (isTeamMt(matchType)) {   // (O1094: a turned match ranks by money)']], 'p', (script) => {
+      const x = threeRuns(turnedTable(6, base.rich.H2B, base.rich.RICH), { script }), w = base.cvOf(x.r3, B, keyOf(6, base.rich.H2B)).w;
+      return ['[2] goes red -- the leaver who held the most is no longer first', x.allOk && w !== 30 && w != null, String(w)];
+    });
+    M('the floor whatever the dropped team\'s seats',[['const turnedFloor = !!(turned && turnedOpp >= 0 && lossSide && lossSide.counted);', 'const turnedFloor = !!(turned && turnedOpp >= 0);']], 'j', (script) => {
       const x = threeRuns(turnedTable(6, H9, { noStartB: true }), { script });
       return ['[9] goes red -- C and D on the floor with a made-up seat across', x.allOk && ptsOf(x.r2, D) === 2521 && ptsOf(x.r2, C) === 2521, J([ptsOf(x.r2, C), ptsOf(x.r2, D)])];
     });
