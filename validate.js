@@ -711,6 +711,133 @@ function eacDropSeats(g) {
   for (const s of Object.keys(votes)) if (votes[s].length >= 2 && votes[s].length * 2 > seen.size) out[s] = votes[s];
   return out;
 }
+// ---- a matchmade 2V2 / 3V3 that turned into a brawl when a random teammate dropped (client KNIFE_O1094, 2026-11-27) ----
+// The client (a remote switch, off when the build ships) turns a quick / ranked 2V2 / 3V3 into a brawl at the end of a
+// round when a teammate who did not queue with his team is gone: the levels left are played as shared levels, no round
+// points any more, and the match ends by each player's own money. The match type stays the team code (it is in the match
+// key: a code that moved mid-match would split the group and lose the leaver his start). What moves is on the settle record:
+//   - a self-describing tail block (magic + version + length, before the 0xE5 signature block; a reader that does not know it
+//     walks past it; it is in no consistency vector and in no signature):
+//       [TD_MAGIC | TD_VER << 8 | TD_LEN << 16, from, mask | extra << 6, absLo, absHi]
+//     from = the round the brawl starts at (-1 = the match stayed a team match); mask = the seats that were gone when the host
+//     judged it (bits 0-5); extra = one more level was played (the match would have ended on that round); absLo / absHi = per
+//     seat (0-2 / 3-5) nine bits, bit L = the seat was not there when level L began. Every team record of a build that knows
+//     the block carries it (mode 1 too: from -1 and the absences); an older build's record has none and reads as ever.
+//   - the rank field (d[6]) of a match that turned is the writer's own place by money, no longer "my team won / lost".
+// Reading (teamDropOf): the match turned when two accounts or more, a strict majority of the key's writers, carry one and the
+//   same (from, mask, extra) -- one account one voice: an account says it when at least one record of his carries the block
+//   with from >= 1 and no record of his says another. Fewer, or a split = the match did not turn: the old rules, with the
+//   teammate shield as the fallback. The verdict is taken ONCE per key, over every record of it, before any lane reads a rank
+//   (groupRecords stamps it; a caller without the stamp -- a unit test, the cap audit's process -- reads the records it holds).
+//   Why first: every lane below reads d[6] as a claim about the teams (team2WinTeamOf). Three players of a 2V2 whose fourth
+//   left, placed 1 / 2 / 3, would read as two claims for team A and one for team B: the honest third struck as a lone
+//   dissenter (Q51). With the verdict in place a turned match has no team claim at all (team2WinTeamOf answers T2_CONV while
+//   nobody refuses), and a record that says "turned" in a key that did not turn makes no team claim either (its rank is a
+//   place: it abstains; the others' claims decide).
+// A refusal (a rank outside the domain: the team gamble that was played before the turn) stays a refusal on every lane.
+// What the block cannot do: it names no leaver and convicts nobody (the absent seats are convicted as ever: no record of
+//   their own), it moves no cap audit (seedcap reads the scores), and one account's block alone is nothing.
+const TD_MAGIC = 0xEB, TD_VER = 1, TD_LEN = 4;   // client result-reporter.js (the companion persist-version-registry face; same values)
+const TD_FROM_MAX = 31, TD_MIN_VOTES = 2, TD_ABS_BITS = 9;
+const T2_CONV = 2;   // team2WinTeamOf: "the writers agree, and it is no team's win" (never a team index: 0 / 1)
+// the block of a team record: null (none, a version this job does not read, cut short, a word out of range, not a team
+//   record), else { from, mask, extra, abs: [nine bits per seat] }. The settle-tail walk of gambleTagOf / eacDropMaskOf.
+function teamDropBlockOf(r) {
+  const d = r && r.d;
+  if (!Array.isArray(d) || d.length < 11) return null;
+  const pc = d[8] | 0, mt = d[2] | 0;
+  if (!isTeamMt(mt) || pc !== 2 * teamSizeOfMt(mt)) return null;
+  let q = 11 + 3 * pc;   // (q: the other tail readers' lines are mutation anchors of their own tests and must stay unique)
+  if (d.length > q && ((d[q] | 0) & ~0x3F) === T2BY_TAG) q++;
+  while (q < d.length) {
+    const h = d[q] | 0, mg = h & 0xff, ver = (h >>> 8) & 0xff, len = (h >>> 16) & 0xff;
+    if (mg === CHAR_MAGIC && len === pc) { q += 1 + Math.ceil(pc / 4); continue; }
+    if (!len) return null;
+    if (mg === TD_MAGIC && ver === TD_VER) {
+      if (len !== TD_LEN || (h >>> 24) || q + TD_LEN >= d.length) return null;
+      const from = d[q + 1] | 0, w = d[q + 2] | 0, lo = d[q + 3] | 0, hi = d[q + 4] | 0, all = (1 << pc) - 1;
+      const mask = w & 0x3F, extra = (w >> 6) & 1;
+      if ((w & ~0x7F) || (mask & ~all)) return null;
+      if (from === -1) { if (w !== 0) return null; }
+      else if (from < 1 || from > TD_FROM_MAX || !mask) return null;
+      const lim = (1 << (3 * TD_ABS_BITS)) - 1;
+      if ((lo & ~lim) || (hi & ~lim)) return null;
+      const abs = [];
+      for (let s = 0; s < 6; s++) {
+        const b = ((s < 3 ? lo : hi) >> (TD_ABS_BITS * (s % 3))) & ((1 << TD_ABS_BITS) - 1);
+        if (s >= pc) { if (b) return null; continue; }
+        abs.push(b);
+      }
+      return { from, mask, extra, abs };
+    }
+    q += 1 + len;
+  }
+  return null;
+}
+// a record's own word: "the match turned into a brawl" (its rank is then a place, not a claim about the teams)
+function teamDropSays(r) { const b = teamDropBlockOf(r); return !!(b && b.from >= 1); }
+// pure: the verdict over the records given -- null, or { from, mask, extra, n: the accounts that say it, of: the accounts }
+function teamDropTally(g) {
+  if (!g || !g.length || !isSubScoreMt(g[0].d[2] | 0)) return null;
+  const by = new Map();
+  for (const r of g) {
+    const w = String(r.steamID != null ? r.steamID : (r.w || ''));
+    if (!by.has(w)) by.set(w, new Set());
+    const b = teamDropBlockOf(r);
+    if (b && b.from >= 1) by.get(w).add(b.from + ':' + b.mask + ':' + b.extra);
+  }
+  const votes = new Map();
+  for (const s of by.values()) if (s.size === 1) { const k = s.values().next().value; votes.set(k, (votes.get(k) | 0) + 1); }
+  for (const [k, n] of votes) {
+    if (n < TD_MIN_VOTES || n * 2 <= by.size) continue;
+    const x = k.split(':').map(Number);
+    return { from: x[0], mask: x[1], extra: x[2], n, of: by.size };
+  }
+  return null;
+}
+// the stamp: a key's verdict, taken once over all of its records (groupRecords, before any lane), remembered per record
+//   object -- a lane's subset of them reads the key's verdict, not the subset's. A WeakMap: the records themselves stay as read.
+const TD_STAMP = new WeakMap();
+function teamDropStamp(g) { const v = teamDropTally(g); for (const r of (g || [])) TD_STAMP.set(r, v); return v; }
+// stamps a key some caller holds whole and that carries no stamp yet (the cap audit's process, a unit caller)
+function teamDropEnsure(g) { if (g && g.length && !g.some((r) => TD_STAMP.has(r))) teamDropStamp(g); }
+// the verdict a set of records is read under: the key's stamp when one of them carries it, else the set's own tally
+function teamDropOf(g) {
+  if (!g || !g.length) return null;
+  for (const r of g) if (TD_STAMP.has(r)) return TD_STAMP.get(r);
+  return teamDropTally(g);
+}
+// the team no seat of which is in the mask (the players a teammate's leave cost nothing: "the other team"), or -1: no
+//   seat named, or seats of both teams
+function teamDropOpp(mt, mask) {
+  const tsz = teamSizeOfMt(mt); let a = 0, b = 0;
+  for (let s = 0; s < 2 * tsz; s++) if (((mask | 0) >> s) & 1) { if (teamOfSeat(s, tsz) === 0) a++; else b++; }
+  return (a && !b) ? 1 : ((b && !a) ? 0 : -1);
+}
+// ---- the teammate who was gone for levels and came back (KNIFE_O1094 section 3.6; a job-only switch, off by default) ----
+// A team match that did not turn (mode 1, a premade's leave, the client's switch off) shields a loser whose teammate has no
+//   record (teamLpPlan leaverSeats). A teammate who was gone for most of the match and came back for the end wrote a record:
+//   no shield, though the loser played the same match a man short. With TEAM_ABS_SHIELD=1 a seat that was not there when
+//   TEAM_ABS_MIN (2: the user's call 2026-11-27) or more levels began -- by a strict majority of the key's writers, two at
+//   least, each account's first block -- counts as a leaver seat for the shield only: nothing of the seat's own player moves
+//   (he is rated at his team's result as he was; no conviction, no fine, no exit rate).
+const TEAM_ABS_SHIELD = process.env.TEAM_ABS_SHIELD === '1';
+const TEAM_ABS_MIN = Math.max(1, Number(process.env.TEAM_ABS_MIN || 2) | 0);
+function teamAbsSeats(g) {
+  const out = [];
+  if (!g || !g.length || !isTeamMt(g[0].d[2] | 0)) return out;
+  const seen = new Set(), votes = {};
+  for (const r of g) {
+    const w = String(r.steamID != null ? r.steamID : (r.w || ''));
+    if (seen.has(w)) continue;
+    seen.add(w);
+    const b = teamDropBlockOf(r);
+    if (!b) continue;
+    b.abs.forEach((bits, s) => { let n = 0; for (let x = bits; x; x >>= 1) n += x & 1; if (n >= TEAM_ABS_MIN) votes[s] = (votes[s] | 0) + 1; });
+  }
+  for (const s of Object.keys(votes)) if (votes[s] >= 2 && votes[s] * 2 > seen.size) out.push(s | 0);
+  return out.sort((x, y) => x - y);
+}
 // the excuses an account still has listed inside the window (the cap's count); nothing is written
 function eacExcuseUsed(leavers, p, now) {
   const e = leavers && leavers[p];
@@ -4558,6 +4685,7 @@ function rejoinNamesSeat(r) {   // a record that names a seat: Q43's T2BY_TAG in
   return (r.d.length > at && ((r.d[at] | 0) & ~0x3F) === T2BY_TAG) || gambleTagOf(r) !== 0;
 }
 function rejoinAsideTeam(g) {
+  teamDropEnsure(g);   // O1094: under the key's verdict (a caller that holds the key unstamped -- the cap audit's process -- stamps it here)
   const ts = teamSizeOfMt(g[0].d[2] | 0);
   const who = (r) => String(r.steamID != null ? r.steamID : (r.w || ''));
   const nOf = (r) => { const p = r.d[8] | 0; return (p >= 1 && p <= 8 && r.d.length >= 10 + p) ? p : 0; };
@@ -6510,17 +6638,23 @@ function teamRankOf(parts) {
 // the group is sanity-flagged, not settled (see sanityFlags). With only one team's writers
 // present their agreed claim decides -- the same trust level as the score vector itself (what
 // present writers agree on), and the absent side is already in the leaver-conviction pipeline.
+// O1094 (teamDropOf, see TD_MAGIC): a match that turned into a brawl carries no claim about the teams -- every rank in it is
+//   its writer's own place. While nobody refuses (a rank outside the domain stays null: the lanes' refusal) the answer is
+//   T2_CONV: "the writers agree", which is all the dissent / set-aside lanes ask of it; the settle reads the verdict itself
+//   and never takes T2_CONV for a team. In a match that did not turn, a record whose own block says it turned abstains.
 function team2WinTeamOf(g) {
   const ts = teamSizeOfMt(g[0].d[2] | 0);
+  const td = teamDropOf(g);
   let win = null;
   for (const r of g) {
     const seat = r.d[5] | 0, rank = r.d[6] | 0;
     if (rank < 1 || rank > 2 * ts) return null;
+    if (td || teamDropSays(r)) continue;   // a place, not a claim
     const w = (rank <= ts) ? teamOfSeat(seat, ts) : (teamOfSeat(seat, ts) ^ 1);
     if (win == null) win = w;
     else if (win !== w) return null;
   }
-  return win;
+  return td ? T2_CONV : win;
 }
 // rank assignment for a derived mode-2 outcome: the winning team takes the {1..ts} block, the
 // losing team {ts+1..2ts}, ordered inside each block by own score (tie -> lower seat) -- the
@@ -13044,6 +13178,7 @@ function groupRecords(recs, opts) {
   const groups = {};
   for (const r of recs) { const m = r.d[3] + '_' + r.d[4] + '_' + r.d[2]; (groups[m] = groups[m] || []).push(r); }
   let consistent = 0, flagged = 0, lone = 0, soloN = 0, common = 0;   // Q438: common = settled on the part both records wrote
+  let turned = 0, turnedSplit = 0;   // O1094: keys read as turned into a brawl / keys where some writer says so without a majority
   const consistentMatches = [], inconsistentGroups = [];
   const nosum = { settle: 0, pending: 0, host: 0 }, nosumHost = [], nosumHeld = [];   // Q68
   const lorph = { settle: 0, hold: 0 };   // Q339
@@ -13051,6 +13186,21 @@ function groupRecords(recs, opts) {
   const ownName = { n: 0 };   // Q436: lone refusals naming only their writer's own team, read as the agreed winner
   for (const m of Object.keys(groups)) {
     const g = groups[m];
+    // O1094: did this 2V2 / 3V3 turn into a brawl? One verdict for the key, over every record of it, before any lane below
+    //   reads a rank as a claim about the teams (see TD_MAGIC)
+    if (isSubScoreMt(g[0].d[2] | 0)) {
+      const td = teamDropStamp(g);
+      if (td) {
+        turned++;
+        console.log('  match=' + m + ': turned into a brawl from round ' + td.from + ' (seat' + (td.mask & (td.mask - 1) ? 's ' : ' ')
+          + [0, 1, 2, 3, 4, 5].filter((s) => (td.mask >> s) & 1).join(',') + ' gone' + (td.extra ? ', one more level played' : '') + '): ' + td.n + ' of ' + td.of
+          + ' writers say so -- ranks read as places, no team claim (O1094)');
+      } else if (g.some(teamDropSays)) {
+        turnedSplit++;
+        console.log('  match=' + m + ': ' + new Set(g.filter(teamDropSays).map((r) => String(r.steamID))).size + ' of ' + new Set(g.map((r) => String(r.steamID))).size
+          + ' writers say the match turned into a brawl, no majority on one reading -- read as a team match, their ranks no team claim (O1094)');
+      }
+    }
     // O93 solo competitive segment (pc=1 endless, guard-signed): one seat = no consensus lane. It enters
     //   the settle loop as its own entry; the loop verifies the signature + owner binding (soloSettle).
     const solos = isEndlessMt(g[0].d[2] | 0) ? g.filter(r => (r.d[8] | 0) === 1) : [];
@@ -13216,7 +13366,7 @@ function groupRecords(recs, opts) {
     + (early.settle ? ' / an early end set aside: ' + early.settle + (early.team ? ' (2V2 / 3V3: ' + early.team + ')' : '') : '')
     + (ownName.n ? ' / a lone refusal naming its own team read as agreed: ' + ownName.n : '')
     + (common ? ' / endless after a dropped connection, settled on the part both wrote: ' + common : '') + ')');
-  return { groups, consistentMatches, inconsistentGroups, consistent, flagged, lone, soloN, nosum, nosumHost, nosumHeld, lorph, early, common, ownName };
+  return { groups, consistentMatches, inconsistentGroups, consistent, flagged, lone, soloN, nosum, nosumHost, nosumHeld, lorph, early, common, ownName, turned, turnedSplit };
 }
 
 async function main() {
@@ -14307,6 +14457,7 @@ async function main() {
   RUN.lorph = gr.lorph.settle + ' / ' + gr.lorph.hold;   // Q339
   RUN.earlySetAside = gr.early.settle;   // Q414
   RUN.earlyT2 = gr.early.team; RUN.t2OwnName = gr.ownName.n;   // Q436
+  RUN.teamDropKeys = gr.turned; RUN.teamDropSplit = gr.turnedSplit;   // O1094 (this run's keys, settled or not)
   RUN.endlessCommon = gr.common | 0;   // Q438
 
   // start/settle cross-check runs BEFORE the early returns: the very scenario it exists for
