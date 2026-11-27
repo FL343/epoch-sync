@@ -415,8 +415,8 @@ try {
   // ---- [8] the teammate gone for two levels who came back ----
   {
     const H8 = 0x9468, SC8 = [6000, 900, 7000, 5000];
-    const full = (h, tail) => [settle(6, h, 0, ROS, { rank: 3, scores: SC8, tail: tail() }), settle(6, h, 1, ROS, { rank: 4, scores: SC8, tail: tail() }),
-      settle(6, h, 2, ROS, { rank: 1, win: 1, scores: SC8, tail: tail() }), settle(6, h, 3, ROS, { rank: 2, win: 1, scores: SC8, tail: tail() })].concat([0, 1, 2, 3].map((s) => startRec(6, h, s, ROS)));
+    const full = (h, tail, mt) => [settle(mt || 6, h, 0, ROS, { rank: 3, scores: SC8, tail: tail() }), settle(mt || 6, h, 1, ROS, { rank: 4, scores: SC8, tail: tail() }),
+      settle(mt || 6, h, 2, ROS, { rank: 1, win: 1, scores: SC8, tail: tail() }), settle(mt || 6, h, 3, ROS, { rank: 2, win: 1, scores: SC8, tail: tail() })].concat([0, 1, 2, 3].map((s) => startRec(mt || 6, h, s, ROS)));
     const two = (recs, env, script) => { const r1 = runCron(boardsWith(recs), null, env, script); const r2 = runCron(boardsWith(recs), advance(r1.state, FLOOR + 1000), env, script); return { r1, r2, ok: r1.code === 0 && r2.code === 0 }; };
     const GONE2 = () => CHARS(4).concat(TD(-1, 0, { abs: { 1: [2, 3] } })), GONE1 = () => CHARS(4).concat(TD(-1, 0, { abs: { 1: [2] } }));
     const c8 = two(full(H8, NOBLOCK)), off = two(full(H8, GONE2)), on = two(full(H8, GONE2), { TEAM_ABS_SHIELD: '1' }), one = two(full(H8, GONE1), { TEAM_ABS_SHIELD: '1' });
@@ -428,7 +428,28 @@ try {
     T('[8] the run summary: the shield counted once with the switch on, never with it off or without a block', J(sumRow(on.r2)) === '[0,0,0,0,1]' && J(sumRow(off.r2)) === '[0,0,0,0,0]' && J(sumRow(c8.r2)) === '[0,0,0,0,0]', J([sumRow(on.r2), sumRow(off.r2), sumRow(c8.r2)]));
     T('[8] the switch on: the ratings, XP and CP writes are the control\'s (the shield is in the points plan only)', [5, 6, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(on.r2, id, s)) === J(writesFor(c8.r2, id, s)))));
     T('[8] the switch on, gone for one level only: no shield', one.ok && J(pts(one)) === J(pts(c8)) && !/team-absent/.test(one.r2.out), J(pts(one)));
+    // mode 1 (the ranked team brawl, code 4: the winner by money) carries the block too and takes the same shield
+    const c4 = two(full(H8 + 2, NOBLOCK, 4)), off4 = two(full(H8 + 2, GONE2, 4)), on4 = two(full(H8 + 2, GONE2, 4), { TEAM_ABS_SHIELD: '1' });
+    T('[8] mode 1 (code 4): control -7 / -7 / +21 / +21; the switch off = the control byte for byte; on = A shielded -2, B -7 as he was',
+      c4.ok && off4.ok && on4.ok && processedOf(c4.r2).has(keyOf(4, H8 + 2)) && J(pts(c4)) === J([2493, 2493, 2521, 2521])
+      && [5, 6, 7, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(off4.r2, id, s)) === J(writesFor(c4.r2, id, s))))
+      && J(pts(on4)) === J([2498, 2493, 2521, 2521]) && /team-absent [^\n]*seat 1 gone/.test(on4.r2.out) && J(sumRow(on4.r2)) === '[0,0,0,0,1]' && J(sumRow(off4.r2)) === '[0,0,0,0,0]', J([pts(c4), pts(off4), pts(on4)]));
     base.abs = { full, two, GONE2, c8 };
+  }
+
+  // ---- [13] two say "turned", two teammates strip the block and claim their own team: a conflict, nobody settles ----
+  {
+    const H13 = 0x946D;
+    const SAYS = () => CHARS(4).concat(TD(3, 8)), BARE = () => CHARS(4);   // A and B: turned, seat 3 gone; C and D: no block, "team B won"
+    const recs = [settle(6, H13, 0, ROS, { rank: 1, win: 1, scores: SC, tail: SAYS() }), settle(6, H13, 1, ROS, { rank: 4, scores: SC, tail: SAYS() }),
+      settle(6, H13, 2, ROS, { rank: 1, win: 1, scores: SC, tail: BARE() }), settle(6, H13, 3, ROS, { rank: 2, win: 1, scores: SC, tail: BARE() })].concat([0, 1, 2, 3].map((s) => startRec(6, H13, s, ROS)));
+    const x = threeRuns(recs), all = x.r1.out + x.r2.out + x.r3.out;
+    T('[13] two against two: held as a rank conflict -- not settled, no points or rating write for anybody (the two who stripped the block take nothing)',
+      x.allOk && !processedOf(x.r3).has(keyOf(6, H13)) && /sanity-flagged \[rank-conflict\]/.test(all) && [A, B, C, D].every((s) => writesFor(x.r3, 7, s).length === 0 && writesFor(x.r3, 6, s).length === 0)
+      && /2 of 4 writers say the match turned into a brawl, no majority on one reading -- read as a team match, their ranks against the others' claims: a conflict/.test(all),
+      all.split('\n').filter((l) => /brawl|sanity|dissent/.test(l)).slice(0, 4).join(' | ').slice(0, 500));
+    T('[13] ... nobody is struck as a dissenter; the cost: every writer of such a key takes the usual flag of a rank conflict', [A, B, C, D].every((s) => strikesOf(x.r3, s) === 0) && !STRUCK.test(all) && [A, B, C, D].every((s) => (sigOf(x.r3, s).f | 0) >= 1),
+      J([A, B, C, D].map((s) => [strikesOf(x.r3, s), sigOf(x.r3, s).f | 0])));
   }
 
   // ---- [9] the team that lost a player is not accounted for ----
