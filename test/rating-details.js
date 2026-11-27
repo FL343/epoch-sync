@@ -31,7 +31,9 @@ const J = JSON.stringify;
 console.log('=== the rating row carries the rating the points plan reads (O480) ===');
 // ---- [1] codec ----
 T('[1] ratingDetails = [0xCB, rating, RULES_VER, 0]', J(PP.ratingDetails(1234)) === J([0xCB, 1234, PP.RULES_VER, 0]) && PP.RATING_MAGIC === 0xCB);
-T('[1] round trip', J(PP.ratingDetailsOf(PP.ratingDetails(987))) === J({ rating: 987, rulesVer: PP.RULES_VER }));
+T('[1] round trip (O1093: the 4th int = the deserved points, 0 = none)', J(PP.ratingDetailsOf(PP.ratingDetails(987))) === J({ rating: 987, rulesVer: PP.RULES_VER, des: 0 })
+  && J(PP.ratingDetails(987, 6400)) === J([0xCB, 987, PP.RULES_VER, 6400]) && PP.ratingDetailsOf(PP.ratingDetails(987, 6400)).des === 6400
+  && PP.ratingDetails(987, -5)[3] === 0 && PP.ratingDetailsOf([0xCB, 987, 2]).des === 0 && PP.ratingDetailsOf([0xCB, 987, 2, -9]).des === 0);
 T('[1] a row from before (no details) decodes to null', PP.ratingDetailsOf([]) === null && PP.ratingDetailsOf(null) === null && PP.ratingDetailsOf(undefined) === null);
 T('[1] another magic decodes to null', PP.ratingDetailsOf([0xC5, 1, 2, 3, 4, 5]) === null && PP.ratingDetailsOf([0xCB, 5]) === null && PP.ratingDetailsOf([0xCD, 1, 2, 3]) === null);
 
@@ -97,8 +99,8 @@ const A = H.SID(4801), B = H.SID(4802), C = H.SID(4803), D = H.SID(4804), E = H.
 // ---- [5] wiring ----
 T('[5] the plan reads rankedRatingOf(skill) at a ranked settle, the writer publishes the same (else the stored display)',
   /const rIn = \(sid, base\) => \{ const rr = rankedNow \? rankedRatingOf\(skill\[pid\(sid\)\]\) : null;/.test(H.SRC)
-  && /const disp = ts\.displayRating\(c\.mu, c\.sigma\), rr = rankedRatingOf\(skill\[pid\(sid\)\]\);\n\s*const plan = rr \? ts\.displayRating\(rr\.mu, rr\.sigma\) : disp;\n\s*return \{ disp, plan, det: ratingDet\(plan, cuOf\(skill\[pid\(sid\)\]\)\)/.test(H.SRC)
-  && /const disp = ts\.displayRating\(sk\.mu, sk\.sigma\), rr = rankedRatingOf\(sk\);\n\s*const plan = rr \? ts\.displayRating\(rr\.mu, rr\.sigma\) : disp;\n\s*return \{ disp, plan, det: ratingDet\(plan, cuOf\(sk\)\)/.test(H.SRC)   // Q334: a rating write that waits, from the skill state (O1093: both through ratingDet, the deserved points on the 4th int -- test/catch-up.js)
+  && /const disp = ts\.displayRating\(c\.mu, c\.sigma\), rr = rankedRatingOf\(skill\[pid\(sid\)\]\);\n\s*const plan = rr \? ts\.displayRating\(rr\.mu, rr\.sigma\) : disp;\n\s*return \{ disp, plan, det: ratingDetails\(plan, cuOf\(skill\[pid\(sid\)\]\)\)/.test(H.SRC)
+  && /const disp = ts\.displayRating\(sk\.mu, sk\.sigma\), rr = rankedRatingOf\(sk\);\n\s*const plan = rr \? ts\.displayRating\(rr\.mu, rr\.sigma\) : disp;\n\s*return \{ disp, plan, det: ratingDetails\(plan, cuOf\(sk\)\)/.test(H.SRC)   // Q334: a rating write that waits, from the skill state (O1093: both carry the deserved points on the 4th int -- test/catch-up.js)
   && /score: disp, scoremethod: 'ForceUpdate', format: 'json' \}, rw\.det\);/.test(H.SRC));
 
 console.log(failN ? ('rating-details: ' + failN + ' FAIL') : 'rating-details: all ok');

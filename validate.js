@@ -44,22 +44,25 @@ const { RULES_VER, LP_MAX, LP_SEG, lpSeg, LP_SEED, seedLp, SOFT_RESET, softReset
   rankedSeatMaskOf, mtSansSeats, seatAppliesLp, anyAppliesLp, guestSeatMaskOf, isGuestSeat, guestSeatOfMain, accountSeatsOf,
   RS_MAGIC, reducedStakesPlan, teamLpPlan, RS_THRESHOLD, RS_UPSET_BONUS, RS_STRONG_UPSET_LOSS, RS_SOLO_VS_TRIO, RS_TRIO_WIN, LEAVER_LP_PENALTY,
   ratingDetails, RECEIPT_F, lpDetailsOf, lpDetails, receiptPush, pulseDetails, PLACEMENT_TARGET, placementOf } = pointsPlan;
-// O1093 SHADOW (companion KNIFE_O1093 section 5 a; catch-up.js): a ranked versus player's deserved points -- the points at the
-//   place of the points board that matches his hidden-rating place -- are computed at the end of a run that settled matches,
-//   for the players whose rating row the run writes; published in the 4th int of that row (a constant 0 before; no reader of
-//   the shipped builds takes it: points-plan.js ratingDetailsOf reads the first three) and kept in his skill entry (`cu`,
-//   absent = none, so the state of a player without one is byte for byte what it was). NO POINTS MOVE BY IT: the settle logs
-//   what the catch-up rule would have added (the log line `catch-up (shadow)`), nothing more. The rule itself comes with
-//   points-plan.js RULES_VER 3 and the client build that carries the same file. points-plan.js is untouched here on purpose
-//   (the companion repo holds a byte-locked copy of it): the 4th int is patched onto ratingDetails() below.
-//   CATCH_UP=off: nothing computed, nothing published (the int stays 0), a `cu` is dropped at its player's next rating write.
+// O1093 skill catch-up (companion KNIFE_O1093 sections 3.1 / 5; catch-up.js builds the table, points-plan.js catchUpOf is the
+//   rule): a ranked versus player's deserved points -- the points at the place of the points board that matches his
+//   hidden-rating place -- are computed at the end of a run that settled matches, for the players whose rating row the run
+//   writes; published in the 4th int of that row (points-plan.js ratingDetails) and kept in his skill entry (`cu`, absent =
+//   none, so the state of a player without one is byte for byte what it was). A ranked settle feeds the plan the `cu` its
+//   run found (cuOf of the skill entry: the table is only refreshed after the run's settles) -- the number the player's
+//   client read off his rating row when the match began, so both ends run the plan on one value.
+//   CATCH_UP=off (the lever without a client build): the settle reads no deserved points (the plan then adds nothing), none
+//   are computed or published, and every rating row still carrying one is written again with 0 at the next run that settles
+//   a match (the sweep at the table's place below), so the clients stop predicting a bonus the job no longer gives. Until a
+//   row is rewritten its player's client may show a bonus for one match that the receipt then corrects.
 //   Fail-open: whatever the table does (a throw, an incomplete board read), the run settles as ever and publishes no new number.
 const catchTab = require('./catch-up.js');
 const CATCH_UP_ON = String(process.env.CATCH_UP || '').toLowerCase() !== 'off';
 // a skill entry's deserved points (0 = none)
 function cuOf(sk) { return (CATCH_UP_ON && sk && Number.isFinite(sk.cu) && sk.cu > 0) ? (sk.cu | 0) : 0; }
-// the rating row's details with the deserved points in the 4th int
-function ratingDet(plan, cu) { const d = ratingDetails(plan); if ((cu | 0) > 0) d[3] = cu | 0; return d; }
+// the mode of a versus points line: the soft top tier of points-plan.js (O1093: every versus settleLine call passes it --
+//   test/catch-up.js scans the call sites; the endless settles go through points-plan.js itself and pass none)
+function versusLine(mode) { return Object.assign({}, mode || {}, { topSoft: true }); }
 // O480 points receipts: the details of every points-board write = the RS reveal slot (rv = this run's flagged outcome { matchHash,
 //   seed, flag, adjDelta, normalDelta }, else the unread reveal already on the row, kept as before) + the receipt ring (the row's
 //   ring with this run's events of the player applied in order: { mh, change, set, clear }, see points-plan.js receiptPush). Every
@@ -5298,7 +5301,7 @@ function lateShadow(rows, x, moved, seeded, plan, mates, placing) {
   const all = rows.concat([x]), n = all.length, alt = plan(all);
   const deltaOf = (r) => {   // the settle's own line (points-plan.js settleLine)
     const cur = r.lp | 0, rs = alt && alt[r.steamID];
-    return settleLine(cur, rs, r.rank | 0, n, { seeded: !!(seeded && seeded.has(r.steamID)), placing: !!(placing && placing.has(r.steamID)) }).nv - cur;
+    return settleLine(cur, rs, r.rank | 0, n, versusLine({ seeded: !!(seeded && seeded.has(r.steamID)), placing: !!(placing && placing.has(r.steamID)) })).nv - cur;
   };
   const g = [];
   for (const r of rows) {
@@ -12614,7 +12617,7 @@ async function main() {
     if (!sk || !Number.isFinite(sk.mu) || !Number.isFinite(sk.sigma)) return null;
     const disp = ts.displayRating(sk.mu, sk.sigma), rr = rankedRatingOf(sk);
     const plan = rr ? ts.displayRating(rr.mu, rr.sigma) : disp;
-    return { disp, plan, det: ratingDet(plan, cuOf(sk)), mu: sk.mu, sigma: sk.sigma };   // O1093: + his deserved points (the 4th int)
+    return { disp, plan, det: ratingDetails(plan, cuOf(sk)), mu: sk.mu, sigma: sk.sigma };   // O1093: + his deserved points (the 4th int)
   };
   // his write of that board waiting for its retry (meant for the board this job writes), or null
   const rowWaiting = (f, sid) => { const e = lpBacklog[pid(String(sid))], w = e && e[f]; return (w && ROW_LB[f] && w.b === ROW_LB[f]) ? w : null; };
@@ -13483,12 +13486,12 @@ async function main() {
         const evs = [];   // O480: one receipt per payment (its match key; a claim queued before O480 carries none)
         for (const p of ps) {
           const so = skillL[p.op] || ts.DEFAULTS;
-          const plan = reducedStakesPlan([{ steamID: sid, seat: 0, mmr, rank: 1, lp: cur }, { steamID: '~' + p.op, seat: 1, mmr: ts.displayRating(so.mu, so.sigma), rank: 2, lp: 0 }], 2, 0, 0);
+          const plan = reducedStakesPlan([{ steamID: sid, seat: 0, mmr, rank: 1, lp: cur, des: cuOf(skillL[pid(sid)]) }, { steamID: '~' + p.op, seat: 1, mmr: ts.displayRating(so.mu, so.sigma), rank: 2, lp: 0 }], 2, 0, 0);   // O1093: his deserved points, as at any settle
           // the settle's own line (points-plan.js settleLine: the winner's row, or lpDelta at place 1 of 2; won either way, so the
           //   series clamp reads a win). O717: the payment is a settled match on his ring like any, so a placement match of the
           //   season settles by its rules (placementMode on the ring before it: the row, his queued receipts, the payments before)
           //   -- for a win only the cap under master can bite.
-          const sl = settleLine(cur, (plan && plan[sid]) || null, 1, 2, placementMode(seasonId, seeded, lpPlan(sid, e ? e.det : null, null, evs).det));
+          const sl = settleLine(cur, (plan && plan[sid]) || null, 1, 2, versusLine(placementMode(seasonId, seeded, lpPlan(sid, e ? e.det : null, null, evs).det)));
           const before = cur;
           cur = sl.nv;
           if (p.m) evs.push({ mh: mhOfKey(p.m), change: cur - before, clear: 0xff,
@@ -15433,7 +15436,7 @@ async function main() {
   };
   // ===== O93 solo competitive segment settle (COMP block above) =====
   //   (soloState is read before the fresh list -- cloud audit Q245)
-  const catchRun = { n: 0, pts: 0, lowN: 0, lowPts: 0 };   // O1093 SHADOW: the lines the catch-up rule would have raised this run and by how much (low: under the floor, counted apart)
+  const catchRun = { n: 0, pts: 0, lowN: 0, lowPts: 0 };   // O1093: the lines the catch-up raised this run and by how much (low: what it would have added under the floor -- shadow only, counted apart)
   const ratingTouched = new Set();   // O103: sids whose competitive run history moved this run (settled segment / conviction) -> their rating row is redone in maintainRating
   const soloGapTick = { seen: {} };   // cloud audit Q428: soloChainPlan opts.gapSettle -- the solo lane's segments open this run, per chain key
   const elpHeldRuns = new Set();   // cloud audit Q433: the competitive runs (chain keys) the solo lane held back from settling this run (elpHoldNote)
@@ -17352,7 +17355,7 @@ async function main() {
           if (pm.placing) { placingNow.add(id); placedN[id] = pm.n | 0; }
         }
       }
-      const lineMode = (id) => ({ seeded: seededNow.has(id), placing: placingNow.has(id) });
+      const lineMode = (id) => versusLine({ seeded: seededNow.has(id), placing: placingNow.has(id) });   // O1093: + the soft top tier
       // repeat-group decay: advance streak memory for the WHOLE consensus roster (writers + leavers)
       //   and fetch each rated player's update weight. Applied to the TrueSkill delta below;
       //   points/XP/CP untouched (real play is not zero-sum -- only rating farming is sealed).
@@ -17463,7 +17466,13 @@ async function main() {
       const rankedNow = !!(lpId && anyLp);   // O716: a mixed table reads every seat's ranked rating (D11; none yet = the stored one, Q160)
       const rIn = (sid, base) => { const rr = rankedNow ? rankedRatingOf(skill[pid(sid)]) : null; return rr ? Object.assign({}, base, { mu: rr.mu, sigma: rr.sigma }) : base; };
       const asPlayed = tsIn.map((t) => rIn(t.id, t));
-      const planIn = tsIn.map((t, i) => ({ steamID: t.id, seat: parts[i].seat | 0, mmr: ts.displayRating(asPlayed[i].mu, asPlayed[i].sigma), rank: t.rank, lp: (lp[t.id] == null ? 0 : lp[t.id]) }));
+      // O1093: + each ranked seat's deserved points as this run found them (points-plan.js catchUpOf; absent = none: the row of before)
+      const planIn = tsIn.map((t, i) => {
+        const row = { steamID: t.id, seat: parts[i].seat | 0, mmr: ts.displayRating(asPlayed[i].mu, asPlayed[i].sigma), rank: t.rank, lp: (lp[t.id] == null ? 0 : lp[t.id]) };
+        const des = (rankedNow && seatLp(t.id)) ? cuOf(skill[pid(t.id)]) : 0;
+        if (des > 0) row.des = des;
+        return row;
+      });
       // O989: a guest's row of the ranked update = his main's ranked rating (the stored one until he has one), a newcomer's uncertainty
       const guestPlayed = guests.map((x, i) => Object.assign({}, guestTs[i], { mu: asPlayed[parts.findIndex((q) => q.steamID === x.main)].mu }));
       const asPlayedG = guestPlayed.length ? asPlayed.concat(guestPlayed) : asPlayed;
@@ -17608,20 +17617,19 @@ async function main() {
           const sl = settleLine(cur, rs, rankX[r.id], nP, lineMode(r.id));
           const d0 = sl.d0, wonLike = sl.won, d = sl.d, nv = sl.nv;
           lp[r.id] = nv; changedLp[r.id] = nv; lpMoved[r.id] = nv - cur;
-          // O1093 SHADOW: what the catch-up rule would have added to this line (his deserved points as the run found them: the
-          //   number his client read off his rating row when the match began). Logged and counted, never applied.
+          // O1093: the catch-up the plan added to this line (rs.catchUp: points-plan.js catchUpOf, from the deserved points this
+          //   run found for him), counted for the run's summary. Under the floor the rule gives nothing: what it WOULD give
+          //   there is still read and counted apart (shadow only -- the numbers a later look at the slow climb under diamond
+          //   wants; nothing is applied).
+          const caught = (rs && rs.catchUp) | 0;
+          if (caught > 0) { catchRun.n++; catchRun.pts += caught; }
           try {
             const desIn = cuOf(skill[pid(r.id)]);
-            if (desIn > 0 && rs) {
-              const seatR = seatOfSid.get(String(r.id)), t0c = premadeTrioAtOf(matchType) - 1;
-              const taxed = guestSeatOfMain(matchType, seatR) >= 0 || (!isTeamMt(matchType) && t0c >= 0 && seatR >= t0c && seatR <= t0c + 2);
-              const sx = catchTab.shadowExtra(rs, cur, desIn, taxed);
-              if (sx.extra > 0) { catchRun.n++; catchRun.pts += sx.extra; }
-              if (sx.low > 0) { catchRun.lowN++; catchRun.lowPts += sx.low; }
-              if (sx.extra > 0 || sx.low > 0) console.log('  catch-up (shadow) ' + c.m + ': ' + plog(r.id) + ' pts ' + cur + ' deserved ' + desIn + ', the win ' + (rs.adjDelta | 0) + ' of ' + (rs.normalDelta | 0)
-                + ' -> the rule would add ' + (sx.extra || sx.low) + (sx.low > 0 ? ' (under ' + catchTab.CATCH_FLOOR + ': not in the rule, counted apart)' : '') + (sx.approx ? ' (a taxed unit: a little high)' : '') + ' -- NOT applied (O1093)');
+            if (desIn > 0 && rs && cur < catchTab.CATCH_FLOOR) {
+              const low = catchTab.shadowExtra(rs, cur, desIn, false).low;
+              if (low > 0) { catchRun.lowN++; catchRun.lowPts += low; }
             }
-          } catch (eC) { ghWarn('catch-up shadow: ' + String((eC && eC.message) || eC).slice(0, 120) + ' -- the line settled as ever'); }
+          } catch (eC) { ghWarn('catch-up shadow (under the floor): ' + String((eC && eC.message) || eC).slice(0, 120) + ' -- the line settled as ever'); }
           // O480: the match's points receipt on his row (what this settle moved, why: reveal flag / series clamp / seeded).
           //   SERIES = a series landing moved the points. A placement match held under the master line (sl.capped, O717) landed
           //   nowhere -- the promotion was taken back by the cap -- so it carries no SERIES: his client reads the same
@@ -17630,7 +17638,9 @@ async function main() {
           noteReceipt(r.id, g[0].d[3] | 0, nv - cur, ((rs && rs.flag) & RECEIPT_F.RS) | (series ? RECEIPT_F.SERIES : 0) | (seededNow.has(r.id) ? RECEIPT_F.SEEDED : 0), 0xff, couchRev);
           if (rs && rs.flag) reveal[r.id] = { matchHash: g[0].d[3] | 0, seed: g[0].d[4] | 0, flag: rs.flag, adjDelta: d, normalDelta: rs.normalDelta };
           lpLine = ' | pts ' + cur + (d >= 0 ? '+' : '') + d + '->' + nv + (rs && rs.flag ? (' [' + (rs.flag === 1 ? 'UPSET' : 'PROTECTED') + ' normal ' + rs.normalDelta + ']') : '')
+            + (caught > 0 ? (' [CATCH-UP +' + caught + ' toward ' + (cuOf(skill[pid(r.id)])) + ']') : '')
             + (series ? (' [SERIES ' + (wonLike ? 'PROMOTED' : 'RELEGATED') + ' from ' + d0 + ']') : '')
+            + (sl.held ? ' [HELD at the top tier\'s line: a protected loss]' : '')
             + (placingNow.has(r.id) ? (' [PLACEMENT ' + ((placedN[r.id] | 0) + 1) + '/' + PLACEMENT_TARGET + (sl.capped ? ', held under master' : '') + ']') : '');
         }
         console.log('  settle ' + c.m + ': ' + plog(r.id) + ' rank' + rankX[r.id] + ' mu' + r.mu.toFixed(2) + ' sigma' + r.sigma.toFixed(2) + ' -> ' + ts.displayRating(r.mu, r.sigma) + lpLine);
@@ -17662,6 +17672,7 @@ async function main() {
           if (confState[hx + '|' + c.m] || t2ex.has(hx)) continue;   // not convicted below
           if (!seatAppliesLp(matchType, x.seat)) continue;   // O716: a quick leaver of a mixed table takes no fine and no points (D9)
           const xr = Object.assign({ steamID: x.steamID }, await planRow(x));
+          { const desX = cuOf(skill[pid(x.steamID)]); if (desX > 0) xr.des = desX; }   // O1093: his would-be line reads his deserved points like any settled line
           // O989: a couch main who left took his guest with him -- with his record there the guest would have played too (his main's rows)
           const gx = guestSeatOfMain(matchType, x.seat) >= 0 ? [{ steamID: guestIdOf((x.seat | 0) + 1), seat: (x.seat | 0) + 1, mmr: xr.mmr, lp: xr.lp }] : [];
           const rk = rankWith(planIn.concat([xr], gx).map((q) => ({ steamID: q.steamID, seat: q.seat | 0, score: scores[q.seat | 0] | 0 })));
@@ -17931,7 +17942,7 @@ async function main() {
     if (!c) return ratingRowOf(skill[pid(sid)]);
     const disp = ts.displayRating(c.mu, c.sigma), rr = rankedRatingOf(skill[pid(sid)]);
     const plan = rr ? ts.displayRating(rr.mu, rr.sigma) : disp;
-    return { disp, plan, det: ratingDet(plan, cuOf(skill[pid(sid)])), mu: c.mu, sigma: c.sigma };   // O1093: + his deserved points (the 4th int)
+    return { disp, plan, det: ratingDetails(plan, cuOf(skill[pid(sid)])), mu: c.mu, sigma: c.sigma };   // O1093: + his deserved points (the 4th int)
   };
   const ratingSids = Object.keys(changed);
   for (const sid of goneHoldList(rowPendingSids('rw', ratingSids), 'rw', changed)) {   // O775: not one answered 27 less than a day ago
@@ -17939,12 +17950,25 @@ async function main() {
     if (ratingRowOf(skill[pid(sid)])) ratingSids.push(sid);
     else { console.log('  rating write of ' + plog(sid) + ': no rating in the skill state -- dropped (Q334)'); rowDrop('rw', sid); }
   }
-  // O1093 SHADOW: the deserved points of the players whose rating row this run writes, from the points board as this run leaves it
+  // O1093: the deserved points of the players whose rating row this run writes, from the points board as this run leaves it
   //   (every row read + this run's settles and seeds) and the hidden rating the plan reads for each row's player. Before the
   //   rows are laid ahead and the state is saved: a rating write that waits is rebuilt from the skill state (ratingRowOf).
+  //   The settles above read the numbers the run found (cuOf at the plan's rows); these are for the matches that begin next.
   if (!PT_MODE && rankedId && lpId) {
     try {
-      if (!CATCH_UP_ON) { for (const sid of ratingSids) { const sk = skill[pid(sid)]; if (sk && sk.cu != null) delete sk.cu; } }
+      if (!CATCH_UP_ON) {
+        // CATCH_UP=off: no number stays -- this run's rating rows, and the row of every player of the points board whose skill
+        //   entry still holds one (written again with 0: his client reads the row when his next match begins)
+        let swept = 0;
+        for (const sid of ratingSids) { const sk = skill[pid(sid)]; if (sk && sk.cu != null) delete sk.cu; }
+        for (const sid of Object.keys(lp)) {
+          const sk = skill[pid(sid)];
+          if (!sk || sk.cu == null) continue;
+          delete sk.cu;
+          if (ratingSids.indexOf(sid) < 0 && ratingRowOf(sk)) { ratingSids.push(sid); swept++; }
+        }
+        if (swept) console.log('catch-up: CATCH_UP=off -- ' + swept + ' rating row(s) that carried deserved points written again with 0 (O1093)');
+      }
       else if (!lpComplete) console.log('catch-up: the points board read was cut short -- no table this run, the deserved points stay as they were (O1093)');
       else if (ratingSids.length) {
         const hiddenOf = (sk) => { const rr = rankedRatingOf(sk) || ((sk && Number.isFinite(sk.mu) && Number.isFinite(sk.sigma)) ? sk : ts.DEFAULTS); return ts.displayRating(rr.mu, rr.sigma); };
@@ -17966,9 +17990,9 @@ async function main() {
           if (d > (lp[sid] | 0)) { pool++; poolPts += d - (lp[sid] | 0); }
         }
         RUN.catchUp = table.n + ' / ' + top + ' / ' + pool + ' / ' + poolPts;
-        console.log('catch-up (shadow): table of ' + table.n + ' points rows; ' + top + ' at ' + catchTab.CATCH_FLOOR + ' and up, ' + pool + ' of them under their deserved points (' + poolPts + ' in all); '
-          + ratingSids.length + ' rating row(s) this run, ' + above + ' published above the points of their player; the rule would have added ' + catchRun.pts + ' to ' + catchRun.n + ' line(s) this run'
-          + (catchRun.lowN ? ', and ' + catchRun.lowPts + ' to ' + catchRun.lowN + ' line(s) under the floor (not in the rule)' : '') + ' -- nothing applied (O1093)');
+        console.log('catch-up: table of ' + table.n + ' points rows; ' + top + ' at ' + catchTab.CATCH_FLOOR + ' and up, ' + pool + ' of them under their deserved points (' + poolPts + ' in all); '
+          + ratingSids.length + ' rating row(s) this run, ' + above + ' published above the points of their player; the rule added ' + catchRun.pts + ' to ' + catchRun.n + ' line(s) this run'
+          + (catchRun.lowN ? '; under the floor it would have added ' + catchRun.lowPts + ' to ' + catchRun.lowN + ' line(s) (not in the rule, nothing applied there)' : '') + ' (O1093)');
       }
     } catch (eC) { ghWarn('catch-up: the table could not be built (' + String((eC && eC.message) || eC).slice(0, 120) + ') -- the deserved points stay as they were'); }
   }

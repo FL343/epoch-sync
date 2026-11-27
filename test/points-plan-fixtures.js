@@ -50,12 +50,12 @@ T('[3] the settle\'s exported rules are the module\'s own (identity)', ['LP_SEG'
 const VSRC = fs.readFileSync(path.join(ROOT, 'validate.js'), 'utf8');
 T('[3] the settle composes its plan and its points line through the module (matchPlan / settleLine; O717: the line\'s mode = lineMode, seeded or a placement match)',
   /const rsPlan = matchPlan\(planIn, matchType, \{/.test(VSRC) && /const sl = settleLine\(cur, rs, rankX\[r\.id\], nP, lineMode\(r\.id\)\);/.test(VSRC)
-  && /const lineMode = \(id\) => \(\{ seeded: seededNow\.has\(id\), placing: placingNow\.has\(id\) \}\);/.test(VSRC)
+  && /const lineMode = \(id\) => versusLine\(\{ seeded: seededNow\.has\(id\), placing: placingNow\.has\(id\) \}\);/.test(VSRC)   // O1093: + the soft top tier of a versus line (test/catch-up.js scans every call site)
   && /return settleLine\(cur, rs, r\.rank \| 0, n, /.test(VSRC));
 // [4]
 {
   const kinds = new Set(doc.cases.map((c) => c.kind));
-  T('[4] all eight kinds present (O991: elpLevel8)', ['match', 'seed', 'leave', 'boundary', 'seat', 'endless', 'placement', 'elpLevel8'].every((k) => kinds.has(k)), [...kinds].join(','));
+  T('[4] all nine kinds present (O991: elpLevel8; O1093: line)', ['match', 'seed', 'leave', 'boundary', 'seat', 'endless', 'placement', 'elpLevel8', 'line'].every((k) => kinds.has(k)), [...kinds].join(','));
   // O991 (ELP v8, plan section 4.1 / T1): the version 8 cases name every version 8 rule the two repos share -- the state, the line /
   //   target (floor), the step (part past the grow phase, R1 / R2, placement + floor), the first level (conversion + cap), the seed,
   //   lambda, the gate, the delta / points line, the v4 row (both ways), the version 8 table, the milestones, the team line

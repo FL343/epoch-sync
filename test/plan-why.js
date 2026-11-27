@@ -4,6 +4,7 @@
 //   [2] FFA with a live trio: the trio's win = trio_tax, a solo's loss = solo_shield (only when it is the binding factor)
 //   [3] team match: weak team won = upset, strong team lost = upset_loss, strong team won = expected, a shielded loser = teammate_left
 //   [4] a fair all-solo FFA has no plan (null), so no label; every label in the golden cases is one of the seven
+//   [6] O1093: a strong side's win raised by the skill catch-up = expected + catch_up (the label follows the number: no raise, no label)
 //   [5] labels never move a number: the same match with why stripped equals the delta fields (adjDelta / flag / normalDelta / won)
 //       of the row; mutation: a swapped label turns [1] red
 const fs = require('fs');
@@ -17,7 +18,7 @@ const T = (label, cond, detail) => { if (cond) ok(label); else bad(label + (deta
 const J = JSON.stringify;
 const load = (src) => { const w = {}; new Function('window', src)(w); return w.POINTS_PLAN; };
 const KNOWN = ['upset', 'mismatch', 'expected', 'upset_loss', 'solo_shield', 'trio_tax', 'teammate_left',
-  'couch_shield', 'couch_tax'];   // O989: a couch pair at the table (the seven above are the labels of every case without a guest seat; a third,
+  'couch_shield', 'couch_tax', 'catch_up'];   // O1093: catch_up = the skill catch-up raised the strong side's win (a part with deserved points; [6])   // O989: a couch pair at the table (the seven above are the labels of every case without a guest seat; a third,
 //   'couch_mult', comes only with a rules-cfg multiplier under 1 -- no golden case runs one: test/guest-seat-settle.js [5] / [8])
 
 function checks(PP) {
@@ -41,6 +42,11 @@ function checks(PP) {
   out.teamExpected = team2 && J(team2.A0.why) === J(['expected']) && J(team2.B0.why) === J(['mismatch']);
   const shield = PP.teamLpPlan(tp(1000, 1000).filter((p) => p.seat !== 3), 6, [0, 0, 0, 0], [3], 0);   // B1 left, B0 shielded
   out.teammateLeft = shield && J(shield.B0.why) === J(['teammate_left']);
+  // [6] O1093: a diamond on the strong side under his deserved points (des on the part) / at them / a team member under his
+  const cu = (des) => PP.reducedStakesPlan([{ steamID: 'S', seat: 0, mmr: 2300, rank: 1, lp: 4500, des }, { steamID: 'W', seat: 1, mmr: 1500, rank: 2, lp: 2400 }], 2).S;
+  const cuTeam = PP.teamLpPlan([{ steamID: 'A0', seat: 0, mmr: 2300, lp: 4500, des: 5200 }, { steamID: 'A1', seat: 1, mmr: 2300, lp: 4500 }, { steamID: 'B0', seat: 2, mmr: 1500, lp: 2400 }, { steamID: 'B1', seat: 3, mmr: 1500, lp: 2400 }], 6, [0, 0, 0, 0], [], 0);
+  out.catchUp = J(cu(6400).why) === J(['expected', 'catch_up']) && cu(6400).catchUp === 20 && J(cu(4500).why) === J(['expected']) && cu(4500).catchUp === undefined
+    && J(cuTeam.A0.why) === J(['expected', 'catch_up']) && J(cuTeam.A1.why) === J(['expected']);
   // [4]
   out.fairNull = PP.reducedStakesPlan([{ steamID: 'A', seat: 0, mmr: 1000, rank: 1, lp: 300 }, { steamID: 'B', seat: 1, mmr: 1100, rank: 2, lp: 300 }], 2) === null;
   return out;
@@ -54,6 +60,7 @@ T('[1] FFA weak side lost = mismatch', c.mismatch);
 T('[1] FFA weak side won = upset', c.upset);
 T('[1] FFA strong side lost = upset_loss (its loss is cut to RS_STRONG_UPSET_LOSS)', c.upsetLoss);
 T('[2] FFA with a live trio: trio win = trio_tax, solo loss = solo_shield', c.trioTax);
+T('[6] a strong side\'s win raised by the catch-up = expected + catch_up; at his deserved points = expected alone (FFA and team)', c.catchUp);
 T('[3] team: weak team won = upset / strong team lost = upset_loss', c.teamUpset);
 T('[3] team: strong team won = expected / weak team lost = mismatch', c.teamExpected);
 T('[3] team: shielded loser = teammate_left', c.teammateLeft);
@@ -72,9 +79,13 @@ T('[4] a fair all-solo FFA has no plan (no label)', c.fairNull);
     P.reducedStakesPlan([{ steamID: 'S', seat: 0, mmr: 1600, rank: 1, lp: 300 }, { steamID: 'W', seat: 1, mmr: 1000, rank: 2, lp: 300 }], 2),
     P.reducedStakesPlan([0, 1, 2].map((s) => ({ steamID: 'T' + s, seat: s, mmr: 1000, rank: 1, lp: 300 })).concat([{ steamID: 'X', seat: 3, mmr: 1000, rank: 4, lp: 300 }]), 2, 0, 1),
     P.teamLpPlan([{ steamID: 'A0', seat: 0, mmr: 1000, lp: 300 }, { steamID: 'A1', seat: 1, mmr: 1000, lp: 300 }, { steamID: 'B0', seat: 2, mmr: 1600, lp: 300 }, { steamID: 'B1', seat: 3, mmr: 1600, lp: 300 }], 6, [0, 0, 0, 0], [], 0),
+    // O1093: the catch-up reads its own flag, never the label -- a raised win stays raised with every label gone
+    P.reducedStakesPlan([{ steamID: 'S', seat: 0, mmr: 2300, rank: 1, lp: 4500, des: 6400 }, { steamID: 'W', seat: 1, mmr: 1500, rank: 2, lp: 2400 }], 2),
+    P.teamLpPlan([{ steamID: 'A0', seat: 0, mmr: 2300, lp: 4500, des: 5200 }, { steamID: 'A1', seat: 1, mmr: 2300, lp: 4500 }, { steamID: 'B0', seat: 2, mmr: 1500, lp: 2400 }, { steamID: 'B1', seat: 3, mmr: 1500, lp: 2400 }], 6, [0, 0, 0, 0], [], 0),
   ];
   const strip = (o) => J(o, (k, v) => (k === 'why' ? undefined : v));
-  T('[5] removing the labels leaves every number of the rows the same', strip(runs(PP)) === strip(runs(noWhy)) && J(runs(noWhy)).indexOf('"expected"') < 0);
+  T('[5] removing the labels leaves every number of the rows the same (O1093: a raised win included -- catchUp 20 with no label left)', strip(runs(PP)) === strip(runs(noWhy)) && J(runs(noWhy)).indexOf('"expected"') < 0
+    && runs(noWhy)[3].S.catchUp === 20 && runs(noWhy)[3].S.adjDelta === 30 && runs(noWhy)[4].A0.catchUp > 0);
   const mut = load(SRC.replace("if (base > 0) why.push('expected');", "if (base > 0) why.push('upset_loss');"));
   const m = checks(mut);
   T('[5] mutation: strong-side win labelled upset_loss -> [1] red', SRC.indexOf("if (base > 0) why.push('expected');") >= 0 && !m.expected);

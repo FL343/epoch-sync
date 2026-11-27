@@ -31,6 +31,18 @@ eq('gold 2121 = outside', boundaryOf(2121), null);
 eq('gold 3880 = promotion band (diamond 4000)', boundaryOf(3880), 'promotion');
 eq('grandmaster 8100 = relegation band', boundaryOf(8100), 'relegation');
 eq('grandmaster 9990 (top tier: no promotion)', boundaryOf(9990), null);
+// O1093: a versus line (topSoft) -- no relegation series in the top tier, every other band as ever
+const SOFT = { topSoft: true };
+eq('versus: grandmaster 8100 = no relegation band', boundaryOf(8100, SOFT), null);
+eq('versus: grandmaster 8000 (on the line) = none', boundaryOf(8000, SOFT), null);
+eq('versus: master 7880 = promotion band as ever', boundaryOf(7880, SOFT), 'promotion');
+eq('versus: master 6120 = relegation band as ever', boundaryOf(6120, SOFT), 'relegation');
+eq('versus: gold 2120 = relegation band as ever', boundaryOf(2120, SOFT), 'relegation');
+eq('versus: a promotion into the top tier lands the line + 20', crosslineDelta(7900, 23, true, SOFT), 120);
+eq('versus: ... a natural delta already past that landing is kept', crosslineDelta(7999, 45, true, SOFT), 45);
+eq('versus: a promotion into master lands the line + 150 as ever', crosslineDelta(5900, 30, true, SOFT), 250);
+eq('versus: a bottom-half finish in the top tier keeps its natural delta (the drop under the line is settleLine\'s)', crosslineDelta(8100, -20, false, SOFT), -20);
+eq('without topSoft (the endless reading): 7900 won -> the line + 150, 8100 lost -> the relegation series', [crosslineDelta(7900, 23, true), crosslineDelta(8100, -20, false)].join(','), '250,-250');
 
 console.log('=== crosslineDelta: promotion series ===');
 // natural swing too small to cross -> forced to next.min+PROMO_LAND

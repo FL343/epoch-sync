@@ -238,11 +238,11 @@ const mutP = (label, pairs) => {
   try { new Function('window', s)(win); } catch (err) { bad('mutation ' + label + ' does not load: ' + err.message); return null; }
   return win.POINTS_PLAN;
 };
-const CLAMP = 'let d = ((plan && plan.flag === 2) || seeded || (placing && !won)) ? d0 : crosslineDelta(cur, d0, won);';
+const CLAMP = 'let d = ((plan && plan.flag === 2) || seeded || (placing && !won)) ? d0 : crosslineDelta(cur, d0, won, soft);';   // O1093: soft = the versus top tier
 {
-  const g1 = mutP('the relegation series kept for placing', [[CLAMP, 'let d = ((plan && plan.flag === 2) || seeded) ? d0 : crosslineDelta(cur, d0, won);']]);
+  const g1 = mutP('the relegation series kept for placing', [[CLAMP, 'let d = ((plan && plan.flag === 2) || seeded) ? d0 : crosslineDelta(cur, d0, won, soft);']]);
   T('[2] mutation: the relegation series kept in a placement match turns [2] red', g1 && relegErrors(g1).length > 0);
-  const g2 = mutP('the promotion series dropped for placing', [[CLAMP, 'let d = ((plan && plan.flag === 2) || seeded || placing) ? d0 : crosslineDelta(cur, d0, won);']]);
+  const g2 = mutP('the promotion series dropped for placing', [[CLAMP, 'let d = ((plan && plan.flag === 2) || seeded || placing) ? d0 : crosslineDelta(cur, d0, won, soft);']]);
   T('[3] mutation: no promotion series in a placement match either turns [3] red', g2 && promoErrors(g2).length > 0);
   const g3 = mutP('no cap', [['if (d > room) { d = room; capped = true; }', 'void room;']]);
   T('[4] mutation: no cap under master turns [4] red (a placement promotes into master)', g3 && capErrors(g3).length > 0);

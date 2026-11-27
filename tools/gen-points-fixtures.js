@@ -35,6 +35,8 @@ const crypto = require('crypto');
 
 const FILE = path.join(__dirname, '..', 'fixtures', 'points-plan', 'cases.json');
 const P = (id, seat, mmr, rank, lp, seeded) => Object.assign({ id, seat, mmr, rank, lp }, seeded ? { seeded: true } : {});
+// O1093: a part with deserved points (the catch-up of points-plan.js reads them)
+const PD = (id, seat, mmr, rank, lp, des) => Object.assign(P(id, seat, mmr, rank, lp), { des });
 // O717: a part in a placement match of the season (settleLine mode.placing); seeded too = the seed settle of a placement
 const PL = (id, seat, mmr, rank, lp, seeded) => Object.assign(P(id, seat, mmr, rank, lp, seeded), { placing: true });
 // O717: a points row's details carrying a receipt ring of these flags, newest first (the reveal slot empty)
@@ -146,6 +148,44 @@ const CASES = [
   { name: 'boundary: 0 (none at the floor)', kind: 'boundary', lp: 0 },
   { name: 'boundary: 8100 (relegation at the grandmaster line)', kind: 'boundary', lp: 8100 },
   { name: 'boundary: 9999 (none at the top)', kind: 'boundary', lp: 9999 },
+  // ---- O1093 the soft top tier of a versus line (topSoft): the banner ----
+  { name: 'boundary, versus: 8100 (no relegation series in the top tier)', kind: 'boundary', lp: 8100, topSoft: true },
+  { name: 'boundary, versus: 8000 (none on the line itself)', kind: 'boundary', lp: 8000, topSoft: true },
+  { name: 'boundary, versus: 7900 (promotion into the top tier as ever)', kind: 'boundary', lp: 7900, topSoft: true },
+  { name: 'boundary, versus: 6100 (relegation under the top tier as ever)', kind: 'boundary', lp: 6100, topSoft: true },
+  { name: 'boundary, versus: 2120 (relegation as ever)', kind: 'boundary', lp: 2120, topSoft: true },
+  // ---- O1093 the soft top tier: one line each, the mode passed as written (kind line: settleLine's whole result) ----
+  { name: 'line, versus: master 7900 top half of 4 -> promoted to the line + 20', kind: 'line', cur: 7900, plan: null, rank: 1, pc: 4, mode: { topSoft: true } },
+  { name: 'line, no topSoft (the endless reading, the boolean mode of before O717): master 7900 top half -> the line + 150', kind: 'line', cur: 7900, plan: null, rank: 1, pc: 4, mode: false },
+  { name: 'line, versus: master 7999 second of 4 -> the line + 20 (not the natural 8007)', kind: 'line', cur: 7999, plan: null, rank: 2, pc: 4, mode: { topSoft: true } },
+  { name: 'line, versus: grandmaster 8100 third of 4 -> the natural -7, no series', kind: 'line', cur: 8100, plan: null, rank: 3, pc: 4, mode: { topSoft: true } },
+  { name: 'line, no topSoft: grandmaster 8100 third of 4 -> the relegation series (7850)', kind: 'line', cur: 8100, plan: null, rank: 3, pc: 4, mode: { seeded: false } },
+  { name: 'line, versus: grandmaster 8020 last of 4 -> 8000, still grandmaster (on the line)', kind: 'line', cur: 8020, plan: null, rank: 4, pc: 4, mode: { topSoft: true } },
+  { name: 'line, versus: grandmaster 8010 last of 4 -> under the line by his own points: lands 7850', kind: 'line', cur: 8010, plan: null, rank: 4, pc: 4, mode: { topSoft: true } },
+  { name: 'line, versus: grandmaster 8003 third of 4 (-7) -> 7850 too', kind: 'line', cur: 8003, plan: null, rank: 3, pc: 4, mode: { topSoft: true } },
+  { name: 'line, versus: grandmaster 8005 a PROTECTED loss of 10 -> held at the line (8000), no landing', kind: 'line', cur: 8005, plan: { adjDelta: -10, flag: 2, normalDelta: -20, won: false }, rank: 4, pc: 4, mode: { topSoft: true } },
+  { name: 'line, no topSoft: grandmaster 8005 a PROTECTED loss of 10 -> 7995 (the reading of before)', kind: 'line', cur: 8005, plan: { adjDelta: -10, flag: 2, normalDelta: -20, won: false }, rank: 4, pc: 4, mode: false },
+  { name: 'line, versus: grandmaster 8300 a win -> natural', kind: 'line', cur: 8300, plan: null, rank: 1, pc: 4, mode: { topSoft: true } },
+  { name: 'line, versus: diamond 5900 top half -> master line + 150 as ever', kind: 'line', cur: 5900, plan: null, rank: 1, pc: 4, mode: { topSoft: true } },
+  { name: 'line, versus: master 6100 bottom half -> the relegation series as ever (5850)', kind: 'line', cur: 6100, plan: null, rank: 4, pc: 4, mode: { topSoft: true } },
+  { name: 'line, versus: a still row in the top tier moves nothing', kind: 'line', cur: 8010, plan: { adjDelta: 0, flag: 0, normalDelta: -20, won: false, still: true }, rank: 4, pc: 4, mode: { topSoft: true } },
+  // ---- O1093 the skill catch-up: a part's deserved points (des) ----
+  { name: 'catch-up: ffa4 mismatch, a diamond wins on the strong side under his deserved points (the full win)', kind: 'match', mt: 2, parts: [PD('a', 0, 2300, 1, 4500, 6400), P('b', 1, 1500, 2, 2400), P('c', 2, 1600, 3, 2600), P('d', 3, 1400, 4, 2000)] },
+  { name: 'catch-up: the same match, 7 points under his deserved points (he stops there)', kind: 'match', mt: 2, parts: [PD('a', 0, 2300, 1, 4500, 4507), P('b', 1, 1500, 2, 2400), P('c', 2, 1600, 3, 2600), P('d', 3, 1400, 4, 2000)] },
+  { name: 'catch-up: the same match, at / over his deserved points (nothing: the row of before)', kind: 'match', mt: 2, parts: [PD('a', 0, 2300, 1, 4500, 4500), P('b', 1, 1500, 2, 2400), P('c', 2, 1600, 3, 2600), PD('d', 3, 1400, 4, 2000, 1500)] },
+  { name: 'catch-up: a platinum under the floor (nothing), second on the strong side', kind: 'match', mt: 2, parts: [PD('a', 0, 2300, 2, 3900, 4500), P('b', 1, 1500, 1, 2400), P('c', 2, 1600, 3, 2600), P('d', 3, 1400, 4, 2000)] },
+  { name: 'catch-up: the strong side loses (the upset loss of before, nothing added)', kind: 'match', mt: 2, parts: [PD('a', 0, 2300, 4, 4500, 6400), P('b', 1, 1500, 1, 2400), P('c', 2, 1600, 2, 2600), P('d', 3, 1400, 3, 2000)] },
+  { name: 'catch-up: a fair match (no plan: the full win already)', kind: 'match', mt: 2, parts: [PD('a', 0, 2300, 1, 4500, 6400), PD('b', 1, 2250, 2, 4700, 5200), P('c', 2, 2200, 3, 4600), P('d', 3, 2100, 4, 4400)] },
+  { name: 'catch-up: the weak side wins with deserved points (the upset, already full)', kind: 'match', mt: 2, parts: [PD('w', 0, 1500, 1, 4500, 6400), P('s', 1, 2300, 2, 5200)] },
+  { name: 'catch-up: two masters and a grandmaster on the strong side of a 6-player brawl (rs 0.15 / 0), each raised to his own full win', kind: 'match', mt: 2, parts: [PD('m', 0, 2400, 1, 6500, 7000), PD('g', 1, 2450, 2, 8100, 8300), PD('x', 2, 2380, 3, 6600, 9000), P('d', 3, 1500, 4, 2000), P('e', 4, 1450, 5, 2100), P('f', 5, 1400, 6, 1900)] },
+  { name: 'catch-up: a pair on the strong side, one member under his deserved points (his own, the other keeps the unit delta)', kind: 'match', mt: ffa(2, 1, 0), parts: [PD('p0', 0, 2300, 1, 4500, 6000), P('p1', 1, 2250, 2, 4600), P('c', 2, 1500, 3, 2500), P('d', 3, 1450, 4, 2400)] },
+  { name: 'catch-up: a trio on the strong side wins (its convoy tax stays: the win at 0.7)', kind: 'match', mt: ffa(2, 0, 1), parts: [PD('t0', 0, 2300, 1, 4500, 6400), P('t1', 1, 2280, 2, 4600), P('t2', 2, 2260, 3, 4400), P('s3', 3, 1500, 4, 2300), P('s4', 4, 1500, 5, 2300), P('s5', 5, 1500, 6, 2300)] },
+  { name: 'catch-up: team 2v2 (mt 6), the strong team wins, one member under his deserved points', kind: 'match', mt: 6, parts: [PD('a0', 0, 2300, 1, 4500, 5200), P('a1', 1, 2250, 2, 4700), P('b2', 2, 1500, 3, 2400), P('b3', 3, 1450, 4, 2300)],
+    team: { scores: [500, 400, 300, 200], leaverSeats: [], winTeam: 0 } },
+  { name: 'catch-up: team 2v2 (mt 6), the strong team loses (nothing added)', kind: 'match', mt: 6, parts: [PD('a0', 0, 2300, 3, 4500, 5200), P('a1', 1, 2250, 4, 4700), P('b2', 2, 1500, 1, 2400), P('b3', 3, 1450, 2, 2300)],
+    team: { scores: [100, 100, 300, 200], leaverSeats: [], winTeam: 1 } },
+  { name: 'catch-up: master 7870 on the strong side, deserved 7900 (30 under: +4 becomes +23, no series -- he began outside the band)', kind: 'match', mt: 2, parts: [PD('a', 0, 2400, 1, 7870, 7900), P('b', 1, 1500, 2, 2400)] },
+  { name: 'catch-up: master 7990 in the promotion band on the strong side (the series lands him on the line + 20 either way)', kind: 'match', mt: 2, parts: [PD('a', 0, 2400, 1, 7990, 8300), P('b', 1, 1500, 2, 2400)] },
   // ---- O716 one queue: which seats move points (the ranked-seat mask) ----
   { name: 'seat: quick brawl (1), no mask = no seat', kind: 'seat', mt: 1 },
   { name: 'seat: old ranked brawl (2), no mask = every seat', kind: 'seat', mt: 2 },
@@ -650,23 +690,27 @@ function onePointsCases(E, SOLO, DUO, TRIO, QUAD, LINES) {
 function replay(PP, c) {
   if (c.kind === 'seed') return PP.seasonSeedLp(c.prev, c.display, c.hasPrev === true);
   if (c.kind === 'leave') return PP.leaverLpPenalty(c.cur, PP.LEAVER_LP_PENALTY);
-  if (c.kind === 'boundary') return PP.boundaryOf(c.lp);
+  if (c.kind === 'boundary') return c.topSoft ? PP.boundaryOf(c.lp, { topSoft: true }) : PP.boundaryOf(c.lp);   // O1093: topSoft = a versus banner
+  if (c.kind === 'line') return PP.settleLine(c.cur, c.plan, c.rank, c.pc, c.mode);   // O1093: one points line, the mode as the case writes it
   if (c.kind === 'seat') return { mask: PP.rankedSeatMaskOf(c.mt), sans: PP.mtSansSeats(c.mt), base: PP.baseMt(c.mt), any: PP.anyAppliesLp(c.mt), seats: [0, 1, 2, 3, 4, 5].map((s) => PP.seatAppliesLp(c.mt, s)) };
   if (c.kind === 'endless') return PP[c.fn].apply(null, c.args);   // O728: one endless points function at fixed inputs
   if (c.kind === 'elpLevel8') return PP[c.fn].apply(null, c.args);   // O991: one version 8 level function at fixed inputs (in = { fn, args }, as endless)
   if (c.kind === 'placement') return PP.placementOf(c.det, c.target);   // O717: the settled matches of a season on a row's ring
   if (c.kind !== 'match') throw new Error('unknown case kind ' + c.kind);
-  const parts = c.parts.map((p) => ({ steamID: p.id, seat: p.seat, mmr: p.mmr, rank: p.rank, lp: p.lp }));
+  // O1093: a part's deserved points ride its row (absent = the row of before)
+  const parts = c.parts.map((p) => Object.assign({ steamID: p.id, seat: p.seat, mmr: p.mmr, rank: p.rank, lp: p.lp }, p.des != null ? { des: p.des } : {}));
   const plan = PP.matchPlan(parts, c.mt, c.team || null);
   const out = {};
   for (const p of c.parts) {
     if (!PP.seatAppliesLp(c.mt, p.seat)) { out[p.id] = null; continue; }   // O716: a quick seat of a mixed table settles no points
     const row = (plan && plan[p.id]) || null;
-    // O717: a placing part passes the mode object (and its out names what the series clamp / the placement cap did); the other
-    //   parts keep the boolean form of the calls written before O717 (both forms stay pinned)
-    const line = PP.settleLine(p.lp, row, p.rank, parts.length, p.placing ? { seeded: !!p.seeded, placing: true } : !!p.seeded);
+    // O717: a placing part's out names what the series clamp / the placement cap did.
+    // O1093: a match case is a VERSUS settle, so every line passes topSoft, as the job's settle and the client's results page
+    //   do (the boolean mode of the calls written before O717 and the reading without topSoft stay pinned by the `line` cases).
+    const line = PP.settleLine(p.lp, row, p.rank, parts.length, Object.assign(p.placing ? { seeded: !!p.seeded, placing: true } : { seeded: !!p.seeded }, { topSoft: true }));
     out[p.id] = { plan: row, d0: line.d0, d: line.d, won: line.won, nv: line.nv };
     if (p.placing) { out[p.id].clamped = line.clamped; out[p.id].capped = line.capped; }
+    if (line.held) out[p.id].held = true;
   }
   return out;
 }

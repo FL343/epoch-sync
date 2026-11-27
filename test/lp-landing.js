@@ -12,8 +12,16 @@
 //   [L4] Monte Carlo on the real settleLine (fixed seed): an even-level player (top half half the time) in 2 / 4 / 6 seat FFA
 //        and 2v2 team matches, 300 players x 400 matches each, from mid silver and from every season landing: promotions undone
 //        within 3 matches <= 15 %, tier changes per 100 matches <= 3 (the old +10 / -15 landings: 87 %, 13-33)
+//   [L5] O1093 (companion KNIFE_O1093 sections 2.3 / 3.2 / 7 T6; the user's calls of 2026-11-26 / 27): the soft top tier of a
+//        versus line. [L1] holds for it with its own landings (into the top tier: the line + TOP_LAND, where no band is in
+//        force; out of it: the line - RELEG_LAND, under master's promotion band). Monte Carlo on the real reducedStakesPlan +
+//        settleLine (fixed seeds, several groups; 4-player brawls, a share of them mismatches with him on the strong side) for
+//        two players at the edge of grandmaster: dropping is MORE likely than under the rules of before (the median stay in
+//        the top tier is shorter), and the tier does not flicker (a promotion undone within 3 matches <= 20 %, tier changes
+//        <= 4 per 100 matches).
 //   [M]  mutations, each must turn its check red: the landings back to 10 / 15 -> [L1] [L4]; the old soft-reset table -> [L2];
-//        the hasPrevSeason branch removed -> [L3]
+//        the hasPrevSeason branch removed -> [L3]; the top tier's drop landing where the points fell / its landing back to
+//        150 / its relegation series back -> [L5]
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
@@ -33,13 +41,21 @@ function loadVariant(pairs) {
 }
 const RESET_UNDER = 60;
 
-// [L1]
-function landingsOff(M) {
-  const off = [];
+// [L1] soft = the versus reading (O1093: the top tier lands TOP_LAND over its line and has no relegation band); without it the
+//   reading of before, which the endless settles keep
+const SOFT = { topSoft: true };
+function landingsOff(M, soft) {
+  const off = [], o = soft ? SOFT : undefined, top = M.LP_SEG.length - 1;
   for (let i = 1; i < M.LP_SEG.length; i++) {
-    const up = M.LP_SEG[i].min + M.PROMO_LAND, down = M.LP_SEG[i].min - M.RELEG_LAND;
-    if (M.boundaryOf(up) !== null) off.push('up into tier ' + i + ' lands ' + up + ' (' + M.boundaryOf(up) + ')');
-    if (M.boundaryOf(down) !== null) off.push('down from tier ' + i + ' lands ' + down + ' (' + M.boundaryOf(down) + ')');
+    const up = M.LP_SEG[i].min + ((soft && i === top) ? M.TOP_LAND : M.PROMO_LAND), down = M.LP_SEG[i].min - M.RELEG_LAND;
+    if (M.boundaryOf(up, o) !== null) off.push('up into tier ' + i + ' lands ' + up + ' (' + M.boundaryOf(up, o) + ')');
+    if (M.boundaryOf(down, o) !== null) off.push('down from tier ' + i + ' lands ' + down + ' (' + M.boundaryOf(down, o) + ')');
+    // ... and the settle really lands there: the bottom of the promotion band with a top-half finish, the bottom of the tier
+    //   with a last place (the top tier under soft: by its own points; elsewhere: the relegation series)
+    const upNv = M.settleLine(M.LP_SEG[i].min - M.BOUNDARY_MARGIN, null, 1, 4, soft ? SOFT : false).nv;
+    const downNv = M.settleLine(M.LP_SEG[i].min + 1, null, 4, 4, soft ? SOFT : false).nv;
+    if (upNv !== up) off.push('a promotion into tier ' + i + ' lands ' + upNv + ', want ' + up);
+    if (downNv !== down) off.push('a drop out of tier ' + i + ' lands ' + downNv + ', want ' + down);
   }
   return off;
 }
@@ -107,12 +123,12 @@ function churn(M, kind, start, seed) {
         const won = r() < 0.5;
         const parts = [0, 1, 2, 3].map((s) => ({ steamID: 'p' + s, seat: s, mmr: 1500, lp }));
         const row = M.teamLpPlan(parts, 6, won ? [10, 10, 1, 1] : [1, 1, 10, 10], [], won ? 0 : 1, [], []).p0;
-        sl = M.settleLine(lp, row, 1, 4, false);
+        sl = M.settleLine(lp, row, 1, 4, SOFT);   // O1093: a versus line
       } else {
         const pc = kind, half = Math.floor(pc / 2), odd = pc % 2;
         let rank = r() < 0.5 ? 1 + Math.floor(r() * (half + odd)) : half + odd + 1 + Math.floor(r() * half);
         rank = Math.min(rank, pc);
-        sl = M.settleLine(lp, null, rank, pc, false);
+        sl = M.settleLine(lp, null, rank, pc, SOFT);   // O1093: a versus line
       }
       lp = sl.nv; n++;
       const t1 = tier(lp);
@@ -134,9 +150,47 @@ function churnOff(M) {
   return { off, seen };
 }
 
+// [L5] the edge of the top tier. A player: m = the share of his matches that are mismatches with him on the strong side (the
+//   real reducedStakesPlan row: his win cut to the tier's rs, his loss halved), top = how often he finishes in the top half
+//   of a 4-player brawl. mode = the line's mode (SOFT = the versus rules; false = the rules of before: + PROMO_LAND and the
+//   relegation series in the top tier).
+const EDGE = [{ name: 'even (mismatches 0.6, top half 0.6)', m: 0.6, top: 0.6 }, { name: 'ahead (mismatches 0.9, top half 0.75)', m: 0.9, top: 0.75 }];
+function topEdge(M, who, mode, seed, N) {
+  const r = rng(seed), GM = M.LP_SEG[M.LP_SEG.length - 1].min;
+  let lp = GM - 100, inTop = 0, changes = 0, promos = 0, undone = 0, last = null, stay = 0;
+  const stays = [];
+  for (let i = 0; i < N; i++) {
+    const rank = r() < who.top ? 1 + Math.floor(r() * 2) : 3 + Math.floor(r() * 2);
+    let row = null;
+    if (r() < who.m) row = M.reducedStakesPlan([{ steamID: 'me', seat: 0, mmr: 2400, rank, lp }].concat([1, 2, 3].map((k) => ({ steamID: 'o' + k, seat: k, mmr: 1500, rank: ((rank - 1 + k) % 4) + 1, lp: 2500 }))), 2, 0, 0).me;
+    const was = lp >= GM;
+    lp = M.settleLine(lp, row, rank, 4, mode).nv;
+    const is = lp >= GM;
+    if (is) { inTop++; stay++; }
+    if (!was && is) { promos++; changes++; last = i; }
+    if (was && !is) { changes++; stays.push(stay); stay = 0; if (last != null && i - last <= 3) undone++; last = null; }
+  }
+  stays.sort((a, b) => a - b);
+  return { share: inTop / N, per100: 100 * changes / N, undone: promos ? undone / promos : 0, median: stays.length ? stays[stays.length >> 1] : Infinity, promos };
+}
+function topEdgeOff(M) {
+  const off = [], seen = [];
+  for (const who of EDGE) for (const seed of [1093, 20261127, 7850]) {
+    const now = topEdge(M, who, SOFT, seed, 12000), before = topEdge(M, who, false, seed, 12000);
+    seen.push(who.name.split(' ')[0] + '#' + seed + ' ' + (100 * now.undone).toFixed(0) + '%/' + now.per100.toFixed(1) + '/stay ' + now.median + ' (before ' + before.median + ')');
+    if (!(now.promos >= 20)) off.push(who.name + ' seed ' + seed + ': only ' + now.promos + ' promotions (the simulation does not reach the top tier)');
+    if (now.undone > 0.20) off.push(who.name + ' seed ' + seed + ': ' + (100 * now.undone).toFixed(1) + ' % of promotions undone within 3 matches');
+    if (now.per100 > 4) off.push(who.name + ' seed ' + seed + ': ' + now.per100.toFixed(1) + ' tier changes per 100 matches');
+    if (!(now.median < before.median)) off.push(who.name + ' seed ' + seed + ': the median stay ' + now.median + ' is not shorter than before (' + before.median + ')');
+  }
+  return { off, seen };
+}
+
 console.log('=== O785 / O786 series landings and season start (PROMO_LAND ' + PP.PROMO_LAND + ', RELEG_LAND ' + PP.RELEG_LAND + ', SOFT_RESET ' + JSON.stringify(PP.SOFT_RESET) + ', LP_SEED ' + JSON.stringify(PP.LP_SEED) + ') ===');
 const l1 = landingsOff(PP);
-T('[L1] every promotion / demotion landing sits outside both series bands', !l1.length, l1.join('; '));
+T('[L1] every promotion / demotion landing sits outside both series bands (the reading without topSoft: the endless settles)', !l1.length, l1.join('; '));
+const l1s = landingsOff(PP, true);
+T('[L1] ... and so does every landing of a versus line (topSoft: into the top tier the line + ' + PP.TOP_LAND + ', out of it the line - ' + PP.RELEG_LAND + ')', !l1s.length && PP.TOP_LAND === 20, l1s.join('; '));
 const l2 = resetOff(PP);
 T('[L2] the season reset is monotone, never raises, and lands every tier past bronze 60 under its line (grandmaster with master)', !l2.length, l2.join('; '));
 const l3 = rulerOff(PP);
@@ -146,10 +200,13 @@ T('[L3] every seasonSeedLp( call in validate.js passes 3 arguments (' + calls.le
 const t0 = Date.now(), l4 = churnOff(PP);
 T('[L4] even-level players: promotions undone within 3 matches <= 15 %, tier changes <= 3 per 100 (' + ((Date.now() - t0) / 1000).toFixed(1) + ' s)', !l4.off.length, l4.off.join('; '));
 console.log('        ' + l4.seen.join(' | '));
+const t5 = Date.now(), l5 = topEdgeOff(PP);
+T('[L5] the edge of the top tier, versus: a promotion undone within 3 matches <= 20 %, tier changes <= 4 per 100, the stay shorter than under the rules of before (' + ((Date.now() - t5) / 1000).toFixed(1) + ' s)', !l5.off.length, l5.off.join('; '));
+console.log('        ' + l5.seen.join(' | '));
 
 // [M]
-const old = loadVariant([['const BOUNDARY_MARGIN = 120, PROMO_LAND = 150, RELEG_LAND = 150;', 'const BOUNDARY_MARGIN = 120, PROMO_LAND = 10, RELEG_LAND = 15;']]);
-T('[M] the landings back to 10 / 15 turn [L1] red', landingsOff(old).length > 0);
+const old = loadVariant([['const BOUNDARY_MARGIN = 120, PROMO_LAND = 150, RELEG_LAND = 150, TOP_LAND = 20;', 'const BOUNDARY_MARGIN = 120, PROMO_LAND = 10, RELEG_LAND = 15, TOP_LAND = 20;']]);
+T('[M] the landings back to 10 / 15 turn [L1] red', landingsOff(old).length > 0 && landingsOff(old, true).length > 0);
 const oc = churnOff(old);
 T('[M] the landings back to 10 / 15 turn [L4] red (' + oc.seen[0] + ')', oc.off.length > 0);
 const oldTable = loadVariant([['const SOFT_RESET = [540, 540, 1940, 2940, 3940, 5940, 5940];', 'const SOFT_RESET = [null, null, 1200, 2000, 3000, 4000, 5000];']]);
@@ -158,6 +215,13 @@ const twoRulers = loadVariant([['return hasPrevSeason === true ? softResetLp(see
 T('[M] the hasPrevSeason branch removed turns [L3] red', rulerOff(twoRulers).length > 0);
 const shortSrc = VSRC.replace(', disp, seasonId >= 1);', ', disp);');
 T('[M] a call site that drops the third argument turns [L3] red', shortSrc !== VSRC && callArgs(shortSrc, 'seasonSeedLp').some((c) => c.args !== 3));
+// O1093 [L5]
+const whereItFell = loadVariant([['else d = Math.min(d, LP_SEG[TOP_TIER].min - RELEG_LAND - cur);', 'else d = d + 0;']]);
+{ const o = topEdgeOff(whereItFell); T('[M] the top tier\'s drop landing where the points fell (inside master\'s promotion band) turns [L1] and [L5] red (' + (o.off[0] || '') + ')', landingsOff(whereItFell, true).length > 0 && o.off.length > 0); }
+const land150 = loadVariant([['const BOUNDARY_MARGIN = 120, PROMO_LAND = 150, RELEG_LAND = 150, TOP_LAND = 20;', 'const BOUNDARY_MARGIN = 120, PROMO_LAND = 150, RELEG_LAND = 150, TOP_LAND = 150;']]);
+{ const o = topEdgeOff(land150); T('[M] the top tier\'s landing back to 150 over the line turns [L5] red: dropping is no more likely (' + (o.off[0] || '') + ')', o.off.length > 0); }
+const seriesBack = loadVariant([["if (i > 0 && lp - LP_SEG[i].min <= BOUNDARY_MARGIN && !(i === TOP_TIER && opts && opts.topSoft)) return 'relegation';", "if (i > 0 && lp - LP_SEG[i].min <= BOUNDARY_MARGIN) return 'relegation';"]]);
+{ const o = topEdgeOff(seriesBack); T('[M] the relegation series back in the top tier (a landing 20 over the line inside it) turns [L1] and [L5] red (' + (o.off[0] || '') + ')', landingsOff(seriesBack, true).length > 0 && o.off.length > 0); }
 
 console.log(failN ? ('lp-landing: ' + failN + ' FAIL') : 'lp-landing: all ok');
 process.exit(failN ? 1 : 0);

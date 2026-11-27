@@ -22,8 +22,8 @@
   if (cjs) module.exports = api;
   else if (root) root.POINTS_PLAN = api;
 })(typeof module === 'object' && !!module && typeof exports === 'object' && this === exports, typeof window !== 'undefined' ? window : null, function () {
-  const RULES_VER = 2;
-  const FIXTURES_HASH = '909c6146c5f93399';
+  const RULES_VER = 3;   // 3 (O1093): the skill catch-up (catchUpOf) + the soft top tier of a versus line (topSoft)
+  const FIXTURES_HASH = 'fb2e5042961c4880';
   // the knobs configure() can move (production runs these defaults)
   const DEFAULTS_0 = Object.freeze({ RS_THRESHOLD: 400, RS_UPSET_BONUS: 1.0, RS_STRONG_UPSET_LOSS: 0.5, RS_SOLO_VS_TRIO: 0.6, RS_TRIO_WIN: 0.7, LEAVER_LP_PENALTY: 100 });
   // ... plus the couch-pair four (O989, see the couch-pair note below): the job moves these through its rules-cfg, not the environment
@@ -124,17 +124,32 @@
   //   3 matches, 21-28 tier changes per 100 matches at an even level). At 150 / 150: 0-12 % undone, under 2 changes per 100.
   //   A series match now moves up to 270 points (from the bottom of the promotion band to the line + 150). Invariant
   //   (test/lp-landing.js): min + PROMO_LAND and min - RELEG_LAND of every tier past bronze are in no band.
-  const BOUNDARY_MARGIN = 120, PROMO_LAND = 150, RELEG_LAND = 150;
-  function boundaryOf(lp) {
+  // O1093 (companion KNIFE_O1093 section 3.2; the user's calls of 2026-11-26 / 27: "from master to grandmaster only the line
+  //   plus 20, so that dropping is more likely" and "drop to 150 under the line"): the TOP tier of a versus settle is soft --
+  //   opts.topSoft, passed by every versus caller (the job's settle, lateShadow, the lone-1V1 payment, the client's results
+  //   page and its banners) and by no endless one (the endless settles below call settleLine without it: bit for bit what they
+  //   were, ELP.VER stays):
+  //     - a promotion INTO the top tier lands TOP_LAND (20) over its line, not PROMO_LAND (150);
+  //     - the top tier has no relegation series: boundaryOf() names no 'relegation' there, a bottom-half finish takes its
+  //       natural delta;
+  //     - a line that leaves the top tier by its own points (before the match at or over the line, after it under) lands
+  //       RELEG_LAND under the line like every relegation -- settleLine, below. (Landing where the points fell, 7980-7999, is
+  //       the middle of master's promotion band: one top-half finish and he is back; over 40 000 simulated matches an even
+  //       player then held grandmaster 97 % of the time against 67 % under the old rules, the opposite of the call.)
+  //   Every other tier keeps the landings of O785. Invariant (test/lp-landing.js): every landing sits outside the bands IN
+  //   FORCE for its caller -- 8020 is in the top tier, which has no band under topSoft; 7850 is under master's promotion band.
+  const BOUNDARY_MARGIN = 120, PROMO_LAND = 150, RELEG_LAND = 150, TOP_LAND = 20;
+  const TOP_TIER = LP_SEG.length - 1;
+  function boundaryOf(lp, opts) {
     let i = 0; for (let k = 0; k < LP_SEG.length; k++) if (lp >= LP_SEG[k].min) i = k;
-    if (i > 0 && lp - LP_SEG[i].min <= BOUNDARY_MARGIN) return 'relegation';
-    if (i < LP_SEG.length - 1 && LP_SEG[i + 1].min - lp <= BOUNDARY_MARGIN) return 'promotion';
+    if (i > 0 && lp - LP_SEG[i].min <= BOUNDARY_MARGIN && !(i === TOP_TIER && opts && opts.topSoft)) return 'relegation';
+    if (i < TOP_TIER && LP_SEG[i + 1].min - lp <= BOUNDARY_MARGIN) return 'promotion';
     return null;
   }
-  function crosslineDelta(lp, delta, won) {
-    const b = boundaryOf(lp);
+  function crosslineDelta(lp, delta, won, opts) {
+    const b = boundaryOf(lp, opts);
     let i = 0; for (let k = 0; k < LP_SEG.length; k++) if (lp >= LP_SEG[k].min) i = k;
-    if (b === 'promotion' && won) return Math.max(delta, LP_SEG[i + 1].min + PROMO_LAND - lp);
+    if (b === 'promotion' && won) return Math.max(delta, LP_SEG[i + 1].min + ((i + 1 === TOP_TIER && opts && opts.topSoft) ? TOP_LAND : PROMO_LAND) - lp);
     if (b === 'relegation' && !won) return Math.min(delta, LP_SEG[i].min - RELEG_LAND - lp);
     return delta;
   }
@@ -208,6 +223,29 @@
   // (strongest protection wins, factors never stack multiplicatively).
   let RS_SOLO_VS_TRIO = DEFAULTS.RS_SOLO_VS_TRIO;
   let RS_TRIO_WIN = DEFAULTS.RS_TRIO_WIN;
+  // O1093 skill catch-up (companion KNIFE_O1093 section 3.1; the user, 2026-11-26, looking at the live board -- the points
+  //   leader was sixth by hidden rating, he had played the most: "ranked rewards grinding, fine, but the stronger one (hidden
+  //   rating and points apart) should just gain more"; 2026-11-27: "diamond and up", "a full win, nothing on top, until the
+  //   deserved points"). At the top nearly every match is a mismatch with the top player on the strong side, and the strong
+  //   side's win is cut to his tier's rs (diamond 0.30, master 0.15, grandmaster 0): a stronger player who started later
+  //   gained 3-12 points a win and never closed the gap. The rule, per player, after his unit's delta is known:
+  //     he WON on the strong side of a mismatch (the row's why has 'expected'), his points before the match are at or over
+  //     CATCH_FLOOR (diamond), and his deserved points `des` are over them
+  //       -> his delta is raised toward `full`: the same line with the strong side's cut waived (a trio's or a couch pair's own
+  //          win tax and the couch multiplier stay), by at most des - points: he stops at his deserved points.
+  //   One-sided: nothing here ever lowers a delta, and a row without `des` (or with one at or under the points) settles bit
+  //   for bit as before -- a player ahead of his rating, a fair match, a loss, a player under diamond: untouched.
+  //   `des` rides the part ({ steamID, seat, mmr, rank, lp, des }): the points at the place of the season's points board that
+  //   matches the player's hidden-rating place, as his rating row carried it when the match began (ratingDetails below; the
+  //   job builds it, catch-up.js there -- this file reads no board). It never exceeds the board's top, so a carried account
+  //   cannot be pushed past points somebody already earned. The row gains catchUp (the points added) and why 'catch_up'.
+  const CATCH_FLOOR = LP_SEG[4].min;   // 4000: diamond and up
+  // the points the catch-up adds to one player's line: adj = his unit's delta, full = the same line without the strong side's cut
+  function catchUpOf(p, adj, full) {
+    const lp = p.lp | 0, des = p.des | 0;
+    if (lp < CATCH_FLOOR || des <= lp || full <= adj) return 0;
+    return Math.min(full - adj, des - lp);
+  }
   // O989 couch pair (the user, 2026-11-23: "count the two as one, and keep it fair to the others"; starting values, half
   //   the trio numbers, every one of them movable without a build -- rules-cfg below):
   //   - the pair is ONE unit of the brawl: the main's points move by the average place of his two seats (the premade-pair
@@ -283,12 +321,13 @@
       const base = prog >= 0.5 ? seg.win * (2 * prog - 1) : -seg.loss * (1 - 2 * prog);
       const normalDelta = Math.round(base + seg.drip);
       let factor = 1, flag = 0;
+      let waived = 1, expected = false;   // O1093: the unit's factor with the strong side's cut waived (min-composed with the same win taxes below); expected = that cut applied (a number of its own: the labels below are never read)
       const why = [];   // O774: which rule shaped this delta (labels only, never read by the settle; see whyOf below)
       if (mismatch && uMmr < mean) {                             // weak side
         if (base > 0) { factor = RS_UPSET_BONUS; flag = 1; why.push('upset'); }     //   placed up = upset (full/super, not compressed)
         else { factor = seg.rs; if (normalDelta < 0) flag = 2; if (base < 0) why.push('mismatch'); } //   placed down = protected (loss compressed; reveal only on a real net loss)
       } else if (mismatch && uMmr > mean) {                      // strong side (no client reveal)
-        if (base >= 0) { factor = seg.rs; if (base > 0) why.push('expected'); }   //   won as expected = gain compressed
+        if (base >= 0) { factor = seg.rs; expected = base > 0; if (base > 0) why.push('expected'); }   //   won as expected = gain compressed
         else { factor = RS_STRONG_UPSET_LOSS; why.push('upset_loss'); }          //   lost an upset = mild penalty
       }
       // O82 solo-tilt (min-composed, see RS_SOLO_VS_TRIO note): solo losing vs a live trio gets the
@@ -301,6 +340,7 @@
       } else if (trioLive && u.length === 3 && base > 0) {
         if (RS_TRIO_WIN < factor) why.push('trio_tax');
         factor = Math.min(factor, RS_TRIO_WIN);
+        waived = Math.min(waived, RS_TRIO_WIN);
       }
       // O989 couch tilt (min-composed like the trio tilt): a solo losing in a brawl with a live couch pair is shielded, the
       //   pair's win is taxed; then the pair's whole delta takes the couch multiplier (a 0 marks the row `still`)
@@ -312,16 +352,24 @@
       } else if (isCouch && base > 0) {
         if (COUCH_PAIR_WIN < factor) why.push('couch_tax');
         factor = Math.min(factor, COUCH_PAIR_WIN);
+        waived = Math.min(waived, COUCH_PAIR_WIN);
       }
       let adjDelta = Math.round(base * factor + seg.drip);
+      let fullDelta = expected ? Math.round(base * waived + seg.drip) : adjDelta;   // O1093: the line without the strong side's cut
       let still = false;
-      if (isCouch && cMult !== 1) { adjDelta = Math.round(adjDelta * cMult); still = cMult === 0; why.push('couch_mult'); }
+      if (isCouch && cMult !== 1) { adjDelta = Math.round(adjDelta * cMult); fullDelta = Math.round(fullDelta * cMult); still = cMult === 0; why.push('couch_mult'); }
       // won = top-half finish at the unit's (average) rank -- the same sign line the base uses;
       // consumed by the series clamp (crosslineDelta) at settle time. Q160 layer 5 (cloud audit): one delta for the whole
       // unit, its strong member's expected win included (see teamLpPlan: held at his own tier, the honest grandmaster in a
       // pair with a gold friend gained nothing; a premade carry of zero-points accounts stays a known residual).
       for (const p of u) {
-        out[p.steamID] = { adjDelta, flag, normalDelta, won: prog >= 0.5, why: why.slice() };
+        // O1093: the catch-up is the player's own (his points, his deserved points), so two members of one unit can differ here
+        const more = (expected && !still) ? catchUpOf(p, adjDelta, fullDelta) : 0;
+        const whyOwn = why.slice();
+        if (more > 0) whyOwn.push('catch_up');
+        const row = { adjDelta: adjDelta + more, flag, normalDelta, won: prog >= 0.5, why: whyOwn };
+        if (more > 0) row.catchUp = more;
+        out[p.steamID] = row;
         if (still) out[p.steamID].still = true;
       }
     }
@@ -393,6 +441,7 @@
       const tSeg = lpSeg(tAvgLp), ownSeg = lpSeg(p.lp | 0);
       const base = won ? tSeg.win : -tSeg.loss;
       let factor = 1, flag = 0, protectedLoss = false;
+      let expected = false;   // O1093: the strong team's cut applied to a win (a number of its own: the labels are never read)
       const why = [];   // O774: which rule shaped this delta (labels only, never read by the settle)
       if (mismatch && tAvgMmr < mean) {                          // weak team
         if (won) { factor = RS_UPSET_BONUS; flag = 1; why.push('upset'); }
@@ -413,6 +462,7 @@
         // strong-team factor of whatever base this sits on serves both. Only this case reads them: the weak team, an upset
         // and a loss keep the present-only reading (a leaver's rating says nothing about how the players who stayed did).
         factor = won ? tSeg.rs : RS_STRONG_UPSET_LOSS;
+        expected = won;
       }
       if (!won && shielded.has(p.steamID)) { factor = Math.min(factor, ownSeg.rs); protectedLoss = true; why.push('teammate_left'); }
       let normalDelta = Math.round(base / 2 + ownSeg.drip);
@@ -440,12 +490,20 @@
       }
       if (protectedLoss && normalDelta < 0 && flag === 0) flag = 2;
       out[p.steamID] = { adjDelta, flag, normalDelta, won, why };   // won feeds the series clamp at settle; why = O774 labels
+      // O1093: his line without the strong team's cut (a team win has no other factor: the full halved win and his own drip)
+      let fullDelta = expected ? Math.round(base / 2 + ownSeg.drip) : adjDelta;
       // O989: a couch main's whole delta takes the couch multiplier (his guest's row counts in the team readings above like
       //   any member's and has no output the settle reads); a 0 marks the row `still`
       if (cMult !== 1 && guestSeatOfMain(matchType, p.seat) >= 0 && seatHere.has(guestSeatOfMain(matchType, p.seat))) {
         out[p.steamID].adjDelta = Math.round(adjDelta * cMult);
+        fullDelta = Math.round(fullDelta * cMult);
         if (cMult === 0) out[p.steamID].still = true;
         why.push('couch_mult');
+      }
+      // O1093 catch-up (see catchUpOf): the player's own, after every other rule of his line
+      {
+        const row = out[p.steamID], more = row.still ? 0 : catchUpOf(p, row.adjDelta, fullDelta);
+        if (more > 0) { row.adjDelta += more; row.catchUp = more; why.push('catch_up'); }
       }
     }
     return out;
@@ -475,34 +533,53 @@
   //       the points stay under the master line (PLACE_CAP; never pushed below his points before the match). seeded wins when
   //       both are set.
   //   The series clamp is skipped for a PROTECTED end too (flag 2 keeps its compressed loss); the result stays on the board's 0..LP_MAX.
+  //   mode.topSoft (O1093): a versus line -- the soft top tier of boundaryOf (a promotion into it lands TOP_LAND over the line,
+  //   no relegation series there, a line that leaves it by its own points lands RELEG_LAND under the line). Every versus
+  //   caller passes it; the endless settles do not.
   //   Returns { d0: the delta before the series clamp, d: after it (and the placement cap), won: the side the clamp read, nv: his
-  //   new points, clamped: the series clamp moved the delta (the receipt's SERIES), capped: the placement cap moved it }.
+  //   new points, clamped: a series landing moved the delta (the receipt's SERIES), capped: the placement cap moved it, held
+  //   (only when true): a PROTECTED loss stopped at the top tier's line }.
   function settleLine(cur, plan, rank, pc, mode) {
     const m = (mode !== null && typeof mode === 'object') ? mode : { seeded: !!mode };
     const seeded = !!m.seeded, placing = !seeded && !!m.placing;
+    const soft = m.topSoft ? { topSoft: true } : null;   // O1093: a versus line (see boundaryOf); the endless settles pass none
     const d0 = plan ? plan.adjDelta : lpDelta(cur, rank, pc);
     const won = plan ? !!plan.won : ((rank | 0) <= (pc + 1) / 2);
     // O989: a `still` row (a couch main under a couch multiplier of 0) moves nothing, a series match included
     if (plan && plan.still) return { d0, d: d0, won, nv: Math.max(0, Math.min(LP_MAX, cur + d0)), clamped: false, capped: false };
-    let d = ((plan && plan.flag === 2) || seeded || (placing && !won)) ? d0 : crosslineDelta(cur, d0, won);
-    const clamped = d !== d0;
+    let d = ((plan && plan.flag === 2) || seeded || (placing && !won)) ? d0 : crosslineDelta(cur, d0, won, soft);
+    // O1093: the soft top tier has no relegation series -- a line that leaves it by its own points lands RELEG_LAND under the
+    //   line (a drop like every other: `clamped`, the receipt's SERIES). A PROTECTED end (flag 2) does not change tier on a
+    //   compressed loss anywhere: here it stops AT the line (`held`: no landing, no SERIES). A seed settle and a placement
+    //   match skip it as they skip the series clamp (neither can stand in the top tier: the seed and the placement cap end
+    //   under master).
+    let held = false;
+    if (soft && !seeded && !placing && (cur | 0) >= LP_SEG[TOP_TIER].min && cur + d < LP_SEG[TOP_TIER].min) {
+      if (plan && plan.flag === 2) { d = LP_SEG[TOP_TIER].min - cur; held = true; }
+      else d = Math.min(d, LP_SEG[TOP_TIER].min - RELEG_LAND - cur);
+    }
+    const clamped = d !== d0 && !held;
     let capped = false;
     if (placing) {
       const room = Math.max(cur | 0, PLACE_CAP) - (cur | 0);
       if (d > room) { d = room; capped = true; }
     }
-    return { d0, d, won, nv: Math.max(0, Math.min(LP_MAX, cur + d)), clamped, capped };
+    const line = { d0, d, won, nv: Math.max(0, Math.min(LP_MAX, cur + d)), clamped, capped };
+    if (held) line.held = true;   // O1093 (only ever set under topSoft: the lines of before keep their shape)
+    return line;
   }
   // ---- the rating the points plan reads, on the player's rating-board row (O480) ----
-  //   rating-board details = [RATING_MAGIC, rating, RULES_VER, 0]: rating = the display rating the next ranked settle feeds this
+  //   rating-board details = [RATING_MAGIC, rating, RULES_VER, des]: rating = the display rating the next ranked settle feeds this
   //   player's mismatch check (his ranked rating; the stored one until he has one). The row's score stays the stored rating after
   //   the repeat-group decay, a different number. A row written before O480 carries no details: ratingDetailsOf() gives null and
   //   the reader falls back to the score.
+  //   des (O1093; a constant 0 before, and 0 = none): the player's deserved points as the job last published them -- what the
+  //   catch-up of his next ranked settle reads (catchUpOf above). The client reads it here, off the row it reads for the rating.
   const RATING_MAGIC = 0xCB;   // (0xCD / 0xCE are taken: card_box claims / redeem_box wants; the companion repo keeps the magic registry)
-  function ratingDetails(rating) { return [RATING_MAGIC, rating | 0, RULES_VER, 0]; }
+  function ratingDetails(rating, des) { return [RATING_MAGIC, rating | 0, RULES_VER, Math.max(0, des | 0)]; }
   function ratingDetailsOf(det) {
     if (!Array.isArray(det) || det.length < 3 || (det[0] & 0xff) !== RATING_MAGIC) return null;
-    return { rating: det[1] | 0, rulesVer: det[2] | 0 };
+    return { rating: det[1] | 0, rulesVer: det[2] | 0, des: det.length >= 4 ? Math.max(0, det[3] | 0) : 0 };
   }
   // ---- points receipts on the player's own points-board row (O480) ----
   //   lp row details = [the RS reveal slot: 6 ints (an RS_MAGIC reveal, or six zeros)] + [RECEIPT_MAGIC, n, (matchHash, delta,
@@ -1306,7 +1383,7 @@
   const api = Object.assign({
     RULES_VER, FIXTURES_HASH, DEFAULTS, configure,
     LP_MAX, LP_SEG, lpSeg, LP_SEED, seedLp, SOFT_RESET, softResetLp, seasonSeedLp, lpDelta,
-    BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, boundaryOf, crosslineDelta, matchPlan, settleLine,
+    BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, TOP_LAND, CATCH_FLOOR, boundaryOf, crosslineDelta, matchPlan, settleLine,
     baseMt, premadeMaskOf, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, appliesLp, isTeamMt,
     RANKED_SEAT_SHIFT, rankedSeatMaskOf, mtSansSeats, seatAppliesLp, anyAppliesLp,
     GUEST_SEAT_SHIFT, guestSeatMaskOf, isGuestSeat, guestSeatOfMain, accountSeatsOf, couchMult,   // O989
