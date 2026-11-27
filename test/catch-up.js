@@ -57,21 +57,21 @@ const loadPP = (pairs) => { let s = PSRC; for (const [a, b] of pairs) { if (s.in
 
 console.log('=== the skill catch-up of ranked versus (O1093; RULES_VER ' + PP.RULES_VER + ', floor ' + PP.CATCH_FLOOR + ', games ' + CU.CATCH_MIN_GAMES + ') ===');
 // ---- [1] the table ----
-// the live board of 2026-11-27, top 6 by points (points, hidden rating), plus a tail
-const TOP = [[6420, 2159], [5810, 2281], [5478, 2100], [5452, 2150], [4786, 2120], [4695, 2181], [900, 1000], [600, 1000]];
+// a board shaped like the live top (synthetic numbers): six players by points (points, hidden rating), plus a tail
+const TOP = [[6400, 2160], [5800, 2280], [5500, 2100], [5450, 2150], [4800, 2120], [4700, 2180], [900, 1000], [600, 1000]];
 const tableOn = (C) => C.tableOf(TOP.map((x) => ({ lp: x[0], hidden: x[1] })));
 function pureOff(C) {
   const off = [], t = tableOn(C);
   const eq = (name, got, want) => { if (J(got) !== J(want)) off.push(name + ': ' + J(got) + ' != ' + J(want)); };
-  eq('table', [t.n, t.lpDesc.slice(0, 3), t.hiddenDesc.slice(0, 3)], [8, [6420, 5810, 5478], [2281, 2181, 2159]]);
-  eq('first by hidden -> the leader\'s points', C.desOf(t, 2281, 99), 6420);
-  eq('second by hidden (6th by points) -> the points of place 2', C.desOf(t, 2181, 99), 5810);
-  eq('the leader, third by hidden -> the points of place 3 (under his own: no pool)', C.desOf(t, 2159, 99), 5478);
+  eq('table', [t.n, t.lpDesc.slice(0, 3), t.hiddenDesc.slice(0, 3)], [8, [6400, 5800, 5500], [2280, 2180, 2160]]);
+  eq('first by hidden -> the leader\'s points', C.desOf(t, 2280, 99), 6400);
+  eq('second by hidden (6th by points) -> the points of place 2', C.desOf(t, 2180, 99), 5800);
+  eq('the leader, third by hidden -> the points of place 3 (under his own: no pool)', C.desOf(t, 2160, 99), 5500);
   eq('a tie shares the better place', [C.hiddenRankOf(t, 1000), C.desOf(t, 1000, 99)], [7, 900]);
   eq('rated under everybody -> past the end of the board: none', [C.hiddenRankOf(t, 5), C.desOf(t, 5, 99)], [9, 0]);
-  eq('rated above everybody -> place 1', [C.hiddenRankOf(t, 9999), C.desOf(t, 9999, 99)], [1, 6420]);
-  eq('under ' + C.CATCH_MIN_GAMES + ' ranked games -> none', [C.desOf(t, 2281, C.CATCH_MIN_GAMES - 1), C.desOf(t, 2281, C.CATCH_MIN_GAMES)], [0, 6420]);
-  eq('an empty table -> none', [C.desOf(C.tableOf([]), 2281, 99), C.desOf(null, 2281, 99), C.deservedOf([], 1)], [0, 0, 0]);
+  eq('rated above everybody -> place 1', [C.hiddenRankOf(t, 9999), C.desOf(t, 9999, 99)], [1, 6400]);
+  eq('under ' + C.CATCH_MIN_GAMES + ' ranked games -> none', [C.desOf(t, 2280, C.CATCH_MIN_GAMES - 1), C.desOf(t, 2280, C.CATCH_MIN_GAMES)], [0, 6400]);
+  eq('an empty table -> none', [C.desOf(C.tableOf([]), 2280, 99), C.desOf(null, 2280, 99), C.deservedOf([], 1)], [0, 0, 0]);
   eq('rows without a number are left out', C.tableOf([{ lp: 100, hidden: 1 }, { lp: NaN, hidden: 5 }, null, { lp: 50 }]).n, 1);
   // nobody's deserved points exceed the board's top; a player whose points place is at or above his hidden place gets a number
   //   at or under his points, one behind it a number at or over them
@@ -210,7 +210,7 @@ const DEAD = loadPP([['const soft = m.topSoft ? { topSoft: true } : null;', 'con
 T('[T7] ... while a versus line does read it (the dead module lands a master promotion on the line + 150)', PP.settleLine(7900, null, 1, 4, SOFT).nv === 8020 && DEAD.settleLine(7900, null, 1, 4, SOFT).nv === 8150);
 
 // ---- [W] a simulated ladder ----
-// 40 players at 3000-6400 points; the hidden order is NOT the points order (the shape of the live top of 2026-11-27): the
+// 40 players at 3000-6400 points; the hidden order is NOT the points order (the shape of a ladder whose leader played the most; a synthetic order): the
 // leader by points is sixth by hidden rating, the five rated above him sit 600-1900 behind. Each has his own random stream
 // (his places and mismatches are the same with and without the rule), plays a brawl of four per step, nearly always as the
 // strong side of a mismatch, and has his deserved points refreshed after each of his matches from the board as it then
@@ -219,10 +219,10 @@ function ladder(P, C, on, seed, steps) {
   const init = rng(seed);
   const pl = [];
   for (let i = 0; i < 40; i++) pl.push({ id: i, hidden: 2300 - 9 * i, lp: 0, games: 100, top: 0.55 + 0.3 * (1 - i / 40), des: 0, desAt: 0, r: rng(seed * 131 + i * 7919 + 1), raises: 0, n: 0 });
-  const byPts = [5, 0, 9, 6, 8, 2, 7, 13, 1, 30, 3, 4, 17, 16];   // points place k holds the player at hidden place byPts[k] + 1
+  const byPts = [5, 0, 8, 6, 9, 3, 7, 12, 2, 28, 1, 4, 16, 15];   // points place k holds the player at hidden place byPts[k] + 1
   const rest = pl.map((p) => p.id).filter((i) => byPts.indexOf(i) < 0);
   const order = byPts.concat(rest);
-  order.forEach((id, k) => { pl[id].lp = k === 0 ? 6400 : Math.max(3000, 5810 - 95 * (k - 1) - Math.floor(init() * 40)); });
+  order.forEach((id, k) => { pl[id].lp = k === 0 ? 6400 : Math.max(3000, 5800 - 95 * (k - 1) - Math.floor(init() * 40)); });
   pl[39].games = 5;   // one newcomer: never a number
   const leader = order[0], chaser = 0;
   const turns = (s) => { const t = pl.slice(); if (s % 2 === 0) t.push(pl[leader]); return t; };   // the leader plays the most: 3 matches to everybody's 2

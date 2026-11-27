@@ -280,7 +280,19 @@ function v7WorldRun(m) {
 function sV7World(m) {
   if (!fs.existsSync(V7_FIXTURE)) return ['no fixture ' + path.relative(ROOT, V7_FIXTURE)];
   const want = JSON.parse(fs.readFileSync(V7_FIXTURE, 'utf8')).world, got = JSON.parse(J(v7WorldRun(m)));
+  // O1093: a receipt's flags carry, in bits 8..23, the RULES_VER of the job that wrote it (points-plan.js receiptPush) -- the
+  //   VERSUS rules version, which O1093 raised from 2 to 3. That stamp is no settled value of an endless run: the fixture (written
+  //   by the job before O991, stamp 2) is read with the stamp of the job under test, and every other int must stay as it was.
+  //   (The stamp itself: every receipt of the world carries the job's RULES_VER -- checked below.)
+  const VER_BITS = 0xffff << 8, restamp = (f) => ((f | 0) & ~VER_BITS) | ((PP.RULES_VER & 0xffff) << 8);
+  const ringAt = (d) => { if (!Array.isArray(d)) return -1; for (let i = d.length - 2; i >= 0; i--) if (d[i] === PP.RECEIPT_MAGIC && d.length === i + 2 + 3 * (d[i + 1] | 0)) return i; return -1; };
+  const stamps = [];
+  for (const side of [want, got]) {
+    for (const k of Object.keys(side.hist || {})) for (const x of ((side.hist[k] && side.hist[k].ring) || [])) { if (side === got) stamps.push(PP.receiptVer(x.flags)); else x.flags = restamp(x.flags); }
+    for (const k of Object.keys(side.rows || {})) { const d = side.rows[k], at = ringAt(d); if (at < 0) continue; for (let j = at + 4; j < d.length; j += 3) { if (side === got) stamps.push(PP.receiptVer(d[j])); else d[j] = restamp(d[j]); } }
+  }
   const e = [];
+  if (!stamps.length || stamps.some((s) => s !== (PP.RULES_VER & 0xffff))) e.push('the receipts of the world do not all carry the job\'s RULES_VER ' + PP.RULES_VER + ': ' + J([...new Set(stamps)]));
   for (const k of Object.keys(want.hist)) if (J(got.hist[k]) !== J(want.hist[k])) e.push('hist ' + k.slice(0, 8) + k.slice(k.indexOf('|')) + ': ' + J(got.hist[k]).slice(0, 160) + ' != ' + J(want.hist[k]).slice(0, 160));
   if (Object.keys(got.hist).length !== Object.keys(want.hist).length) e.push('hist keys ' + Object.keys(got.hist).length + ' != ' + Object.keys(want.hist).length);
   if (J(got.elpTeam) !== J(want.elpTeam)) e.push('elpTeam ' + J(got.elpTeam) + ' != ' + J(want.elpTeam));
