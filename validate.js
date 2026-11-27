@@ -721,8 +721,9 @@ function eacDropSeats(g) {
 //       [TD_MAGIC | TD_VER << 8 | TD_LEN << 16, from, mask | extra << 6, absLo, absHi]
 //     from = the round the brawl starts at (-1 = the match stayed a team match); mask = the seats that were gone when the host
 //     judged it (bits 0-5); extra = one more level was played (the match would have ended on that round); absLo / absHi = per
-//     seat (0-2 / 3-5) nine bits, bit L = the seat was not there when level L began. Every team record of a build that knows
-//     the block carries it (mode 1 too: from -1 and the absences); an older build's record has none and reads as ever.
+//     seat (0-2 / 3-5) nine bits, bit L = the seat was not there when level L began. A build that knows the block writes it
+//     only when it has something to say (the match turned, or a seat missed the start of a level; mode 1 too: from -1 and
+//     the absences): no block = the match stayed a team match and nobody was gone -- the bytes of every record before it.
 //   - the rank field (d[6]) of a match that turned is the writer's own place by money, no longer "my team won / lost".
 // Reading (teamDropOf): the match turned when two accounts or more, a strict majority of the key's writers, carry one and the
 //   same (from, mask, extra) -- one account one voice: an account says it when at least one record of his carries the block
@@ -732,8 +733,15 @@ function eacDropSeats(g) {
 //   Why first: every lane below reads d[6] as a claim about the teams (team2WinTeamOf). Three players of a 2V2 whose fourth
 //   left, placed 1 / 2 / 3, would read as two claims for team A and one for team B: the honest third struck as a lone
 //   dissenter (Q51). With the verdict in place a turned match has no team claim at all (team2WinTeamOf answers T2_CONV while
-//   nobody refuses), and a record that says "turned" in a key that did not turn makes no team claim either (its rank is a
-//   place: it abstains; the others' claims decide).
+//   nobody refuses).
+//   A key that did NOT turn but where some account says it did (teamDropRead: abst):
+//     - the accounts that do not say it are two or more and a strict majority of the key's writers: a record that says
+//       "turned" makes no team claim (its rank is a place: it abstains), the others' claims decide. One client that saw a
+//       turn the others did not is then not struck as a dissenter, and it cannot void the match either;
+//     - otherwise (one against one, two against two, sayers who disagree among themselves): such a record conflicts with
+//       any claim (team2WinTeamOf answers null: 'rank-conflict', nobody settles) -- as two writers naming different winners
+//       always did. Letting it abstain there would hand the result to whoever stripped his block: one writer of two, or two
+//       teammates of four, would name their own team the winner of a match the honest half wrote as turned.
 // A refusal (a rank outside the domain: the team gamble that was played before the turn) stays a refusal on every lane.
 // What the block cannot do: it names no leaver and convicts nobody (the absent seats are convicted as ever: no record of
 //   their own), it moves no cap audit (seedcap reads the scores), and one account's block alone is nothing.
@@ -776,9 +784,12 @@ function teamDropBlockOf(r) {
 }
 // a record's own word: "the match turned into a brawl" (its rank is then a place, not a claim about the teams)
 function teamDropSays(r) { const b = teamDropBlockOf(r); return !!(b && b.from >= 1); }
-// pure: the verdict over the records given -- null, or { from, mask, extra, n: the accounts that say it, of: the accounts }
-function teamDropTally(g) {
-  if (!g || !g.length || !isSubScoreMt(g[0].d[2] | 0)) return null;
+// pure: the reading of the records given -- { td: the verdict (null, or { from, mask, extra, n: the accounts that say it, of:
+//   the accounts }), says: the accounts that say "turned" (any reading), abst: with no verdict, a record that says it abstains
+//   (the accounts that do not say it are two or more and a strict majority; see above) }
+const TD_PLAIN = Object.freeze({ td: null, says: 0, abst: false });
+function teamDropRead(g) {
+  if (!g || !g.length || !isSubScoreMt(g[0].d[2] | 0)) return TD_PLAIN;
   const by = new Map();
   for (const r of g) {
     const w = String(r.steamID != null ? r.steamID : (r.w || ''));
@@ -787,26 +798,36 @@ function teamDropTally(g) {
     if (b && b.from >= 1) by.get(w).add(b.from + ':' + b.mask + ':' + b.extra);
   }
   const votes = new Map();
-  for (const s of by.values()) if (s.size === 1) { const k = s.values().next().value; votes.set(k, (votes.get(k) | 0) + 1); }
+  let says = 0;
+  for (const s of by.values()) { if (s.size) says++; if (s.size === 1) { const k = s.values().next().value; votes.set(k, (votes.get(k) | 0) + 1); } }
+  if (!says) return TD_PLAIN;
   for (const [k, n] of votes) {
     if (n < TD_MIN_VOTES || n * 2 <= by.size) continue;
     const x = k.split(':').map(Number);
-    return { from: x[0], mask: x[1], extra: x[2], n, of: by.size };
+    return { td: { from: x[0], mask: x[1], extra: x[2], n, of: by.size }, says, abst: false };
   }
-  return null;
+  const rest = by.size - says;
+  return { td: null, says, abst: rest >= 2 && rest * 2 > by.size };
 }
-// the stamp: a key's verdict, taken once over all of its records (groupRecords, before any lane), remembered per record
-//   object -- a lane's subset of them reads the key's verdict, not the subset's. A WeakMap: the records themselves stay as read.
+function teamDropTally(g) { return teamDropRead(g).td; }
+// the stamp: a key's reading, taken once over all of its records (groupRecords, before any lane), remembered per record
+//   object -- a lane's subset of them reads the key's reading, not the subset's. A WeakMap: the records themselves stay as read.
 const TD_STAMP = new WeakMap();
-function teamDropStamp(g) { const v = teamDropTally(g); for (const r of (g || [])) TD_STAMP.set(r, v); return v; }
+function teamDropStamp(g) { const rd = teamDropRead(g); for (const r of (g || [])) TD_STAMP.set(r, rd); return rd.td; }
 // stamps a key some caller holds whole and that carries no stamp yet (the cap audit's process, a unit caller)
 function teamDropEnsure(g) { if (g && g.length && !g.some((r) => TD_STAMP.has(r))) teamDropStamp(g); }
-// the verdict a set of records is read under: the key's stamp when one of them carries it, else the set's own tally
-function teamDropOf(g) {
-  if (!g || !g.length) return null;
-  for (const r of g) if (TD_STAMP.has(r)) return TD_STAMP.get(r);
-  return teamDropTally(g);
+// the reading a set of records stands under: the key's stamp when one of them carries it -- then every record of the set
+//   carries it from here on (a lane's rewritten copy of a record is a new object: it takes its key's reading the first time
+//   it is read beside a record of the key) -- else the set's own
+function teamDropReadOf(g) {
+  if (!g || !g.length) return TD_PLAIN;
+  let rd = null;
+  for (const r of g) if (TD_STAMP.has(r)) { rd = TD_STAMP.get(r); break; }
+  if (!rd) return teamDropRead(g);
+  for (const r of g) if (!TD_STAMP.has(r)) TD_STAMP.set(r, rd);
+  return rd;
 }
+function teamDropOf(g) { return teamDropReadOf(g).td; }
 // the team no seat of which is in the mask (the players a teammate's leave cost nothing: "the other team"), or -1: no
 //   seat named, or seats of both teams -- the rules file's own reading (one copy with the client)
 const teamDropOpp = (mt, mask) => pointsPlan.convOppTeam(mt, mask);
@@ -6637,15 +6658,17 @@ function teamRankOf(parts) {
 // O1094 (teamDropOf, see TD_MAGIC): a match that turned into a brawl carries no claim about the teams -- every rank in it is
 //   its writer's own place. While nobody refuses (a rank outside the domain stays null: the lanes' refusal) the answer is
 //   T2_CONV: "the writers agree", which is all the dissent / set-aside lanes ask of it; the settle reads the verdict itself
-//   and never takes T2_CONV for a team. In a match that did not turn, a record whose own block says it turned abstains.
+//   and never takes T2_CONV for a team. In a match that did not turn, a record whose own block says it turned abstains
+//   when the key's other writers are its majority, and conflicts with everything otherwise (teamDropRead: abst).
 function team2WinTeamOf(g) {
   const ts = teamSizeOfMt(g[0].d[2] | 0);
-  const td = teamDropOf(g);
+  const rd = teamDropReadOf(g), td = rd.td;
   let win = null;
   for (const r of g) {
     const seat = r.d[5] | 0, rank = r.d[6] | 0;
     if (rank < 1 || rank > 2 * ts) return null;
-    if (td || teamDropSays(r)) continue;   // a place, not a claim
+    if (td) continue;   // a place, not a claim
+    if (rd.says && teamDropSays(r)) { if (rd.abst) continue; return null; }   // a place in a key that did not turn: abstains, or conflicts
     const w = (rank <= ts) ? teamOfSeat(seat, ts) : (teamOfSeat(seat, ts) ^ 1);
     if (win == null) win = w;
     else if (win !== w) return null;
@@ -13201,8 +13224,10 @@ function groupRecords(recs, opts) {
           + ' writers say so -- ranks read as places, no team claim (O1094)');
       } else if (g.some(teamDropSays)) {
         turnedSplit++;
-        console.log('  match=' + m + ': ' + new Set(g.filter(teamDropSays).map((r) => String(r.steamID))).size + ' of ' + new Set(g.map((r) => String(r.steamID))).size
-          + ' writers say the match turned into a brawl, no majority on one reading -- read as a team match, their ranks no team claim (O1094)');
+        const rd = teamDropReadOf(g);
+        console.log('  match=' + m + ': ' + rd.says + ' of ' + new Set(g.map((r) => String(r.steamID))).size
+          + ' writers say the match turned into a brawl, no majority on one reading -- read as a team match, '
+          + (rd.abst ? 'their ranks no team claim (the others are the majority: their claims decide)' : 'their ranks against the others\' claims: a conflict, as two winners named') + ' (O1094)');
       }
     }
     // O93 solo competitive segment (pc=1 endless, guard-signed): one seat = no consensus lane. It enters
@@ -20258,4 +20283,4 @@ Object.assign(module.exports, { PASS_ON, PASS_XP_FILE, PASS_APPID, PASS_DAY_CAP,
 Object.assign(module.exports, { GRANT_FLOOR_FILE, loadGrantFloor, grantMaskFrom });   // O1152 H3 piece A: the grant floor (test/grant-floor.js)
 Object.assign(module.exports, { EB_LAST_HOLD_MS, ebLastLive });   // O1224 the endless bests' last write against a lagging read (test/stale-endless-read.js)
 Object.assign(module.exports, { laneLastKeep, laneLastLay, laneLastPrune });   // O1224 the campaign ladders' last write against a lagging read (test/stale-campaign-read.js)
-Object.assign(module.exports, { TD_MAGIC, TD_VER, TD_LEN, T2_CONV, teamDropBlockOf, teamDropSays, teamDropTally, teamDropStamp, teamDropOf, teamDropOpp, TEAM_ABS_SHIELD, TEAM_ABS_MIN, teamAbsSeats, T2_WON_OF, wonAt });   // O1094 a 2V2 / 3V3 that turned into a brawl (test/team-drop.js)
+Object.assign(module.exports, { TD_MAGIC, TD_VER, TD_LEN, T2_CONV, teamDropBlockOf, teamDropSays, teamDropRead, teamDropTally, teamDropStamp, teamDropOf, teamDropOpp, TEAM_ABS_SHIELD, TEAM_ABS_MIN, teamAbsSeats, T2_WON_OF, wonAt });   // O1094 a 2V2 / 3V3 that turned into a brawl (test/team-drop.js)
