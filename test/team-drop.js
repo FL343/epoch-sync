@@ -118,6 +118,8 @@ const writesFor = (r, boardId, sid) => posts(r, boardId).filter(p => new RegExp(
 const scoreOf = (w) => { const m = /(?:^|&)score=(-?[0-9]+)/.exec(w || ''); return m ? Number(m[1]) : null; };
 // the points a run left an account with (its last points write), or null when it wrote none
 const ptsOf = (r, sid) => { const w = writesFor(r, 7, sid); return w.length ? scoreOf(w[w.length - 1]) : null; };
+// the run summary's O1094 row: [keys read as turned, keys split, settled as a brawl, of those without the floor, under the absence shield]
+const sumRow = (r) => { const m = /\| 2V2 \/ 3V3 keys of this run read as turned into a brawl [^|]*\| ([0-9]+) \/ ([0-9]+) \/ ([0-9]+) \/ ([0-9]+) \/ ([0-9]+) \|/.exec(r.summary || ''); return m ? m.slice(1).map(Number) : null; };
 const xpStateOf = (r, sid) => ((r.state.XP_FILE || {})[v.pid(sid)]) || {};
 const wl = (r, sid) => [xpStateOf(r, sid).cw | 0, xpStateOf(r, sid).cl | 0];
 
@@ -329,6 +331,7 @@ try {
     Cc('no repeat-group memory moved', !Object.keys(r.state.GROUPS_FILE || {}).length, J(r.state.GROUPS_FILE));
     Cc('XP credited to the three (a write each)', [A, C, D].every((s) => writesFor(r, 5, s).length >= 1) && writesFor(r, 5, B).length === 0);
     Cc('the win records: A by his first place, C and D with their team (D placed last)', J([wl(r, A), wl(r, C), wl(r, D)]) === J([[1, 0], [1, 0], [1, 0]]), J([wl(r, A), wl(r, C), wl(r, D)]));
+    Cc('the run summary counts it: read as turned 1 / split 0 / settled as a brawl 1 / without the floor 0 / absence shield 0', J(sumRow(r)) === '[1,0,1,0,0]' && J(sumRow(x.r1)) === '[1,0,0,0,0]', J([sumRow(x.r1), sumRow(r)]));
     Cc('the settle lines say so', /\(rating not moved, O1094\) \| pts 2500\+30->2530 \[BRAWL, held at 30\]/.test(r.out) && /pts 2500\+21->2521 \[BRAWL, team-win floor\]/.test(r.out), r.out.split('\n').filter((l) => /  settle /.test(l)).join(' | ').slice(0, 600));
     return out;
   };
@@ -371,6 +374,7 @@ try {
     const SAID = () => CHARS(4).concat(TD(3, 2, { abs: { 1: [3, 4, 5, 6] } }));
     const sp = threeRuns(teamTable(H3, STAYED, { tailA: SAID, rankA: 1 }));   // A: "turned", his rank his place (1); C and D: a team match their team won
     const sameSp = [5, 6, 7, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(sp.r3, id, s)) === J(writesFor(r, id, s))));
+    T('[4] the run summary counts the split key (0 turned / 1 split)', J((sumRow(sp.r3) || []).slice(0, 3)) === '[0,1,0]', J(sumRow(sp.r3)));
     T('[4] one of three says it: read as a team match -- settled exactly as the control, nobody struck or flagged', sp.allOk && sameSp && !STRUCK.test(sp.r1.out + sp.r3.out) && !FLAGGED.test(sp.r1.out + sp.r3.out)
       && /1 of 3 writers say the match turned into a brawl, no majority on one reading/.test(sp.r3.out) && strikesOf(sp.r3, A) === 0,
       (sp.r1.out + sp.r3.out).split('\n').filter((l) => STRUCK.test(l) || FLAGGED.test(l) || /brawl/.test(l)).join(' | ').slice(0, 500));
@@ -419,6 +423,7 @@ try {
     T('[8] the switch off (the default): every write byte for byte the control\'s', off.ok && [5, 6, 7, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(off.r2, id, s)) === J(writesFor(c8.r2, id, s)))) && !/team-absent/.test(off.r2.out), J(pts(off)));
     T('[8] the switch on: A (stayed, lost) is shielded -2 [PROTECTED]; B (gone two levels, back) -7 as he was; the winners as they were', on.ok && J(pts(on)) === J([2498, 2493, 2521, 2521])
       && /team-absent [^\n]*seat 1 gone when 2 or more levels began/.test(on.r2.out) && /pts 2500-2->2498 \[PROTECTED normal -7\]/.test(on.r2.out) && leavesOf(on.r2, B) === 0, J(pts(on)));
+    T('[8] the run summary: the shield counted once with the switch on, never with it off or without a block', J(sumRow(on.r2)) === '[0,0,0,0,1]' && J(sumRow(off.r2)) === '[0,0,0,0,0]' && J(sumRow(c8.r2)) === '[0,0,0,0,0]', J([sumRow(on.r2), sumRow(off.r2), sumRow(c8.r2)]));
     T('[8] the switch on: the ratings, XP and CP writes are the control\'s (the shield is in the points plan only)', [5, 6, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(on.r2, id, s)) === J(writesFor(c8.r2, id, s)))));
     T('[8] the switch on, gone for one level only: no shield', one.ok && J(pts(one)) === J(pts(c8)) && !/team-absent/.test(one.r2.out), J(pts(one)));
     base.abs = { full, two, GONE2, c8 };
@@ -433,6 +438,7 @@ try {
       J([ptsOf(r, A), ptsOf(r, C), ptsOf(r, D), ptsOf(r, B)]) + ' ' + r.out.slice(-400));
     T('[9] logged: the team that lost a player not accounted for, no team floor', /team-drop [^\n]*is not accounted for at this settle \(seat 1 named by the others only\) -- settled by place inside the bounds, no team floor for team 1/.test(r.out),
       r.out.split('\n').filter((l) => /team-drop/.test(l)).join(' | ').slice(0, 500));
+    T('[9] the run summary counts it as settled without the floor', J(sumRow(r)) === '[1,0,1,1,0]', J(sumRow(r)));
     T('[9] still no rating moved, nobody flagged', [A, C, D].every((s) => writesFor(r, 6, s).length === 0) && !FLAGGED.test(r.out) && !STRUCK.test(r.out));
   }
 
