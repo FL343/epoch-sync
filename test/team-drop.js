@@ -1,0 +1,450 @@
+'use strict';
+// O1094 (companion KNIFE_O1094; the user's calls of 2026-11-26 / 11-27): a matchmade 2V2 / 3V3 that turned into a brawl
+//   when a random teammate dropped. The client keeps the team code and says so on every settle record: a tail block
+//   [0xEB | ver << 8 | 4 << 16, from, mask | extra << 6, absLo, absHi] (before the 0xE5 signature block), and the rank field
+//   becomes the writer's own place by money. Before this change such records read as team claims: three players of a 2V2
+//   whose fourth left, placed 1 / 2 / 3, are two claims for one team and one for the other -- the honest third was struck
+//   as a lone dissenter and the match never settled ([10a] is that reading, as the mutant).
+// End-to-end over the REAL validate.js main() against an offline stateful board stub (the harness of test/eac-excuse.js),
+//   plus units on the exported helpers.
+//   [1] units: the block reader (walk, version, cut short, ranges), what the other tail readers make of a record that
+//       carries it (nothing), the verdict (one account one voice, a strict majority, two at least), the stamp, and
+//       team2WinTeamOf under it (T2_CONV / a refusal / an abstention)
+//   [2] ranked 2V2, seat 1 gone for good, the three left placed 1 / 2 / 3: settled by place inside +30 / -10, the other
+//       team on its team win, nobody struck or flagged, no rating write, the leaver fined as ever, the win records
+//   [3] old records settle as they did: no block (a build before this) = a block that says "did not turn" (byte for byte)
+//   [4] one of three says "turned": no majority -- read as a team match, his rank no claim, nobody struck
+//   [5] ranked 3V3, seats of both teams gone: no team floor, everybody by place
+//   [6] the other team's player placed last in his promotion band: promoted like a team win
+//   [7] quick 2V2: no points, no rating, XP and the win records as [2]
+//   [8] the teammate gone for two levels who came back (TEAM_ABS_SHIELD): off = the bytes of today; on = the loser who
+//       stayed is shielded, nothing of the returned player's own moves; one level = no shield
+//   [9] the team that lost a player not accounted for (its seats named by the others only): by place, no floor
+//   [10] mutants: each rule taken out turns a check above red
+// State isolation is structural (every *_FILE var scanned and redirected, cwd = temp dir), like test/strict-gate.js.
+const { spawnSync } = require('child_process');
+const fs = require('fs'), path = require('path'), os = require('os');
+const SCRUB = ['TEAM_ABS_SHIELD', 'TEAM_ABS_MIN', 'EAC_EXCUSE_CAP', 'EAC_EXCUSE_WINDOW_MS', 'EAC_EXCUSE_FINE', 'PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'LEAVE_CONFIRM_MS', 'ABSENT_GRACE_MS', 'STARTS_MATURITY_MS', 'GITHUB_STEP_SUMMARY', 'T2LD_HOLD_LONE', 'CATCH_UP'];
+for (const k of SCRUB) delete process.env[k];
+process.env.STATE_SALT = 's';   // same salt as the child runs below, so v.pid() addresses their state rows
+const v = require(path.join(__dirname, '..', 'validate.js'));
+const MSIG = require(path.join(__dirname, '..', 'match-sig.js'));
+
+let failN = 0;
+const ok = (m) => console.log('  ok    ' + m);
+const bad = (m) => { failN++; console.log('  FAIL  ' + m); };
+const T = (label, cond, detail) => { if (cond) ok(label); else bad(label + (detail ? ' -- ' + detail : '')); };
+const J = JSON.stringify;
+
+const VALIDATE = path.join(__dirname, '..', 'validate.js');
+const SRC = fs.readFileSync(VALIDATE, 'utf8');
+const FILE_VARS = Array.from(new Set(Array.from(SRC.matchAll(/process\.env\.([A-Z0-9_]+_FILE)\b/g), m => m[1])));
+const STUB = [
+  "const fs = require('fs');",
+  "const FX = JSON.parse(fs.readFileSync(process.env.STUB_FIXTURE, 'utf8'));",
+  'const byId = {}; for (const b of FX.boards) byId[String(b.id)] = b;',
+  'let nextId = 90000;',
+  'const resp = (o) => { const t = JSON.stringify(o); return { ok: true, status: 200, text: async () => t }; };',
+  'global.fetch = async (url, init) => {',
+  '  const u = String(url);',
+  "  if (init && init.method === 'POST') {",
+  "    const body = String(init.body || '');",
+  "    fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ url: u, body }) + '\\n');",
+  '    if (/FindOrCreateLeaderboard/.test(u)) { const id = nextId++; return resp({ result: { result: 1, leaderboard: { leaderBoardID: id, leaderboardid: id } } }); }',
+  '    return resp({ result: { result: 1 } });',
+  '  }',
+  '  if (/GetLeaderboardsForGame/.test(u)) return resp({ response: { leaderboards: FX.boards.map(b => ({ id: b.id, name: b.name, entries: b.entries.length })) } });',
+  '  if (/GetLeaderboardEntries/.test(u)) {',
+  '    const b = byId[/leaderboardid=([0-9]+)/.exec(u)[1]];',
+  '    let ents = b ? b.entries : [];',
+  '    const around = /RequestAroundUser/.test(u) ? /steamid=([0-9]+)/.exec(u)[1] : null;',
+  '    if (around) ents = ents.filter(e => String(e.steamID) === around);',
+  '    const rs = /rangestart=([0-9]+)/.exec(u);',
+  '    if (!around && rs && Number(rs[1]) > 1) ents = [];',
+  '    return resp({ leaderboardEntryInformation: { leaderboardEntries: ents.map(e => ({ steamID: String(e.steamID), score: e.score | 0, detailData: e.detailData || \'\' })) } });',
+  '  }',
+  '  return resp({});',
+  '};',
+].join('\n');
+const hexLE = (arr) => arr.map(n => { const b = ((n | 0) >>> 0).toString(16).padStart(8, '0'); return b.slice(6, 8) + b.slice(4, 6) + b.slice(2, 4) + b.slice(0, 2); }).join('');
+
+// boards: [{ id, name, entries: [{ steamID, score, details: int[] }] }]; files: { STARTS_FILE: obj, ... } carried state
+function runCron(boards, files, env, script) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'team-drop-'));
+  try {
+    const stub = path.join(dir, 'stub.js'); fs.writeFileSync(stub, STUB);
+    const fxPath = path.join(dir, 'fx.json');
+    fs.writeFileSync(fxPath, JSON.stringify({ boards: boards.map(b => ({ id: b.id, name: b.name, entries: (b.entries || []).map(e => ({ steamID: e.steamID, score: e.score | 0, detailData: hexLE(e.details || []) })) })) }));
+    const logPath = path.join(dir, 'post.log'); fs.writeFileSync(logPath, '');
+    const sumPath = path.join(dir, 'summary.md'); fs.writeFileSync(sumPath, '');
+    const stateEnv = {};
+    for (const k of FILE_VARS) stateEnv[k] = path.join(dir, k.toLowerCase() + '.json');
+    for (const k of Object.keys(files || {})) fs.writeFileSync(stateEnv[k], JSON.stringify(files[k]));
+    const base = Object.assign({}, process.env);
+    for (const k of SCRUB) delete base[k];
+    const e = Object.assign(base, {
+      STEAM_PUBLISHER_KEY: 'k', APPID: '1', LB_PREFIX: 'shard_', RANKED_LB: 'rating', LP_LB: 'points', XP_LB: 'progress', STATE_SALT: 's',
+      STUB_FIXTURE: fxPath, STUB_LOG: logPath, GITHUB_STEP_SUMMARY: sumPath, CONCURRENCY: '1', STRICT_BOARDS: '0',
+      SEASON_NOW: '2026-10-01T00:00:00Z',   // the season clock pinned (the preseason: no placement matches)
+    }, stateEnv, env || {});
+    const r = spawnSync(process.execPath, ['-r', stub, script || VALIDATE], { env: e, encoding: 'utf8', cwd: dir, timeout: 120000 });
+    const posts = fs.readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const state = {};
+    for (const k of FILE_VARS) { try { state[k] = JSON.parse(fs.readFileSync(stateEnv[k], 'utf8')); } catch (err) {} }
+    return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), posts, state, summary: fs.readFileSync(sumPath, 'utf8') };
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) {} }
+}
+// carry a run's state into the next run as if `ms` of wall time had passed (test/leaver-own-record.js)
+function advance(state, ms) {
+  const files = JSON.parse(JSON.stringify(state));
+  const st = files.STARTS_FILE || {};
+  for (const k of Object.keys(st)) { if (st[k] && st[k].t0) st[k].t0 -= ms; if (st[k] && st[k].absentAt) st[k].absentAt -= ms; }
+  const sg = files.SIGNALS_FILE;
+  if (sg && sg.players) for (const k of Object.keys(sg.players)) if (sg.players[k].bz) sg.players[k].bz -= ms;
+  return files;
+}
+const noKey = (b) => b.replace(/&?key=[^&]*/, '');
+const posts = (r, boardId) => r.posts.filter(p => /SetLeaderboardScore/.test(p.url) && new RegExp('leaderboardid=' + boardId + '(&|$)').test(p.body));
+const processedOf = (r) => new Set(r.state.PROCESSED_FILE || []);
+const leavesOf = (r, sid) => (((r.state.LEAVERS_FILE || {})[v.pid(sid)]) || {}).leaves | 0;
+const sigOf = (r, sid) => (((r.state.SIGNALS_FILE || {}).players || {})[v.pid(sid)]) || {};
+const strikesOf = (r, sid) => (((r.state.SIGNALS_FILE || {}).t2ld || {})[v.pid(sid)] || []).length;
+const writesFor = (r, boardId, sid) => posts(r, boardId).filter(p => new RegExp('steamid=' + sid + '(&|$)').test(p.body)).map(p => noKey(p.body));
+const scoreOf = (w) => { const m = /(?:^|&)score=(-?[0-9]+)/.exec(w || ''); return m ? Number(m[1]) : null; };
+// the points a run left an account with (its last points write), or null when it wrote none
+const ptsOf = (r, sid) => { const w = writesFor(r, 7, sid); return w.length ? scoreOf(w[w.length - 1]) : null; };
+const xpStateOf = (r, sid) => ((r.state.XP_FILE || {})[v.pid(sid)]) || {};
+const wl = (r, sid) => [xpStateOf(r, sid).cw | 0, xpStateOf(r, sid).cl | 0];
+
+const A = '76561198000000001', B = '76561198000000002', C = '76561198000000003', D = '76561198000000004', E = '76561198000000005', F = '76561198000000006';
+const sidPair = (sid) => { const b = BigInt(sid); return [Number(b & 0xFFFFFFFFn) | 0, Number((b >> 32n) & 0xFFFFFFFFn) | 0]; };
+// a record (result-reporter wire form): magic, ver, mt, hash, seed, seat, rank, (levels << 1) | win, pc, dur, scores, disp, roster, [tail]
+function rec(magic, mt, hash, seat, ros, o) {
+  o = o || {};
+  const zero = magic !== 0xB1, pc = ros.length, sc = o.scores || [];
+  const d = [magic, 3, mt, hash | 0, 1234, seat, zero ? 0 : (o.rank | 0), zero ? 0 : (((o.levels || 6) << 1) | (o.win ? 1 : 0)), pc, zero ? 0 : 720];
+  for (let i = 0; i < pc; i++) d.push(zero ? 0 : (sc[i] | 0));
+  d.push(o.disp | 0);
+  for (const s of ros) { const p = sidPair(s); d.push(p[0], p[1]); }
+  return d.concat(o.tail || []);
+}
+const CHARS = (pc) => [(0xD8 | (1 << 8) | (pc << 16)) | 0].concat(pc > 4 ? [0x03020100, 0x00000201] : [0x03020100]);   // the 5.4a char block
+// the O1094 block; abs = { seat: [levels] }
+const TD = (from, mask, o) => {
+  o = o || {};
+  let lo = 0, hi = 0;
+  for (const s of Object.keys(o.abs || {})) for (const L of o.abs[s]) { if ((s | 0) < 3) lo |= 1 << (9 * (s | 0) + L); else hi |= 1 << (9 * ((s | 0) - 3) + L); }
+  return [(v.TD_MAGIC | ((o.ver == null ? v.TD_VER : o.ver) << 8) | ((o.len == null ? v.TD_LEN : o.len) << 16)) | 0, from | 0, (mask | 0) | ((o.extra ? 1 : 0) << 6), lo | 0, hi | 0];
+};
+const settle = (mt, hash, seat, ros, o) => ({ sid: ros[seat], d: rec(0xB1, mt, hash, seat, ros, o) });
+const startRec = (mt, hash, seat, ros) => ({ sid: ros[seat], d: rec(0xB2, mt, hash, seat, ros) });
+const keyOf = (mt, hash) => (hash | 0) + '_1234_' + mt;
+function boardsWith(recs, pts) {   // recs: [{ sid, d }] spread over distinct shard rows (one account = one entry per shard); pts: { sid: points } (default 2500 each)
+  const boards = [];
+  for (let i = 0; i < 50; i++) boards.push({ id: 1000 + i, name: 'shard_' + i, entries: [] });
+  const used = {};
+  for (const r of recs) { const k = r.sid; used[k] = used[k] || 0; boards[used[k]++].entries.push({ steamID: r.sid, score: 1, details: r.d }); }
+  boards.push({ id: 5, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] },
+    { id: 7, name: 'points', entries: [A, B, C, D, E, F].map(s => ({ steamID: s, score: (pts && pts[s] != null) ? pts[s] : 2500 })) }, { id: 8, name: 'cp_bank', entries: [] });
+  return boards;
+}
+const FLOOR = v.SANITY.MIN_START_AGE_MS;
+// run 1 (first sighting, deferred by the start floor), run 2 one floor later (an absent seat is waited for), run 3 past the
+//   leave confirmation: the group settles
+function threeRuns(recs, o) {
+  o = o || {};
+  const r1 = runCron(boardsWith(recs, o.pts), o.files, o.env, o.script);
+  const r2 = runCron(boardsWith(recs, o.pts), advance(r1.state, FLOOR + 1000), o.env, o.script);
+  const r3 = runCron(boardsWith(recs, o.pts), advance(r2.state, v.LEAVE_CONFIRM_MS), o.env, o.script);
+  return { r1, r2, r3, allOk: r1.code === 0 && r2.code === 0 && r3.code === 0 };
+}
+const mutants = [];
+const mutant = (pairs, tag) => {
+  let s = SRC;
+  for (const [from, to] of pairs) { if (s.split(from).length !== 2) { bad(tag + ' mutant: anchor not found exactly once (' + from.slice(0, 70) + ')'); return null; } s = s.replace(from, to); }
+  const script = path.join(__dirname, '..', '.mutant-team-drop-' + process.pid + '-' + tag.replace(/[^a-z0-9]/gi, '') + '.js');
+  fs.writeFileSync(script, s);
+  mutants.push(script);
+  return script;
+};
+
+const ROS = [A, B, C, D], ROS6 = [A, B, C, D, E, F];
+// the standard turned table: a ranked 2V2 (teams A B / C D), B (seat 1) gone for good from round 3 on (he wrote his start,
+//   nothing else); A, C and D played it out as a brawl and are placed 1 / 2 / 3 by money -- seat 0 "team A won", seat 2
+//   "team B won", seat 3 "team B lost" under the old reading of the rank field
+const SC = [9000, 100, 7000, 5000];
+const TURN = () => CHARS(4).concat(TD(3, 2, { abs: { 1: [3, 4, 5, 6] } }));
+const turnedTable = (mt, h, o) => {
+  o = o || {};
+  const tail = o.tail || TURN;
+  return [settle(mt, h, 0, ROS, { rank: 1, win: 1, scores: SC, tail: tail(0) }), settle(mt, h, 2, ROS, { rank: 2, win: 1, scores: SC, tail: tail(2) }),
+    settle(mt, h, 3, ROS, { rank: (o.rank3 == null ? 3 : o.rank3), win: 1, scores: SC, tail: tail(3) })]
+    .concat(o.noStarts ? [] : [startRec(mt, h, 0, ROS), startRec(mt, h, 2, ROS), startRec(mt, h, 3, ROS)], (o.noStarts || o.noStartB) ? [] : [startRec(mt, h, 1, ROS)]);
+};
+const STRUCK = /team2 (lone|team) dissent /, FLAGGED = /sanity-flagged|inconsistent\/invalid|rank-conflict/;
+
+console.log('=== a 2V2 / 3V3 that turned into a brawl when a random teammate dropped (O1094) ===');
+try {
+  // ---- [1] units ----
+  {
+    T('[1] constants: block 0xEB v1 len 4; team2WinTeamOf\'s "agreed, no team" is no team index', v.TD_MAGIC === 0xEB && v.TD_VER === 1 && v.TD_LEN === 4 && v.T2_CONV !== 0 && v.T2_CONV !== 1 && v.T2_CONV != null);
+    const R = (seat, tail, o) => ({ steamID: (o && o.sid) || ROS[seat], d: rec(0xB1, (o && o.mt) || 6, 1, seat, (o && o.ros) || ROS, Object.assign({ rank: 1, scores: SC, tail }, o)) });
+    const blk = (tail, o) => v.teamDropBlockOf(R(0, tail, o));
+    T('[1] reader: right after the roster; after the char block; after a block it does not know (walked past by its length)',
+      J(blk(TD(3, 2))) === J({ from: 3, mask: 2, extra: 0, abs: [0, 0, 0, 0] }) && blk(CHARS(4).concat(TD(3, 2))).from === 3 && blk([(0xDB | (1 << 8) | (1 << 16)) | 0, 2].concat(TD(4, 8))).mask === 8, J(blk(TD(3, 2))));
+    T('[1] reader: the extra level bit; the absences per seat (nine bits each, seats 0-2 / 3-5)',
+      blk(TD(6, 2, { extra: 1 })).extra === 1 && J(blk(TD(-1, 0, { abs: { 1: [2, 3], 3: [1] } })).abs) === J([0, 12, 0, 2]) && J(v.teamDropBlockOf(R(0, TD(2, 16, { abs: { 4: [1, 2, 3] } }), { mt: 9, ros: ROS6, scores: [1, 2, 3, 4, 5, 6] })).abs) === J([0, 0, 0, 0, 14, 0]));
+    T('[1] reader: a later block stays readable behind it (the 0xE5 signature block comes last)', blk(TD(3, 2).concat([(0xE5 | (1 << 8) | (2 << 16)) | 0, 7, 8])).from === 3);
+    T('[1] reader: no block / another version / another length / cut short -> none',
+      blk([]) === null && blk(TD(3, 2, { ver: 2 })) === null && blk(TD(3, 2, { len: 5 }).concat([0])) === null && blk(TD(3, 2).slice(0, 4)) === null);
+    T('[1] reader: words out of range -> none (a seat past the table, no seat on a turned match, a mask on a match that did not turn, round 0, absences of a seat that is not there)',
+      blk(TD(3, 16)) === null && blk(TD(3, 0)) === null && blk(TD(-1, 2)) === null && blk(TD(0, 2)) === null && blk(TD(-2, 0)) === null && blk(TD(-1, 0, { abs: { 4: [1] } })) === null && blk([TD(3, 2)[0], 3, 2 | 128, 0, 0]) === null);
+    T('[1] reader: not on a brawl, a friends\' room or an endless record; on both team modes', blk(TD(3, 2), { mt: 2 }) === null && blk(TD(3, 2), { mt: 10 }) === null && blk(TD(-1, 0), { mt: 4 }) !== null && blk(TD(-1, 0), { mt: 3 }) !== null);
+    // the other tail readers: a record with the block reads exactly as the same record without it
+    {
+      const gt = [(0xDB | (1 << 8) | (1 << 16)) | 0, 4], ed = [(v.ED_MAGIC | (v.ED_VER << 8) | (v.ED_LEN << 16)) | 0, 2];
+      const sig = [(0xE5 | (1 << 8) | (20 << 16)) | 0].concat(new Array(20).fill(7));
+      const withB = R(0, CHARS(4).concat(ed, TD(3, 2, { abs: { 1: [3, 4] } }), sig)), without = R(0, CHARS(4).concat(ed, sig));
+      T('[1] the anti-cheat removal reader, the gamble reader and the lift reader walk past it', v.eacDropMaskOf(withB) === v.eacDropMaskOf(without) && v.eacDropMaskOf(withB) === 2
+        && v.gambleTagOf(withB) === v.gambleTagOf(without) && J(v.liftOrphanBlockOf(Object.assign({}, withB, { d: withB.d.map((x, i) => (i === 2 ? 2 : x)) }))) === J(v.liftOrphanBlockOf(Object.assign({}, without, { d: without.d.map((x, i) => (i === 2 ? 2 : x)) }))));
+      T('[1] the signature block is found behind it; the character block before it reads the same', MSIG.find(withB.d).state === 'ok' && MSIG.find(without.d).state === 'ok' && MSIG.find(withB.d).at === MSIG.find(without.d).at + 5
+        && J(v.decodeCharBlock(withB.d, 11 + 12, 4)) === J(v.decodeCharBlock(without.d, 11 + 12, 4)));
+      T('[1] the signed message does not cover the block or the rank field', J(MSIG.message(withB.d, withB.d.slice(MSIG.find(withB.d).at))) === J(MSIG.message(Object.assign([], without.d, { 6: 3 }), without.d.slice(MSIG.find(without.d).at))));
+      T('[1] a full 3V3 record with every block fits a row (64 ints)', rec(0xB1, 9, 1, 0, ROS6, { rank: 1, scores: [1, 2, 3, 4, 5, 6], tail: [0x74320000 | 2].concat(CHARS(6), ed, TD(3, 2), sig) }).length <= 64);
+    }
+    // the verdict
+    const says = (list) => list.map((x, i) => R(x.seat == null ? [0, 2, 3, 1][i] : x.seat, x.tail, { sid: x.sid || ('w' + i), rank: x.rank == null ? i + 1 : x.rank }));
+    const tally = (list) => { const t = v.teamDropTally(says(list)); return t ? [t.from, t.mask, t.extra, t.n, t.of].join('/') : null; };
+    T('[1] verdict: three of three', tally([{ tail: TD(3, 2) }, { tail: TD(3, 2) }, { tail: TD(3, 2) }]) === '3/2/0/3/3');
+    T('[1] verdict: two of three (the third did not see it)', tally([{ tail: TD(3, 2) }, { tail: TD(3, 2) }, { tail: TD(-1, 0) }]) === '3/2/0/2/3');
+    T('[1] verdict: one of three, two of four, one of two -> none (a strict majority)', tally([{ tail: TD(3, 2) }, { tail: TD(-1, 0) }, { tail: [] }]) === null
+      && tally([{ tail: TD(3, 2) }, { tail: TD(3, 2) }, { tail: [] }, { tail: [] }]) === null && tally([{ tail: TD(3, 2) }, { tail: [] }]) === null);
+    T('[1] verdict: one account alone is nothing, however many records it writes', tally([{ tail: TD(3, 2) }]) === null && tally([{ tail: TD(3, 2), sid: 'x' }, { tail: TD(3, 2), sid: 'x' }]) === null
+      && tally([{ tail: TD(3, 2), sid: 'x' }, { tail: TD(3, 2), sid: 'x' }, { tail: [], sid: 'y' }]) === null);
+    T('[1] verdict: the readings must be one and the same (another round, another seat, the extra level) -> none', tally([{ tail: TD(3, 2) }, { tail: TD(4, 2) }]) === null && tally([{ tail: TD(3, 2) }, { tail: TD(3, 4) }]) === null
+      && tally([{ tail: TD(3, 2) }, { tail: TD(3, 2, { extra: 1 }) }]) === null && tally([{ tail: TD(3, 2) }, { tail: TD(3, 2) }, { tail: TD(4, 2) }]) === '3/2/0/2/3');
+    T('[1] verdict: an account says it when one record of his does and none says another (his earlier record from before the turn does not unsay it)',
+      tally([{ tail: TD(-1, 0), sid: 'x' }, { tail: TD(3, 2), sid: 'x' }, { tail: TD(3, 2), sid: 'y' }]) === '3/2/0/2/2' && tally([{ tail: TD(4, 2), sid: 'x' }, { tail: TD(3, 2), sid: 'x' }, { tail: TD(3, 2), sid: 'y' }, { tail: TD(3, 2), sid: 'z' }]) === '3/2/0/2/3');
+    T('[1] verdict: only a code that can turn (quick / ranked 2V2, 3V3)', v.teamDropTally([R(0, TD(-1, 0), { mt: 4, sid: 'a' }), R(2, TD(-1, 0), { mt: 4, sid: 'b' })]) === null);
+    // team2WinTeamOf under the verdict: the table of [2]
+    const g3 = () => [R(0, TD(3, 2), { rank: 1 }), R(2, TD(3, 2), { rank: 2 }), R(3, TD(3, 2), { rank: 3 })];
+    T('[1] the three left, placed 1 / 2 / 3: agreed (T2_CONV), no sanity flag -- the same ranks without the block are a conflict',
+      v.team2WinTeamOf(g3()) === v.T2_CONV && J(v.sanityFlags(g3())) === '[]' && v.team2WinTeamOf(g3().map((r) => Object.assign({}, r, { d: r.d.slice(0, 11 + 12) }))) === null);
+    T('[1] a refusal (rank 0) in a turned match stays a refusal', (() => { const g = g3(); g[2].d[6] = 0; return v.team2WinTeamOf(g) === null && v.sanityFlags(g).indexOf('rank-conflict') >= 0; })());
+    T('[1] no lone dissenter among the three (Q51)', v.team2LoneDissent(g3(), (r) => J(r.d.slice(10, 14))) === null);
+    // the stamp: a lane's subset reads the key's verdict
+    {
+      const g = g3().concat([R(1, TD(-1, 0), { rank: 4 })]);   // a fourth writer who says "did not turn": three of four still say it
+      const td = v.teamDropStamp(g);
+      T('[1] the stamp: one record of a stamped key alone reads the key\'s verdict (unstamped, one record is one voice: none)', td && td.n === 3 && v.teamDropOf([g[3]]) === td && v.team2WinTeamOf([g[3]]) === v.T2_CONV
+        && v.teamDropOf([R(0, TD(3, 2))]) === null);
+      const h = [R(0, TD(3, 2), { rank: 1 }), R(2, TD(-1, 0), { rank: 1 }), R(3, TD(-1, 0), { rank: 2 })];   // one of three says it; the others claim team B
+      T('[1] a key that did not turn: the record that says "turned" makes no team claim (the others decide: team B), alone it claims nothing',
+        v.teamDropStamp(h) === null && v.team2WinTeamOf(h) === 1 && v.team2WinTeamOf([h[0]]) === null && v.team2LoneDissent(h, (r) => J(r.d.slice(10, 14))) === null);
+    }
+    T('[1] the other team: the rules file\'s reading', v.teamDropOpp(6, 2) === 1 && v.teamDropOpp(6, 6) === -1 && v.teamDropOpp(9, 16) === 0);
+    // the absences
+    const absOf = (list) => v.teamAbsSeats(says(list)).join(',');
+    T('[1] absences: a seat gone when two levels began, by two of three writers', absOf([{ tail: TD(-1, 0, { abs: { 1: [2, 3] } }) }, { tail: TD(-1, 0, { abs: { 1: [2, 3] } }) }, { tail: [] }]) === '1');
+    T('[1] absences: one level is not enough; one writer is not enough; one account twice is one voice', absOf([{ tail: TD(-1, 0, { abs: { 1: [2] } }) }, { tail: TD(-1, 0, { abs: { 1: [2] } }) }]) === ''
+      && absOf([{ tail: TD(-1, 0, { abs: { 1: [2, 3] } }) }, { tail: [] }]) === '' && absOf([{ tail: TD(-1, 0, { abs: { 1: [2, 3] } }), sid: 'x' }, { tail: TD(-1, 0, { abs: { 1: [2, 3] } }), sid: 'x' }, { tail: [], sid: 'y' }]) === '');
+    T('[1] the switch is off unless set; two levels', v.TEAM_ABS_SHIELD === false && v.TEAM_ABS_MIN === 2);
+    T('[1] the win reading: a ranking that carries its own (a turned match) is read through it, any other by careerWon',
+      (() => { const rk = { a: 3, b: 1 }; const plain = [v.wonAt(6, rk, 'a'), v.wonAt(6, rk, 'b')]; rk[v.T2_WON_OF] = (sid, r) => sid === 'a' || r === 1; return J(plain) === '[false,true]' && v.wonAt(6, rk, 'a') === true && v.wonAt(6, Object.assign({}, rk), 'a') === true && Object.keys(rk).length === 2; })());
+  }
+
+  // ---- [2] the standard turned table, ranked ----
+  const H2 = 0x9461;
+  const base = threeRuns(turnedTable(6, H2));
+  const baseChecks = (x, tag) => {
+    const r = x.r3, out = [];
+    const Cc = (label, cond, detail) => out.push([tag + ' ' + label, !!cond, detail]);
+    Cc('three runs exit 0; the match settles on run 3', x.allOk && !processedOf(x.r2).has(keyOf(6, H2)) && processedOf(r).has(keyOf(6, H2)), r.out.slice(-700));
+    Cc('nobody struck, nobody flagged', !STRUCK.test(x.r1.out + x.r2.out + r.out) && !FLAGGED.test(x.r1.out + x.r2.out + r.out) && [A, C, D].every((s) => strikesOf(r, s) === 0 && !(sigOf(r, s).f | 0)),
+      (x.r1.out + r.out).split('\n').filter((l) => STRUCK.test(l) || FLAGGED.test(l)).join(' | ').slice(0, 400));
+    Cc('read as turned from round 3, by the three writers', /turned into a brawl from round 3 \(seat 1 gone\): 3 of 3 writers say so/.test(r.out) && /team-drop [^\n]*settled by place \(seat 0 #1, seat 2 #2, seat 3 #3\), team 1 \(nobody of it had dropped\) recorded as the winner/.test(r.out),
+      r.out.split('\n').filter((l) => /brawl|team-drop/.test(l)).join(' | ').slice(0, 500));
+    Cc('A (stayed, first): +30 (38 held at the bound)', ptsOf(r, A) === 2530, String(ptsOf(r, A)));
+    Cc('C (the other team, second): its team win +21 (the brawl place alone: +3)', ptsOf(r, C) === 2521, String(ptsOf(r, C)));
+    Cc('D (the other team, last): its team win +21 (the brawl place alone: -10)', ptsOf(r, D) === 2521, String(ptsOf(r, D)));
+    Cc('B (gone): convicted as ever -- one leave, -100 points', leavesOf(r, B) === 1 && ptsOf(r, B) === 2400, leavesOf(r, B) + ' / ' + ptsOf(r, B));
+    Cc('no rating write for anybody (the hidden rating does not move), no skill entry moved', [A, B, C, D].every((s) => writesFor(r, 6, s).length === 0) && [A, C, D].every((s) => !(r.state.SKILL_FILE || {})[v.pid(s)]),
+      J([A, B, C, D].map((s) => writesFor(r, 6, s).length)) + ' ' + J(Object.keys(r.state.SKILL_FILE || {})));
+    Cc('no repeat-group memory moved', !Object.keys(r.state.GROUPS_FILE || {}).length, J(r.state.GROUPS_FILE));
+    Cc('XP credited to the three (a write each)', [A, C, D].every((s) => writesFor(r, 5, s).length >= 1) && writesFor(r, 5, B).length === 0);
+    Cc('the win records: A by his first place, C and D with their team (D placed last)', J([wl(r, A), wl(r, C), wl(r, D)]) === J([[1, 0], [1, 0], [1, 0]]), J([wl(r, A), wl(r, C), wl(r, D)]));
+    Cc('the settle lines say so', /\(rating not moved, O1094\) \| pts 2500\+30->2530 \[BRAWL, held at 30\]/.test(r.out) && /pts 2500\+21->2521 \[BRAWL, team-win floor\]/.test(r.out), r.out.split('\n').filter((l) => /  settle /.test(l)).join(' | ').slice(0, 600));
+    return out;
+  };
+  for (const [l, c, d] of baseChecks(base, '[2]')) T(l, c, d);
+
+  // ---- [3] old records settle as they did ----
+  //   the same money as a team match team B won (C first, D second, A third): no block at all (a build before this) against a
+  //   block that says "did not turn" with B's absences (a build that knows the block, the switch off)
+  const H3 = 0x9462;
+  const teamTable = (h, tail, o) => {
+    o = o || {};
+    return [settle(6, h, 0, ROS, { rank: (o.rankA == null ? 3 : o.rankA), scores: SC, tail: (o.tailA || tail)(0) }), settle(6, h, 2, ROS, { rank: 1, win: 1, scores: SC, tail: tail(2) }),
+      settle(6, h, 3, ROS, { rank: 2, win: 1, scores: SC, tail: tail(3) }), startRec(6, h, 0, ROS), startRec(6, h, 1, ROS), startRec(6, h, 2, ROS), startRec(6, h, 3, ROS)];
+  };
+  const NOBLOCK = () => CHARS(4), STAYED = () => CHARS(4).concat(TD(-1, 0, { abs: { 1: [3, 4, 5, 6] } }));
+  const ctl = threeRuns(teamTable(H3, NOBLOCK));
+  {
+    const r = ctl.r3;
+    T('[3] control (no block): a team match team B won -- C and D +21, A the shielded loss -2, B convicted', ctl.allOk && processedOf(r).has(keyOf(6, H3)) && J([ptsOf(r, A), ptsOf(r, C), ptsOf(r, D), ptsOf(r, B)]) === J([2498, 2521, 2521, 2400]) && !/brawl/.test(r.out),
+      J([ptsOf(r, A), ptsOf(r, C), ptsOf(r, D), ptsOf(r, B)]));
+    T('[3] control: the ratings move as ever (a rating write each)', [A, C, D].every((s) => writesFor(r, 6, s).length === 1));
+    const st = threeRuns(teamTable(H3, STAYED));
+    const same = [5, 6, 7, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(st.r3, id, s)) === J(writesFor(r, id, s))));
+    T('[3] a block that says "did not turn" (with the absences): every write of every board byte for byte the control\'s', st.allOk && same && !/brawl|team-absent/.test(st.r3.out),
+      [5, 6, 7].map((id) => [A, B, C, D].map((s) => writesFor(st.r3, id, s).length).join('')).join(' / '));
+    T('[3] ... and the state files that carry ratings and leaves are the control\'s', J(st.r3.state.SKILL_FILE) === J(r.state.SKILL_FILE) && J(st.r3.state.LEAVERS_FILE) === J(r.state.LEAVERS_FILE));
+
+    // ---- [4] one of three says "turned" ----
+    const SAID = () => CHARS(4).concat(TD(3, 2, { abs: { 1: [3, 4, 5, 6] } }));
+    const sp = threeRuns(teamTable(H3, STAYED, { tailA: SAID, rankA: 1 }));   // A: "turned", his rank his place (1); C and D: a team match their team won
+    const sameSp = [5, 6, 7, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(sp.r3, id, s)) === J(writesFor(r, id, s))));
+    T('[4] one of three says it: read as a team match -- settled exactly as the control, nobody struck or flagged', sp.allOk && sameSp && !STRUCK.test(sp.r1.out + sp.r3.out) && !FLAGGED.test(sp.r1.out + sp.r3.out)
+      && /1 of 3 writers say the match turned into a brawl, no majority on one reading/.test(sp.r3.out) && strikesOf(sp.r3, A) === 0,
+      (sp.r1.out + sp.r3.out).split('\n').filter((l) => STRUCK.test(l) || FLAGGED.test(l) || /brawl/.test(l)).join(' | ').slice(0, 500));
+    base.split = sp; base.ctl = ctl;
+  }
+
+  // ---- [5] ranked 3V3, seats of both teams gone ----
+  {
+    const H5 = 0x9465, SC6 = [9000, 0, 5000, 7000, 0, 3000], tail = () => CHARS(6).concat(TD(2, (1 << 1) | (1 << 4)));
+    const here = [[0, 1], [2, 3], [3, 2], [5, 4]];   // seat, his place among the six by money (seats 1 and 4 hold 0)
+    const recs = here.map(([s, rk]) => settle(9, H5, s, ROS6, { rank: rk, scores: SC6, tail: tail() })).concat([0, 1, 2, 3, 4, 5].map((s) => startRec(9, H5, s, ROS6)));
+    const x = threeRuns(recs), r = x.r3;
+    T('[5] settled, nobody struck; no team recorded as the winner', x.allOk && processedOf(r).has(keyOf(9, H5)) && !STRUCK.test(r.out) && !FLAGGED.test(r.out) && /seats of both teams were gone: no team recorded as the winner/.test(r.out), r.out.slice(-600));
+    T('[5] everybody by place inside the bounds, no floor: +30 / +15 / -4 / -10', J([ptsOf(r, A), ptsOf(r, D), ptsOf(r, C), ptsOf(r, F)]) === J([2530, 2515, 2496, 2490]), J([ptsOf(r, A), ptsOf(r, D), ptsOf(r, C), ptsOf(r, F)]));
+    T('[5] both leavers convicted; the win record by first place only', leavesOf(r, B) === 1 && leavesOf(r, E) === 1 && J([wl(r, A), wl(r, D), wl(r, C), wl(r, F)]) === J([[1, 0], [0, 1], [0, 1], [0, 1]]), J([wl(r, A), wl(r, D), wl(r, C), wl(r, F)]));
+  }
+
+  // ---- [6] the other team's player placed last, in his promotion band ----
+  {
+    const H6 = 0x9466;
+    const x = threeRuns(turnedTable(6, H6), { pts: { [D]: 2940 } }), r = x.r3;
+    T('[6] D (2940, placed last): promoted like a team win, to the line + 150', x.allOk && ptsOf(r, D) === 3150 && /SERIES PROMOTED/.test(r.out), String(ptsOf(r, D)));
+    const y = threeRuns(turnedTable(6, H6 + 1), { pts: { [D]: 2060 } });
+    T('[6] A at 2060 would be relegated by a last place in a brawl; here D (2060, last, the other team) just takes his team win, and nobody is forced down', y.allOk && ptsOf(y.r3, D) === 2081 && !/RELEGATED/.test(y.r3.out), String(ptsOf(y.r3, D)));
+  }
+
+  // ---- [7] quick 2V2 ----
+  {
+    const H7 = 0x9467;
+    const x = threeRuns(turnedTable(5, H7)), r = x.r3;
+    T('[7] quick: settled, nobody struck, no points and no rating write for anybody', x.allOk && processedOf(r).has(keyOf(5, H7)) && !STRUCK.test(r.out) && !FLAGGED.test(r.out)
+      && [A, B, C, D].every((s) => writesFor(r, 7, s).length === 0 && writesFor(r, 6, s).length === 0), J([A, B, C, D].map((s) => [writesFor(r, 7, s).length, writesFor(r, 6, s).length])));
+    T('[7] quick: XP credited, the win records as the ranked table\'s, B\'s leave counted', [A, C, D].every((s) => writesFor(r, 5, s).length >= 1) && J([wl(r, A), wl(r, C), wl(r, D)]) === J([[1, 0], [1, 0], [1, 0]]) && leavesOf(r, B) === 1);
+  }
+
+  // ---- [8] the teammate gone for two levels who came back ----
+  {
+    const H8 = 0x9468, SC8 = [6000, 900, 7000, 5000];
+    const full = (h, tail) => [settle(6, h, 0, ROS, { rank: 3, scores: SC8, tail: tail() }), settle(6, h, 1, ROS, { rank: 4, scores: SC8, tail: tail() }),
+      settle(6, h, 2, ROS, { rank: 1, win: 1, scores: SC8, tail: tail() }), settle(6, h, 3, ROS, { rank: 2, win: 1, scores: SC8, tail: tail() })].concat([0, 1, 2, 3].map((s) => startRec(6, h, s, ROS)));
+    const two = (recs, env, script) => { const r1 = runCron(boardsWith(recs), null, env, script); const r2 = runCron(boardsWith(recs), advance(r1.state, FLOOR + 1000), env, script); return { r1, r2, ok: r1.code === 0 && r2.code === 0 }; };
+    const GONE2 = () => CHARS(4).concat(TD(-1, 0, { abs: { 1: [2, 3] } })), GONE1 = () => CHARS(4).concat(TD(-1, 0, { abs: { 1: [2] } }));
+    const c8 = two(full(H8, NOBLOCK)), off = two(full(H8, GONE2)), on = two(full(H8, GONE2), { TEAM_ABS_SHIELD: '1' }), one = two(full(H8, GONE1), { TEAM_ABS_SHIELD: '1' });
+    const pts = (x) => [A, B, C, D].map((s) => ptsOf(x.r2, s));
+    T('[8] control (no block): the team loss -7 each, the win +21 each', c8.ok && processedOf(c8.r2).has(keyOf(6, H8)) && J(pts(c8)) === J([2493, 2493, 2521, 2521]), J(pts(c8)));
+    T('[8] the switch off (the default): every write byte for byte the control\'s', off.ok && [5, 6, 7, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(off.r2, id, s)) === J(writesFor(c8.r2, id, s)))) && !/team-absent/.test(off.r2.out), J(pts(off)));
+    T('[8] the switch on: A (stayed, lost) is shielded -2 [PROTECTED]; B (gone two levels, back) -7 as he was; the winners as they were', on.ok && J(pts(on)) === J([2498, 2493, 2521, 2521])
+      && /team-absent [^\n]*seat 1 gone when 2 or more levels began/.test(on.r2.out) && /pts 2500-2->2498 \[PROTECTED normal -7\]/.test(on.r2.out) && leavesOf(on.r2, B) === 0, J(pts(on)));
+    T('[8] the switch on: the ratings, XP and CP writes are the control\'s (the shield is in the points plan only)', [5, 6, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(on.r2, id, s)) === J(writesFor(c8.r2, id, s)))));
+    T('[8] the switch on, gone for one level only: no shield', one.ok && J(pts(one)) === J(pts(c8)) && !/team-absent/.test(one.r2.out), J(pts(one)));
+    base.abs = { full, two, GONE2, c8 };
+  }
+
+  // ---- [9] the team that lost a player is not accounted for ----
+  const H9 = 0x9469;
+  const nf = threeRuns(turnedTable(6, H9, { noStartB: true }));   // B never wrote a start: named by the others only
+  {
+    const r = nf.r2;   // (a seat that never wrote a start is waited for by nobody: the match settles on run 2)
+    T('[9] B named by the others only: settled by place, no floor -- A +30, C +3, D -10; B not convicted (Q69)', nf.allOk && processedOf(r).has(keyOf(6, H9)) && J([ptsOf(r, A), ptsOf(r, C), ptsOf(r, D), ptsOf(r, B)]) === J([2530, 2503, 2490, null]) && leavesOf(r, B) === 0,
+      J([ptsOf(r, A), ptsOf(r, C), ptsOf(r, D), ptsOf(r, B)]) + ' ' + r.out.slice(-400));
+    T('[9] logged: the team that lost a player not accounted for, no team floor', /team-drop [^\n]*is not accounted for at this settle \(seat 1 named by the others only\) -- settled by place inside the bounds, no team floor for team 1/.test(r.out),
+      r.out.split('\n').filter((l) => /team-drop/.test(l)).join(' | ').slice(0, 500));
+    T('[9] still no rating moved, nobody flagged', [A, C, D].every((s) => writesFor(r, 6, s).length === 0) && !FLAGGED.test(r.out) && !STRUCK.test(r.out));
+  }
+
+  // ---- [10] mutants ----
+  {
+    const red = (x, tag) => baseChecks(x, tag).filter((c) => !c[1]).map((c) => c[0]);
+    const M = (label, pairs, tag, check) => { const script = mutant(pairs, tag); if (!script) return; const res = check(script); T('[10' + tag + '] mutant (' + label + '): ' + res[0], res[1], res[2]); };
+    // a: the verdict not read by team2WinTeamOf = the code before this change
+    M('the ranks of a turned match read as team claims again', [['const td = teamDropOf(g);\n  let win = null;', 'const td = null;\n  let win = null;'], ['if (td || teamDropSays(r)) continue;   // a place, not a claim', '']], 'a', (script) => {
+      const x = threeRuns(turnedTable(6, H2), { script }), all = x.r1.out + x.r2.out + x.r3.out;
+      return ['[2] goes red -- the honest third struck as a lone dissenter, the match not settled', x.allOk && STRUCK.test(all) && strikesOf(x.r3, C) === 1 && !processedOf(x.r3).has(keyOf(6, H2)) && red(x, 'm').length > 0, all.split('\n').filter((l) => STRUCK.test(l)).join(' | ').slice(0, 300)];
+    });
+    M('one voice is a verdict', [['if (n < TD_MIN_VOTES || n * 2 <= by.size) continue;', 'if (n < 1) continue;']], 'b', (script) => {
+      const SAID = () => CHARS(4).concat(TD(3, 2, { abs: { 1: [3, 4, 5, 6] } }));
+      const x = threeRuns(teamTable(H3, STAYED, { tailA: SAID, rankA: 1 }), { script });
+      return ['[4] goes red -- one writer turns the match', x.allOk && /turned into a brawl/.test(x.r3.out) && J(writesFor(x.r3, 7, A)) !== J(writesFor(base.split.r3, 7, A)), J(writesFor(x.r3, 7, A))];
+    });
+    M('a record that says "turned" claims a team in a key that did not turn', [['if (td || teamDropSays(r)) continue;   // a place, not a claim', 'if (td) continue;']], 'c', (script) => {
+      const SAID = () => CHARS(4).concat(TD(3, 2, { abs: { 1: [3, 4, 5, 6] } }));
+      const x = threeRuns(teamTable(H3, STAYED, { tailA: SAID, rankA: 1 }), { script }), all = x.r1.out + x.r2.out + x.r3.out;
+      return ['[4] goes red -- he is struck as a lone dissenter', x.allOk && STRUCK.test(all) && strikesOf(x.r3, A) === 1, all.split('\n').filter((l) => STRUCK.test(l)).join(' | ').slice(0, 300)];
+    });
+    M('the team ranks written over the places', [['    if (isTeamMt(matchType) && !turned) {\n      const tr = isSubScoreMt(matchType) ? team2RankOf(partsG', '    if (isTeamMt(matchType)) {\n      const tr = isSubScoreMt(matchType) ? team2RankOf(partsG']], 'd', (script) => {
+      const x = threeRuns(turnedTable(6, H2), { script }), r = red(x, 'm');
+      return ['[2] goes red -- A is no longer first', r.some((l) => /A \(stayed, first\)/.test(l)), r.join(' | ').slice(0, 300)];
+    });
+    M('the ratings move', [['      } else if (turned) {\n        // O1094 (the user\'s call Q6)', '      } else if (false) {\n        // O1094 (the user\'s call Q6)'], ['      if (rankedNow && tsOut.length && !turned) {', '      if (rankedNow && tsOut.length) {'],
+      ['        if (!turned) {   // Q160: the ranked rating', '        {   // Q160: the ranked rating'], ['        if (!turned) changed[r.id] = { mu: r.mu, sigma: r.sigma };', '        changed[r.id] = { mu: r.mu, sigma: r.sigma };']], 'e', (script) => {
+      const x = threeRuns(turnedTable(6, H2), { script }), r = red(x, 'm');
+      return ['[2] goes red -- rating writes', r.some((l) => /no rating write/.test(l)), r.join(' | ').slice(0, 300)];
+    });
+    M('the rating rows written back though nothing moved', [['        if (!turned) changed[r.id] = { mu: r.mu, sigma: r.sigma };', '        changed[r.id] = { mu: r.mu, sigma: r.sigma };']], 'f', (script) => {
+      const x = threeRuns(turnedTable(6, H2), { script }), r = red(x, 'm');
+      return ['[2] goes red -- rating writes', r.some((l) => /no rating write/.test(l)), r.join(' | ').slice(0, 300)];
+    });
+    M('the repeat-group memory steps', [['const gPlan = (noRating || turned) ? {} : groupDecayPlan(groupMem,', 'const gPlan = noRating ? {} : groupDecayPlan(groupMem,'], ['if (!noRating && !turned) groupsDirty = true;', 'if (!noRating) groupsDirty = true;']], 'g', (script) => {
+      const x = threeRuns(turnedTable(6, H2), { script }), r = red(x, 'm');
+      return ['[2] goes red -- the memory moved', r.some((l) => /repeat-group memory/.test(l)), r.join(' | ').slice(0, 300)];
+    });
+    M('the win record by the team ranks', [['      rankOf[T2_WON_OF] = (sid, rk) => pointsPlan.convWon(matchType, turned.mask, seatAt.has(String(sid)) ? seatAt.get(String(sid)) : -1, rk);\n', '']], 'h', (script) => {
+      const x = threeRuns(turnedTable(6, H2), { script }), r = red(x, 'm');
+      return ['[2] goes red -- D (the other team, placed last) recorded as a loser', r.some((l) => /the win records/.test(l)) && J(wl(x.r3, D)) === '[0,1]', r.join(' | ').slice(0, 300) + ' ' + J(wl(x.r3, D))];
+    });
+    M('the plan of a turned match is the team plan', [['      const rsPlanT = turned\n        ? matchPlan(', '      const rsPlanT = false\n        ? matchPlan(']], 'i', (script) => {
+      const x = threeRuns(turnedTable(6, H2), { script }), r = red(x, 'm');
+      return ['[2] goes red -- A takes a team loss', r.some((l) => /A \(stayed, first\)/.test(l)), r.join(' | ').slice(0, 300)];
+    });
+    M('the floor whatever the dropped team\'s seats', [['const turnedFloor = !!(turned && turnedOpp >= 0 && lossSide && lossSide.counted);', 'const turnedFloor = !!(turned && turnedOpp >= 0);']], 'j', (script) => {
+      const x = threeRuns(turnedTable(6, H9, { noStartB: true }), { script });
+      return ['[9] goes red -- C and D on the floor with a made-up seat across', x.allOk && ptsOf(x.r2, D) === 2521 && ptsOf(x.r2, C) === 2521, J([ptsOf(x.r2, C), ptsOf(x.r2, D)])];
+    });
+    M('a turned match with its dropped team unaccounted moves nothing', [['      lossSide.counted = true;   // a turned match moves points either way (noRating below stays off)\n', '']], 'k', (script) => {
+      const x = threeRuns(turnedTable(6, H9, { noStartB: true }), { script });
+      return ['[9] goes red -- no points line at all', x.allOk && processedOf(x.r2).has(keyOf(6, H9)) && ptsOf(x.r2, A) === null && ptsOf(x.r2, D) === null, J([ptsOf(x.r2, A), ptsOf(x.r2, D)])];
+    });
+    M('the absence shield on without the switch', [["const TEAM_ABS_SHIELD = process.env.TEAM_ABS_SHIELD === '1';", 'const TEAM_ABS_SHIELD = true;']], 'l', (script) => {
+      const x = base.abs.two(base.abs.full(0x9468, base.abs.GONE2), null, script);
+      return ['[8] goes red -- the default is no longer the bytes of today', x.ok && J(writesFor(x.r2, 7, A)) !== J(writesFor(base.abs.c8.r2, 7, A)) && ptsOf(x.r2, A) === 2498, String(ptsOf(x.r2, A))];
+    });
+    M('the absent seat taken for a leaver (not for the shield only)', [['      const absSeats = (TEAM_ABS_SHIELD && isTeamMt(matchType) && !turned && !noRating) ? teamAbsSeats(g) : [];', '      const absSeats = [];']], 'm', (script) => {
+      const x = base.abs.two(base.abs.full(0x9468, base.abs.GONE2), { TEAM_ABS_SHIELD: '1' }, script);
+      return ['[8] goes red -- the switch on shields nobody', x.ok && ptsOf(x.r2, A) === 2493, String(ptsOf(x.r2, A))];
+    });
+    M('the key not stamped ahead of the lanes', [['      const td = teamDropStamp(g);\n      if (td) {\n        turned++;', '      const td = teamDropTally(g);\n      if (td) {\n        turned++;'],
+      ['  teamDropEnsure(g);   // O1094: under the key\'s verdict', '  void 0;   // O1094: under the key\'s verdict']], 'n', () => {
+      // without the stamp a lane's one-record question reads that record alone (one voice: no verdict)
+      const mv = require(mutants[mutants.length - 1]);
+      const R = (seat, rank) => ({ steamID: ROS[seat], d: rec(0xB1, 6, 1, seat, ROS, { rank, scores: SC, tail: TD(3, 2) }) });
+      const g = [R(0, 1), R(2, 2), R(3, 3)];
+      const gr = mv.groupRecords(g.map((r) => Object.assign({ shard: 0, dispCode: 0, disp: 'finished', roster: {} }, r)), { vecOf: (r) => J(r.d.slice(10, 14)) });
+      const one = gr.groups[Object.keys(gr.groups)[0]][0];
+      const grOk = v.groupRecords(g.map((r) => Object.assign({ shard: 0, dispCode: 0, disp: 'finished', roster: {} }, r)), { vecOf: (r) => J(r.d.slice(10, 14)) });
+      const oneOk = grOk.groups[Object.keys(grOk.groups)[0]][0];
+      return ['the unit pin goes red -- one record of the key no longer reads the key\'s verdict', mv.team2WinTeamOf([one]) === null && v.team2WinTeamOf([oneOk]) === v.T2_CONV && grOk.turned === 1, String(mv.team2WinTeamOf([one])) + ' / ' + String(v.team2WinTeamOf([oneOk]))];
+    });
+  }
+} finally {
+  for (const f of mutants) { try { fs.unlinkSync(f); } catch (err) {} }
+}
+
+console.log(failN ? ('=== FAIL -- ' + failN + ' fail (team-drop) ===') : '=== PASS -- 0 fail (team-drop) ===');
+process.exit(failN ? 1 : 0);

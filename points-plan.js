@@ -508,6 +508,64 @@
     }
     return out;
   }
+  // ===== O1094 (companion KNIFE_O1094 section 3.4; the user's calls of 2026-11-26 / 11-27): a matchmade 2V2 / 3V3 that turned
+  //   into a brawl when a teammate who did not queue with his team dropped. The match type stays the team code; the job (its
+  //   records' tail block, by a majority of the writers) and the client (the host's verdict frame) know that it turned and
+  //   which seats were gone at that moment (mask). Its points:
+  //     - each rated player by his own place among the rated players, as a brawl (the brawl planner on the same seats: the
+  //       mismatch compensation, a couch pair as one unit; the plain lpDelta when no plan applies),
+  //     - held inside CONV_MIN .. CONV_MAX (a match that was half a team match and half a brawl moves little),
+  //     - the other team (no seat of it in the mask: nobody of theirs dropped) never under its team win: each of its players
+  //       carries `floor`, his row of the team plan with his team as the winner, and settleLine takes whichever of the two
+  //       lines lands higher (the floor holds on the points he ends with: a team win in the promotion band promotes),
+  //     - the promotion series as ever, no relegation series (settleLine: a row marked conv),
+  //   and every row says why ('team_drop' first; 'conv_cap' when the bounds moved it; the floor row 'team_floor').
+  //   The hidden rating does not move in such a match (the job's side); the win / loss record reads convWon.
+  //   Only a row of a match the job (or the client) reads as turned gets here: no settled match of RULES_VER 2 changes.
+  //   o: matchPlan's team bag ({ scores, leaverSeats, absent, finished } -- read by the floor's team plan) plus
+  //   conv: { mask, floor } (floor false = no team floor in this match: the job's call when the seats of the team that lost a
+  //   player are not all accounted for). Returns { [steamID]: { adjDelta, flag, normalDelta, won, why, conv: true[, floor][, still] } }
+  //   or null (not a match that can turn, or one that moves no points).
+  const CONV_MAX = 30, CONV_MIN = -10;
+  function turnsMt(mt) { const b = baseMt(mt); return b === 5 || b === 6 || b === 8 || b === 9; }
+  // the team no seat of which is in the mask, or -1 (no seat named, or seats of both teams)
+  function convOppTeam(matchType, mask) {
+    const ts = teamSizeOfMt(matchType); let a = 0, b = 0;
+    for (let s = 0; s < 2 * ts; s++) if (((mask | 0) >> s) & 1) { if (teamOfSeat(s, ts) === 0) a++; else b++; }
+    return (a && !b) ? 1 : ((b && !a) ? 0 : -1);
+  }
+  // the win / loss record of a turned match (the user's call Q8): the other team's players won, anybody else by first place
+  function convWon(matchType, mask, seat, rank) {
+    const opp = convOppTeam(matchType, mask);
+    return (opp >= 0 && teamOfSeat(seat, teamSizeOfMt(matchType)) === opp) || (rank | 0) === 1;
+  }
+  function convertedPlan(parts, matchType, o) {
+    const t = o || {}, cv = t.conv || {};
+    if (!anyAppliesLp(matchType) || !turnsMt(matchType) || !parts || !parts.length) return null;
+    const ts = teamSizeOfMt(matchType), pc = parts.length;
+    // the brawl reading of the same table: a brawl base, no party bits (a team code carries none); the ranked-seat mask and
+    //   the guest seats stay where they are
+    const brawlMt = ((matchType | 0) & ~0x7FF) | 2;
+    const brawl = reducedStakesPlan(parts, brawlMt, 0, 0);
+    const opp = cv.floor === false ? -1 : convOppTeam(matchType, cv.mask);
+    const teamRows = opp >= 0 ? teamLpPlan(parts, matchType, t.scores, t.leaverSeats, opp, t.absent, t.finished) : null;
+    const out = {};
+    for (const p of parts) {
+      const b = brawl ? brawl[p.steamID] : null;
+      const raw = b ? b.adjDelta : lpDelta(p.lp | 0, p.rank | 0, pc);
+      const adj = Math.max(CONV_MIN, Math.min(CONV_MAX, raw));
+      const why = ['team_drop'].concat(b && b.why ? b.why : []);
+      if (adj !== raw) why.push('conv_cap');
+      const row = { adjDelta: adj, flag: b ? b.flag : 0, normalDelta: b ? b.normalDelta : raw, won: b ? !!b.won : ((p.rank | 0) <= (pc + 1) / 2), why, conv: true };
+      if (b && b.still) row.still = true;
+      if (b && b.catchUp > 0 && adj === raw) row.catchUp = b.catchUp;   // O1093's catch-up is in raw already; reported only where the bounds left it whole
+      const tw = (teamRows && teamOfSeat(p.seat, ts) === opp) ? teamRows[p.steamID] : null;
+      if (tw) row.floor = { adjDelta: tw.adjDelta, flag: tw.flag === 1 ? 1 : 0, normalDelta: tw.normalDelta, won: true, why: ['team_drop', 'team_floor'].concat(tw.why || []), conv: true };
+      if (tw && tw.catchUp > 0) row.floor.catchUp = tw.catchUp;
+      out[p.steamID] = row;
+    }
+    return out;
+  }
   // ---- the plan of one ranked match, as the settle calls it (O480: the settle, lateShadow and the client go through here) ----
   //   parts: the rated players [{ steamID, seat, mmr, rank, lp }]; team (team codes only): { scores: the full frozen seat vector,
   //   leaverSeats: the convicted / named absent seats (their teammates' shield), winTeam: the sub-score winner of a mode-2 code
@@ -516,6 +574,7 @@
   //   ({ [steamID]: { adjDelta, flag, normalDelta, won } }) or null (no plan applies: the plain lpDelta at each own place).
   function matchPlan(parts, matchType, team) {
     const t = team || {};
+    if (t.conv && turnsMt(matchType)) return convertedPlan(parts, matchType, t);   // O1094: a 2V2 / 3V3 that turned into a brawl
     return isTeamMt(matchType)
       ? teamLpPlan(parts, matchType, t.scores, t.leaverSeats, t.winTeam, t.absent, t.finished)
       : reducedStakesPlan(parts, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType));
@@ -532,6 +591,10 @@
   //       series (a bottom-half finish in the relegation band takes its natural delta: the tier stays hidden while he places), and
   //       the points stay under the master line (PLACE_CAP; never pushed below his points before the match). seeded wins when
   //       both are set.
+  //     conv (O1094; also read off the plan row, convertedPlan marks its rows): a match that turned into a brawl -- the promotion
+  //       series as ever, NO landing under a player's own delta (no relegation series; under topSoft no landing under the top
+  //       tier's line either), and a row that carries `floor` (the other team's team-win row) settles on whichever of the two
+  //       lines ends higher (the result then carries floor: true and is the floor row's line: its d0, d, won, clamped).
   //   The series clamp is skipped for a PROTECTED end too (flag 2 keeps its compressed loss); the result stays on the board's 0..LP_MAX.
   //   mode.topSoft (O1093): a versus line -- the soft top tier of boundaryOf (a promotion into it lands TOP_LAND over the line,
   //   no relegation series there, a line that leaves it by its own points lands RELEG_LAND under the line). Every versus
@@ -543,6 +606,7 @@
     const m = (mode !== null && typeof mode === 'object') ? mode : { seeded: !!mode };
     const seeded = !!m.seeded, placing = !seeded && !!m.placing;
     const soft = m.topSoft ? { topSoft: true } : null;   // O1093: a versus line (see boundaryOf); the endless settles pass none
+    const conv = !!m.conv || !!(plan && plan.conv);   // O1094: a row of convertedPlan says so itself (a caller need not pass it)
     const d0 = plan ? plan.adjDelta : lpDelta(cur, rank, pc);
     const won = plan ? !!plan.won : ((rank | 0) <= (pc + 1) / 2);
     // O989: a `still` row (a couch main under a couch multiplier of 0) moves nothing, a series match included
@@ -558,6 +622,9 @@
       if (plan && plan.flag === 2) { d = LP_SEG[TOP_TIER].min - cur; held = true; }
       else d = Math.min(d, LP_SEG[TOP_TIER].min - RELEG_LAND - cur);
     }
+    // O1094: a match that turned into a brawl never lands a player under his own delta -- no relegation series, and no
+    //   landing under the soft top tier's line either (the bounds of convertedPlan hold: he leaves a tier by his own points)
+    if (conv && d < d0) d = d0;
     const clamped = d !== d0 && !held;
     let capped = false;
     if (placing) {
@@ -566,6 +633,11 @@
     }
     const line = { d0, d, won, nv: Math.max(0, Math.min(LP_MAX, cur + d)), clamped, capped };
     if (held) line.held = true;   // O1093 (only ever set under topSoft: the lines of before keep their shape)
+    // O1094: the other team's floor -- his team-win line under the same mode; the one that lands higher is his (floor: true)
+    if (conv && plan && plan.floor) {
+      const fl = settleLine(cur, plan.floor, rank, pc, m);
+      if (fl.nv > line.nv) { fl.floor = true; return fl; }
+    }
     return line;
   }
   // ---- the rating the points plan reads, on the player's rating-board row (O480) ----
@@ -1389,6 +1461,7 @@
     GUEST_SEAT_SHIFT, guestSeatMaskOf, isGuestSeat, guestSeatOfMain, accountSeatsOf, couchMult,   // O989
     PULSE_CFG, CFG_KEYS, rulesCfgOf, receiptCfgRev,   // O989 rules-cfg
     leaverLpPenalty, RS_MAGIC, reducedStakesPlan, teamLpPlan,
+    CONV_MAX, CONV_MIN, turnsMt, convOppTeam, convWon, convertedPlan,   // O1094
     RATING_MAGIC, ratingDetails, ratingDetailsOf,
     RECEIPT_MAGIC, RECEIPT_CAP, RS_SLOT, RECEIPT_F, receiptVer, lpDetailsOf, lpDetails, receiptPush, receiptOf,
     PLACEMENT_TARGET, PLACE_CAP, placementOf,

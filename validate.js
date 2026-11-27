@@ -808,12 +808,8 @@ function teamDropOf(g) {
   return teamDropTally(g);
 }
 // the team no seat of which is in the mask (the players a teammate's leave cost nothing: "the other team"), or -1: no
-//   seat named, or seats of both teams
-function teamDropOpp(mt, mask) {
-  const tsz = teamSizeOfMt(mt); let a = 0, b = 0;
-  for (let s = 0; s < 2 * tsz; s++) if (((mask | 0) >> s) & 1) { if (teamOfSeat(s, tsz) === 0) a++; else b++; }
-  return (a && !b) ? 1 : ((b && !a) ? 0 : -1);
-}
+//   seat named, or seats of both teams -- the rules file's own reading (one copy with the client)
+const teamDropOpp = (mt, mask) => pointsPlan.convOppTeam(mt, mask);
 // ---- the teammate who was gone for levels and came back (KNIFE_O1094 section 3.6; a job-only switch, off by default) ----
 // A team match that did not turn (mode 1, a premade's leave, the client's switch off) shields a loser whose teammate has no
 //   record (teamLpPlan leaverSeats). A teammate who was gone for most of the match and came back for the end wrote a record:
@@ -7739,7 +7735,7 @@ function creditCareerMatch(g, matchType, rankOf, xpState, touched) {
     // O716: a mixed table's ranked seat counts in the ranked cell (his entry), its quick seats in the quick cell -- the client's
     //   career page files the match under the entry he queued with
     const md = (mode === 0 && seatAppliesLp(matchType, seat)) ? 1 : mode;
-    const win = (((CAREER_WL_MASK >> md) & 1) && cls === 'valid' && rankOf) ? careerWon(matchType, rankOf[sid]) : null;
+    const win = (((CAREER_WL_MASK >> md) & 1) && cls === 'valid' && rankOf) ? wonAt(matchType, rankOf, sid) : null;
     careerCellAdd(st, md, sc.codes[seat] | 0, careerSecOf(md, r.d[9], null), win, true);
     if (touched) touched.add(sid);
     n++;
@@ -7827,6 +7823,14 @@ function fillCareerDetails(changedXp, careerDet, xpState) {
   return n;
 }
 function careerWon(matchType, rank) { return isTeamMt(matchType) ? ((rank | 0) <= teamSizeOfMt(matchType)) : ((rank | 0) === 1); }
+// O1094: the ranking of a match that turned into a brawl carries its own win reading under this key (the settle sets it:
+//   (sid, rank) -> won, points-plan.js convWon); every other ranking reads careerWon. A Symbol: no key list, copy check or
+//   JSON of a ranking ever sees it, and Object.assign carries it onto a copy (rankX).
+const T2_WON_OF = Symbol('wonOf');
+function wonAt(matchType, rankOf, sid) {
+  const f = rankOf && rankOf[T2_WON_OF];
+  return f ? !!f(sid, rankOf[sid]) : careerWon(matchType, rankOf[sid]);
+}
 // repeat-leaver discount: gradient + minimum-sample gate in one, via min-denominator smoothing. values tunable on real data.
 // O717 N2 (user ruling 2026-11-07, a freeze exception under architecture decision 10): the rate is taken over the player's last
 //   `window` matchmade events (valid finishes + convicted leaves), not his whole career -- the lifetime count never decayed, so
@@ -8222,7 +8226,7 @@ function creditXp(g, matchType, scores, rankOf, xp, changedXp, xpState, leavers,
     //   lone-survivor peers-gone end) = freeze; a loss with an absent teammate = freeze (the teammate shield's reading).
     let streakPct = 0, skNote = '';
     if (skOn && (cls === 'valid' || cls === 'innocent')) {
-      const won = cls === 'valid' && careerWon(matchType, rankOf[sid]);
+      const won = cls === 'valid' && wonAt(matchType, rankOf, sid);
       let k = streakPlan.K.LOSS;
       if (cls === 'innocent' || (r.dispCode | 0) === 1) k = streakPlan.K.FREEZE;
       else if (won) k = streakPlan.K.WIN;
@@ -8243,7 +8247,7 @@ function creditXp(g, matchType, scores, rankOf, xp, changedXp, xpState, leavers,
     // excluded the rank-2 member of a winning pair while the client grants both winners (results.js
     // team win = team outcome) -- one predicate, three consumers (career wins, first-win, client
     // opts.win) now agree. FFA behavior unchanged (careerWon === rank 1 there).
-    if (cls === 'valid' && careerWon(matchType, rankOf[sid]) && (st.lastWinDay | 0) < today && !quitLone) { firstWin = true; st.lastWinDay = today; }
+    if (cls === 'valid' && wonAt(matchType, rankOf, sid) && (st.lastWinDay | 0) < today && !quitLone) { firstWin = true; st.lastWinDay = today; }
     const bm = xpBoostMult(xpLevelOf(xp[sid] | 0), !!(spSet && spSet.has(String(sid))), streakPct);   // pre-credit board value -> level -> permanent boost (+ supporter pack, + O181 streak tier)
     const gain0 = computeXpGain(cls, rank0, scores[seat] | 0, isRanked, firstWin, factor * pf, bm);
     const gain = (quitLone && cls !== 'abandoner') ? Math.max(CONSOLATION_XP, gain0) : gain0;   // W103: never below the consolation it replaces
@@ -8254,7 +8258,7 @@ function creditXp(g, matchType, scores, rankOf, xp, changedXp, xpState, leavers,
     // which is exactly the client's abandoner branch (nothing credited). Cumulative in state, so the
     // detail write always carries the latest totals even across multiple settles in one run.
     if (cls === 'valid' || cls === 'innocent') st.cg = (st.cg | 0) + 1;
-    if (cls === 'valid') { if (careerWon(matchType, rankOf[sid])) st.cw = (st.cw | 0) + 1; else st.cl = (st.cl | 0) + 1; }
+    if (cls === 'valid') { if (wonAt(matchType, rankOf, sid)) st.cw = (st.cw | 0) + 1; else st.cl = (st.cl | 0) + 1; }
     if (careerDet && cls !== 'abandoner') careerDet[sid] = careerBlockOf(st);   // 5.4a: v2 (fillCareerDetails rebuilds it again from the run's final state before the write)
     console.log('  xp ' + plog(sid) + ' ' + cls + ' rank' + (rank0 + 1) + (firstWin ? ' dailyWin' : '') + (gain !== gain0 ? ' (floor ' + CONSOLATION_XP + ', was +' + gain0 + ', W103)' : '') + ' x' + factor + (factor !== lf ? ' (record-only, would be x' + lf + ')' : '') + (pf !== 1 ? ' prog x' + pf : '') + (bm !== 1 ? ' boost x' + bm : '') + ' +' + gain + ' -> ' + (xp[sid] | 0) + ' career ' + (st.cg | 0) + 'g/' + (st.cw | 0) + 'w/' + (st.cl | 0) + 'l' + skNote);
   }
@@ -18421,10 +18425,26 @@ async function main() {
     // score order when a seat is missing (teamRankOf returns null). Mode 2 (base 5/6) derives the
     // winner from the writers' rank claims, never money (sanity already rejected any conflict, so
     // t2Win is non-null on every group that reaches here).
-    const t2Win = isSubScoreMt(matchType) ? team2WinTeamOf(g) : null;
-    if (isTeamMt(matchType)) {
+    // O1094 (see TD_MAGIC): a 2V2 / 3V3 that turned into a brawl settles by each player's own place -- the money ranking above
+    //   stays as it is (never the writers' rank fields; team2WinTeamOf would answer T2_CONV, no team). turnedOpp = the team
+    //   nobody of which had dropped when it turned (-1: none): the team RECORDED as the winner (the user's call Q8), which is
+    //   all t2Win means in such a match -- the loss side below reads it (the dropped team as the side that must be somebody);
+    //   every reader that would rank, rate or plan by it asks `turned` first. The ranking carries the match's own win reading
+    //   (T2_WON_OF: the other team won, anybody else by first place) for the XP / career / streak credits below, which read
+    //   careerWon for every other match.
+    const turned = isSubScoreMt(matchType) ? teamDropOf(g) : null;
+    const turnedOpp = turned ? teamDropOpp(matchType, turned.mask) : -1;
+    const t2Win = !isSubScoreMt(matchType) ? null : (turned ? (turnedOpp >= 0 ? turnedOpp : null) : team2WinTeamOf(g));
+    if (isTeamMt(matchType) && !turned) {
       const tr = isSubScoreMt(matchType) ? team2RankOf(partsG, t2Win, teamSizeOfMt(matchType)) : teamRankOf(partsG);   // O989: partsG = parts unless a guest plays
       if (tr) { for (const p of partsG) rankOf[p.steamID] = tr[p.steamID]; for (const s of sorted) s.rank = tr[s.steamID]; }
+    }
+    if (turned) {
+      const seatAt = new Map(partsG.map((p) => [String(p.steamID), p.seat | 0]));
+      rankOf[T2_WON_OF] = (sid, rk) => pointsPlan.convWon(matchType, turned.mask, seatAt.has(String(sid)) ? seatAt.get(String(sid)) : -1, rk);
+      RUN.teamDropSettled = (RUN.teamDropSettled | 0) + 1;
+      console.log('  team-drop ' + c.m + ': turned into a brawl from round ' + turned.from + ' -- settled by place (' + partsG.map((p) => 'seat ' + p.seat + ' #' + rankOf[p.steamID]).join(', ') + ')'
+        + (turnedOpp >= 0 ? ', team ' + turnedOpp + ' (nobody of it had dropped) recorded as the winner' : ', seats of both teams were gone: no team recorded as the winner') + ' (O1094)');
     }
     // ===== O140 private friend rooms (type 10): XP-only settle, then done. =====
     // Placed AFTER the rank derivation (the XP-lite formula consumes rankOf) and BEFORE every
@@ -18670,6 +18690,16 @@ async function main() {
     //   settles unrated for everybody (the winners do not gain, his teammates do not lose -- a remake); a loser running a
     //   modified client that writes nothing can unrate a lost match for the winners (it spares his teammates the shielded
     //   loss, at most a couple of points, and he is never rated himself).
+    // O1094: in a match that turned into a brawl nobody lost as a team; what Q136 / Q149 guard there is the other team's
+    //   floor (its team win whatever its players' places: points-plan.js convertedPlan). That is the "winning team with nobody
+    //   on the losing side" shape again: two accounts on one team writing a turned result, the other team's seats made up,
+    //   would each take a team win every match. So the reading below runs with the team that lost a player as the losing
+    //   side (the other team as the winner), and what it finds gates the floor only (turnedFloor): a turned match whose
+    //   dropped team is not counted (Q136) or not wholly accounted for (Q149) still settles -- each player by his place,
+    //   inside the bounds, nobody on a floor -- as a brawl with a seat named by the others only does (Q174). Seats of both
+    //   teams gone: no floor to gate (no other team).
+    //   (lossSide above read t2Win = the other team; with none, the money fallback's reading is dropped here)
+    if (turned && lossSide && turnedOpp < 0) Object.assign(lossSide, { win: -1, lose: -1, counted: false });
     const namedLose = [];
     if (lossSide && lossSide.counted) {
       const tsz = teamSizeOfMt(matchType);
@@ -18681,10 +18711,20 @@ async function main() {
       for (let s = 0; s < 2 * tsz; s++) if (teamOfSeat(s, tsz) === lossSide.lose && !accSeats.has(s)) namedLose.push({ seat: s, blank: !nmd.has(s) });
     }
     if (namedLose.length) lossSide.counted = false;
+    const turnedFloor = !!(turned && turnedOpp >= 0 && lossSide && lossSide.counted);   // O1094 (above): the floor's gate
+    if (turned && lossSide) {
+      if (turnedOpp >= 0 && !turnedFloor) {
+        RUN.teamDropNoFloor = (RUN.teamDropNoFloor | 0) + 1;
+        console.log('  team-drop ' + c.m + ': the team that lost a player (team ' + lossSide.lose + ') is not accounted for at this settle ('
+          + (namedLose.length ? namedLose.map((x) => 'seat ' + x.seat + (x.blank ? ' no account on the roster' : ' named by the others only')).join(', ') : 'nobody of it wrote a record or was convicted')
+          + ') -- settled by place inside the bounds, no team floor for team ' + lossSide.win + ' (O1094; Q136 / Q149)');
+      }
+      lossSide.counted = true;   // a turned match moves points either way (noRating below stays off)
+    }
     const noRating = !!(lossSide && !lossSide.counted);
     // Q161: the team results each writer wrote for himself, rated or not, on his signals (recordMatchSignals above made the
     //   entry): `tw` on the winning team, `tl` on the losing team -- the other half of the named-only count below
-    if (lossSide) {
+    if (lossSide && !turned) {   // (O1094: a turned match is no team result of its writers)
       const tszW = teamSizeOfMt(matchType);
       for (const p of parts) {
         const h = signals.players[pid(String(p.steamID))];
@@ -18864,9 +18904,9 @@ async function main() {
         for (const k of ro) if (groupMem[k]) gShadow[k] = groupMem[k];
         gOwn = groupDecayPlan(gShadow, ro, nowMs);
       }
-      const gPlan = noRating ? {} : groupDecayPlan(groupMem,
+      const gPlan = (noRating || turned) ? {} : groupDecayPlan(groupMem,   // (O1094: no rating moves in a turned match, so no decay step either)
         parts.map(p => pid(p.steamID)).concat(leavers0.map(x => pid(x.steamID))), nowMs);
-      if (!noRating) groupsDirty = true;
+      if (!noRating && !turned) groupsDirty = true;
       if (gOwn) for (const p of live) if (stoodOwn.has(String(p.steamID))) { const k = pid(p.steamID); gPlan[k] = gOwn[k]; groupMem[k] = gShadow[k]; }
       // Q264: the update a player who settles as before Q227 takes: the one among the players rated here at his place there
       const ownUpdate = (out, ins) => {
@@ -18878,6 +18918,14 @@ async function main() {
       const ghostLoss = [];   // Q167: the losing team's convicted leavers rated against in the winners' update (below)
       if (noRating) {
         tsOut = [];   // Q136: nothing below moves (no TrueSkill update, no points line)
+      } else if (turned) {
+        // O1094 (the user's call Q6): a match that was a team match for some rounds and a brawl for the rest says nothing
+        //   clean about anybody's level -- nobody's hidden rating moves (stored, ranked, the repeat-group memory). The rows go
+        //   on as they came in, only so the points lines below run for the ranked seats; the loop writes no rating for them.
+        tsOut = tsIn.map((t) => ({ id: t.id, mu: t.mu, sigma: t.sigma }));
+        //   the floor's team plan reads the dropped team's leavers and its seats seen agreeing as any team win does (Q167 / Q183)
+        //   (a seat excused for this match does not count, as there)
+        if (turnedOpp >= 0) for (const x of leavers0.concat(agreedAbs)) if (teamOfSeat(x.seat, teamSizeOfMt(matchType)) === 1 - turnedOpp) { if (!t2ex.has(pid(String(x.steamID)))) ghostLoss.push(x); }
       } else if (isTeamMt(matchType)) {
         // M3: team modes rate as TWO TEAMS (strength = sum mu, binary outcome) -- the ordinal pairwise
         // update would also transfer rating between TEAMMATES (rank 1 vs rank 2), which team play must not.
@@ -18979,7 +19027,7 @@ async function main() {
       //   simply empty (the degenerate fallback) leaves it as it was
       let playedOut = null;
       const ghostRanked = [];   // Q167 rework: the losing team's absent players rated against: their ranked rating after the loss (below)
-      if (rankedNow && tsOut.length) {
+      if (rankedNow && tsOut.length && !turned) {   // (O1094: the ranked rating stays too)
         if (isTeamMt(matchType)) {
           const winT = (t2Win != null) ? t2Win : (((scores[2] | 0) + (scores[3] | 0)) > ((scores[0] | 0) + (scores[1] | 0)) ? 1 : 0);
           const sd = [[], []], _ts = teamSizeOfMt(matchType);
@@ -19066,7 +19114,23 @@ async function main() {
       //   seeds above), his own place: a brawl's couch pair is one unit at the average place, a team reads him as a member
       for (const x of guests) { const mrow = planIn.find((q) => q.steamID === x.main); planIn.push({ steamID: x.steamID, seat: x.seat | 0, mmr: mrow.mmr, rank: rankOf[x.steamID], lp: mrow.lp }); }
       // the match's points plan (points-plan.js matchPlan: the team planner for a team code, else the FFA planner on the code's party bits)
+      // O1094 section 3.6 (TEAM_ABS_SHIELD, off unless set): the seats gone for TEAM_ABS_MIN levels or more by the writers'
+      //   majority (teamAbsSeats) shield their teammates like a leaver's seat -- in the plan only; nobody is convicted for it
+      const absSeats = (TEAM_ABS_SHIELD && isTeamMt(matchType) && !turned && !noRating) ? teamAbsSeats(g) : [];
+      if (absSeats.length) {
+        RUN.teamAbsShield = (RUN.teamAbsShield | 0) + 1;
+        console.log('  team-absent ' + c.m + ': seat' + (absSeats.length > 1 ? 's ' : ' ') + absSeats.join(',') + ' gone when ' + TEAM_ABS_MIN
+          + ' or more levels began (the writers\' majority) -- a teammate who loses is shielded as if the seat had left; nothing of the seat\'s own player moves (O1094)');
+      }
+      // O1094: a match that turned into a brawl takes the brawl plan inside its bounds, the other team on its team-win floor
+      //   (points-plan.js convertedPlan; turnedFloor: see the loss side above)
       const rsPlan = matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map(x => x.seat), winTeam: t2Win, absent: absentIn, finished: finishedIn });   // Q69: named-only seats still shield their teammates
+      //   (rsPlan = the plan of every match that is neither; the lines below read rsPlanT)
+      const rsPlanT = turned
+        ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat), absent: absentIn, finished: finishedIn, conv: { mask: turned.mask, floor: turnedFloor } })
+        : (absSeats.length
+          ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat).concat(absSeats), winTeam: t2Win, absent: absentIn, finished: finishedIn })
+          : rsPlan);
       // Q264: the points plan of a player who settles as before Q227: the players rated here at their places there
       const ownRows = stoodOwn.size ? planIn.filter((q) => !stoodIds.has(String(q.steamID))).map((q) => Object.assign({}, q, { rank: rankNo[q.steamID] })) : null;
       const rsPlanOwn = ownRows ? reducedStakesPlan(ownRows, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType)) : null;
@@ -19111,7 +19175,7 @@ async function main() {
           }
           console.log('  group-decay ' + c.m + ': ' + plog(r.id) + ' repeat-group streak ' + gp.k + ' -> rating weight x' + gp.w);
         }
-        {   // Q160: the ranked rating (see RANKED RATING) moves on at a ranked settle and stays as it was at a quick one
+        if (!turned) {   // Q160: the ranked rating (see RANKED RATING) moves on at a ranked settle and stays as it was at a quick one (O1094: a turned match writes no rating at all)
           // O716: ... and at a quick seat of a mixed table too (his seat settles as a quick one: a quick seat moving it was Q160's hole)
           const prevR = rankedRatingOf(skill[pid(r.id)]), po = playedOut && seatLp(r.id) && playedOut.find((x) => x.id === r.id);
           const ent = { mu: r.mu, sigma: r.sigma };
@@ -19120,12 +19184,12 @@ async function main() {
           else if (prevR) { ent.rm = prevR.mu; ent.rv = prevR.sigma; }
           skill[pid(r.id)] = ent;
         }
-        changed[r.id] = { mu: r.mu, sigma: r.sigma };
+        if (!turned) changed[r.id] = { mu: r.mu, sigma: r.sigma };
         let lpLine = '';
         if (lpId && seatLp(r.id)) {   // quick = MMR only; visible LP ladder is ranked-only (O716: by the seat's own entry, D3)
           const cur = lp[r.id] == null ? 0 : lp[r.id];
           const own = stoodOwn.has(String(r.id)), nP = (own ? live.length : parts.length) + guests.length;   // Q264: as before Q227 for him (O989: a guest counts)
-          const rs = own ? (rsPlanOwn && rsPlanOwn[r.id]) : (rsPlan && rsPlan[r.id]);
+          const rs = own ? (rsPlanOwn && rsPlanOwn[r.id]) : (rsPlanT && rsPlanT[r.id]);
           // the plan's delta (or the plain lpDelta at his own place), then the promotion/relegation series clamp: decisive line
           //   crossing for the boundary-zone match (won: plan-supplied -- unit average rank / team outcome -- else top-half at his
           //   own rank). PROTECTED (flag 2) keeps its compressed natural loss; a seed settle (first ranked) skips the clamp too;
@@ -19133,16 +19197,17 @@ async function main() {
           //   One composition with the client and lateShadow (points-plan.js settleLine, O480).
           const sl = settleLine(cur, rs, rankX[r.id], nP, lineMode(r.id));
           const d0 = sl.d0, wonLike = sl.won, d = sl.d, nv = sl.nv;
+          const rsR = (sl.floor && rs && rs.floor) ? rs.floor : rs;   // O1094: the row his line settled on (the other team's floor when it landed higher)
           lp[r.id] = nv; changedLp[r.id] = nv; lpMoved[r.id] = nv - cur;
           // O1093: the catch-up the plan added to this line (rs.catchUp: points-plan.js catchUpOf, from the deserved points this
           //   run found for him), counted for the run's summary. Under the floor the rule gives nothing: what it WOULD give
           //   there is still read and counted apart (shadow only -- the numbers a later look at the slow climb under diamond
           //   wants; nothing is applied).
-          const caught = (rs && rs.catchUp) | 0;
+          const caught = (rsR && rsR.catchUp) | 0;   // (O1094: the row the line settled on)
           if (caught > 0) { catchRun.n++; catchRun.pts += caught; }
           try {
             const desIn = cuOf(skill[pid(r.id)]);
-            if (desIn > 0 && rs && cur < catchTab.CATCH_FLOOR) {
+            if (desIn > 0 && rs && !turned && cur < catchTab.CATCH_FLOOR) {
               const low = catchTab.shadowExtra(rs, cur, desIn, false).low;
               if (low > 0) { catchRun.lowN++; catchRun.lowPts += low; }
             }
@@ -19152,15 +19217,16 @@ async function main() {
           //   nowhere -- the promotion was taken back by the cap -- so it carries no SERIES: his client reads the same
           //   (clamped && !capped), and a correction notice then never names "a series landing" for it.
           const series = !!sl.clamped && !sl.capped;
-          noteReceipt(r.id, g[0].d[3] | 0, nv - cur, ((rs && rs.flag) & RECEIPT_F.RS) | (series ? RECEIPT_F.SERIES : 0) | (seededNow.has(r.id) ? RECEIPT_F.SEEDED : 0), 0xff, couchRev);
-          if (rs && rs.flag) reveal[r.id] = { matchHash: g[0].d[3] | 0, seed: g[0].d[4] | 0, flag: rs.flag, adjDelta: d, normalDelta: rs.normalDelta };
-          lpLine = ' | pts ' + cur + (d >= 0 ? '+' : '') + d + '->' + nv + (rs && rs.flag ? (' [' + (rs.flag === 1 ? 'UPSET' : 'PROTECTED') + ' normal ' + rs.normalDelta + ']') : '')
+          noteReceipt(r.id, g[0].d[3] | 0, nv - cur, ((rsR && rsR.flag) & RECEIPT_F.RS) | (series ? RECEIPT_F.SERIES : 0) | (seededNow.has(r.id) ? RECEIPT_F.SEEDED : 0), 0xff, couchRev);
+          if (rsR && rsR.flag) reveal[r.id] = { matchHash: g[0].d[3] | 0, seed: g[0].d[4] | 0, flag: rsR.flag, adjDelta: d, normalDelta: rsR.normalDelta };
+          lpLine = ' | pts ' + cur + (d >= 0 ? '+' : '') + d + '->' + nv + (rsR && rsR.flag ? (' [' + (rsR.flag === 1 ? 'UPSET' : 'PROTECTED') + ' normal ' + rsR.normalDelta + ']') : '')
             + (caught > 0 ? (' [CATCH-UP +' + caught + ' toward ' + (cuOf(skill[pid(r.id)])) + ']') : '')
+            + (turned ? (' [BRAWL' + (sl.floor ? ', team-win floor' : ((rs && (rs.why || []).indexOf('conv_cap') >= 0) ? ', held at ' + (d0 < 0 ? pointsPlan.CONV_MIN : pointsPlan.CONV_MAX) : '')) + ']') : '')
             + (series ? (' [SERIES ' + (wonLike ? 'PROMOTED' : 'RELEGATED') + ' from ' + d0 + ']') : '')
             + (sl.held ? ' [HELD at the top tier\'s line: a protected loss]' : '')
             + (placingNow.has(r.id) ? (' [PLACEMENT ' + ((placedN[r.id] | 0) + 1) + '/' + PLACEMENT_TARGET + (sl.capped ? ', held under master' : '') + ']') : '');
         }
-        console.log('  settle ' + c.m + ': ' + plog(r.id) + ' rank' + rankX[r.id] + ' mu' + r.mu.toFixed(2) + ' sigma' + r.sigma.toFixed(2) + ' -> ' + ts.displayRating(r.mu, r.sigma) + lpLine);
+        console.log('  settle ' + c.m + ': ' + plog(r.id) + ' rank' + rankX[r.id] + ' mu' + r.mu.toFixed(2) + ' sigma' + r.sigma.toFixed(2) + ' -> ' + ts.displayRating(r.mu, r.sigma) + (turned ? ' (rating not moved, O1094)' : '') + lpLine);
       }
       // Q228: what each leaver convicted below would have taken with his record there, and what the other members of his
       //   premade unit gained by his absence (lateShadow) -- kept on his conviction's entry for a late result of his own
@@ -19169,13 +19235,14 @@ async function main() {
         const rankWith = (list) => {   // the settle's ranking (above) of list = [{ steamID, seat, score }]
           const so = [...list].sort((a, b) => b.score - a.score), out = {}; let rr = 1;
           for (let i = 0; i < so.length; i++) { if (i > 0 && so[i].score < so[i - 1].score) rr = i + 1; out[so[i].steamID] = rr; }
-          if (isTeamMt(matchType)) {
+          if (isTeamMt(matchType) && !turned) {   // (O1094: a turned match ranks by money)
             const tr = isSubScoreMt(matchType) ? team2RankOf(list, t2Win, teamSizeOfMt(matchType)) : teamRankOf(list);
             if (tr) for (const q of list) out[q.steamID] = tr[q.steamID];
           }
           return out;
         };
         const lSeats = leavers0.concat(namedOnly).map((y) => y.seat);
+        if (absSeats.length) lSeats.push(...absSeats);   // O1094 section 3.6: the shield the settle's plan read
         const mask = premadeMaskOf(matchType), t0 = premadeTrioAtOf(matchType) - 1;
         const unitMates = (seat) => {   // reducedStakesPlan's units: a live trio first, then the seat pairs of the mask
           if (isTeamMt(matchType)) return new Set();   // a team record carries no party bits (see LATE_RESULT_MS)
@@ -19195,8 +19262,9 @@ async function main() {
           const rk = rankWith(planIn.concat([xr], gx).map((q) => ({ steamID: q.steamID, seat: q.seat | 0, score: scores[q.seat | 0] | 0 })));
           const withRank = (q) => Object.assign({}, q, { rank: rk[q.steamID] });
           const xs = x.seat | 0;
-          const planX = (all) => matchPlan(all, matchType,
-            { scores, leaverSeats: lSeats.filter((s) => (s | 0) !== xs), winTeam: t2Win, absent: absentIn.filter((a) => (a.seat | 0) !== xs), finished: finishedIn });
+          const planX = (all) => matchPlan(all, matchType, Object.assign(
+            { scores, leaverSeats: lSeats.filter((s) => (s | 0) !== xs), winTeam: t2Win, absent: absentIn.filter((a) => (a.seat | 0) !== xs), finished: finishedIn },
+            turned ? { conv: { mask: turned.mask, floor: turnedFloor } } : null));   // O1094: the plan of the settle
           lateSh[x.steamID] = lateShadow(planIn.concat(gx).map(withRank), withRank(xr), lpMoved, seededNow, planX, unitMates(xs), placingNow);
           if (ownRows) {   // Q264: the gain of a mate who settled as before Q227, read the same way without the stand-ins
             const rk2 = rankWith(ownRows.concat([xr]).map((q) => ({ steamID: q.steamID, seat: q.seat | 0, score: scores[q.seat | 0] | 0 })));
@@ -20190,3 +20258,4 @@ Object.assign(module.exports, { PASS_ON, PASS_XP_FILE, PASS_APPID, PASS_DAY_CAP,
 Object.assign(module.exports, { GRANT_FLOOR_FILE, loadGrantFloor, grantMaskFrom });   // O1152 H3 piece A: the grant floor (test/grant-floor.js)
 Object.assign(module.exports, { EB_LAST_HOLD_MS, ebLastLive });   // O1224 the endless bests' last write against a lagging read (test/stale-endless-read.js)
 Object.assign(module.exports, { laneLastKeep, laneLastLay, laneLastPrune });   // O1224 the campaign ladders' last write against a lagging read (test/stale-campaign-read.js)
+Object.assign(module.exports, { TD_MAGIC, TD_VER, TD_LEN, T2_CONV, teamDropBlockOf, teamDropSays, teamDropTally, teamDropStamp, teamDropOf, teamDropOpp, TEAM_ABS_SHIELD, TEAM_ABS_MIN, teamAbsSeats, T2_WON_OF, wonAt });   // O1094 a 2V2 / 3V3 that turned into a brawl (test/team-drop.js)

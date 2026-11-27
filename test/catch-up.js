@@ -449,7 +449,10 @@ function wiringOff(code) {
   if (!/const des = \(rankedNow && seatLp\(t\.id\)\) \? cuOf\(skill\[pid\(t\.id\)\]\) : 0;\s*if \(des > 0\) row\.des = des;/.test(code)) off.push('the settle\'s plan rows carry no deserved points');
   if (!/const desX = cuOf\(skill\[pid\(x\.steamID\)\]\); if \(desX > 0\) xr\.des = desX;/.test(code)) off.push('a leaver\'s would-be row carries no deserved points');
   if (!/reducedStakesPlan\(\[\{ steamID: sid, seat: 0, mmr, rank: 1, lp: cur, des: cuOf\(skillL\[pid\(sid\)\]\) \}/.test(code)) off.push('the lone-1V1 winner\'s row carries no deserved points');
-  if ((code.match(/\bmatchPlan\(/g) || []).length !== 2 || (code.match(/\breducedStakesPlan\(/g) || []).length !== 2) off.push('matchPlan( / reducedStakesPlan( call sites changed (2 + 2 known: the settle, lateShadow\'s planX; the Q264 rows, the lone-1V1 payment) -- a new one must carry the deserved points, then raise these counts');
+  // (O1094 raised matchPlan( from 2 to 4: the settle also plans a match that turned into a brawl and one under the
+  //   absent-teammate shield -- both from planIn, the rows that carry the deserved points; pinned on the line after)
+  if ((code.match(/\bmatchPlan\(/g) || []).length !== 4 || (code.match(/\breducedStakesPlan\(/g) || []).length !== 2) off.push('matchPlan( / reducedStakesPlan( call sites changed (4 + 2 known: the settle\'s three -- any match, a turned one, the absent-teammate shield -- and lateShadow\'s planX; the Q264 rows, the lone-1V1 payment) -- a new one must carry the deserved points, then raise these counts');
+  if ((code.match(/\? matchPlan\(planIn, matchType, \{ scores, leaverSeats: /g) || []).length !== 2) off.push('the turned match\'s plan or the absent-teammate plan is no longer built from planIn (O1094)');
   if (!(/const rsPlan = matchPlan\(planIn, /.test(code) && /const ownRows = stoodOwn\.size \? planIn\.filter\(/.test(code) && /lateShadow\(planIn\.concat\(gx\)\.map\(withRank\), withRank\(xr\)/.test(code))) off.push('a plan is no longer built from planIn / xr');
   if (!(code.indexOf('const table = catchTab.tableOf(') > code.indexOf('const ratingSids = Object.keys(changed);')
     && code.indexOf('const table = catchTab.tableOf(') < code.indexOf("for (const sid of ratingSids) rowLayAhead('rw', sid, ratingWriteOf(sid).disp);")
