@@ -204,8 +204,10 @@ try {
     T('[1] reader: a later block stays readable behind it (the 0xE5 signature block comes last)', blk(TD(3, 2).concat([(0xE5 | (1 << 8) | (2 << 16)) | 0, 7, 8])).from === 3);
     T('[1] reader: no block / another version / another length / cut short -> none',
       blk([]) === null && blk(TD(3, 2, { ver: 2 })) === null && blk(TD(3, 2, { len: 5 }).concat([0])) === null && blk(TD(3, 2).slice(0, 4)) === null);
-    T('[1] reader: words out of range -> none (a seat past the table, no seat on a turned match, a mask on a match that did not turn, round 0, absences of a seat that is not there)',
-      blk(TD(3, 16)) === null && blk(TD(3, 0)) === null && blk(TD(-1, 2)) === null && blk(TD(0, 2)) === null && blk(TD(-2, 0)) === null && blk(TD(-1, 0, { abs: { 4: [1] } })) === null && blk([TD(3, 2)[0], 3, 2 | 128, 0, 0]) === null);
+    T('[1] reader: the client\'s own domain -- any round from 0 on is "turned" (its decoder reads it so); a mask of 0 is a turn that names no seat (no other team)',
+      blk(TD(0, 2)).from === 0 && v.teamDropSays(R(0, TD(0, 2))) === true && blk(TD(3, 0)).mask === 0 && v.teamDropOpp(6, 0) === -1 && v.teamDropSays(R(0, TD(-1, 0))) === false && v.teamDropSays(R(0, [])) === false);
+    T('[1] reader: words out of range -> none (a seat past the table, a mask on a match that did not turn, a round past 31 or under -1, absences of a seat that is not there)',
+      blk(TD(3, 16)) === null && blk(TD(-1, 2)) === null && blk(TD(32, 2)) === null && blk(TD(-2, 0)) === null && blk(TD(-1, 0, { abs: { 4: [1] } })) === null && blk([TD(3, 2)[0], 3, 2 | 128, 0, 0]) === null);
     T('[1] reader: not on a brawl, a friends\' room or an endless record; on both team modes', blk(TD(3, 2), { mt: 2 }) === null && blk(TD(3, 2), { mt: 10 }) === null && blk(TD(-1, 0), { mt: 4 }) !== null && blk(TD(-1, 0), { mt: 3 }) !== null);
     // the other tail readers: a record with the block reads exactly as the same record without it
     {

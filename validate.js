@@ -727,7 +727,7 @@ function eacDropSeats(g) {
 //   - the rank field (d[6]) of a match that turned is the writer's own place by money, no longer "my team won / lost".
 // Reading (teamDropOf): the match turned when two accounts or more, a strict majority of the key's writers, carry one and the
 //   same (from, mask, extra) -- one account one voice: an account says it when at least one record of his carries the block
-//   with from >= 1 and no record of his says another. Fewer, or a split = the match did not turn: the old rules, with the
+//   with from >= 0 (as the client's own reader: -1 alone is "did not turn") and no record of his says another. Fewer, or a split = the match did not turn: the old rules, with the
 //   teammate shield as the fallback. The verdict is taken ONCE per key, over every record of it, before any lane reads a rank
 //   (groupRecords stamps it; a caller without the stamp -- a unit test, the cap audit's process -- reads the records it holds).
 //   Why first: every lane below reads d[6] as a claim about the teams (team2WinTeamOf). Three players of a 2V2 whose fourth
@@ -767,7 +767,7 @@ function teamDropBlockOf(r) {
       const mask = w & 0x3F, extra = (w >> 6) & 1;
       if ((w & ~0x7F) || (mask & ~all)) return null;
       if (from === -1) { if (w !== 0) return null; }
-      else if (from < 1 || from > TD_FROM_MAX || !mask) return null;
+      else if (from < 0 || from > TD_FROM_MAX) return null;   // (any round from 0 on is "turned", as the client's reader takes it; a mask of 0 names no seat: nobody on a team floor)
       const lim = (1 << (3 * TD_ABS_BITS)) - 1;
       if ((lo & ~lim) || (hi & ~lim)) return null;
       const abs = [];
@@ -783,7 +783,7 @@ function teamDropBlockOf(r) {
   return null;
 }
 // a record's own word: "the match turned into a brawl" (its rank is then a place, not a claim about the teams)
-function teamDropSays(r) { const b = teamDropBlockOf(r); return !!(b && b.from >= 1); }
+function teamDropSays(r) { const b = teamDropBlockOf(r); return !!(b && b.from >= 0); }
 // pure: the reading of the records given -- { td: the verdict (null, or { from, mask, extra, n: the accounts that say it, of:
 //   the accounts }), says: the accounts that say "turned" (any reading), abst: with no verdict, a record that says it abstains
 //   (the accounts that do not say it are two or more and a strict majority; see above) }
@@ -795,7 +795,7 @@ function teamDropRead(g) {
     const w = String(r.steamID != null ? r.steamID : (r.w || ''));
     if (!by.has(w)) by.set(w, new Set());
     const b = teamDropBlockOf(r);
-    if (b && b.from >= 1) by.get(w).add(b.from + ':' + b.mask + ':' + b.extra);
+    if (b && b.from >= 0) by.get(w).add(b.from + ':' + b.mask + ':' + b.extra);
   }
   const votes = new Map();
   let says = 0;
@@ -13220,8 +13220,8 @@ function groupRecords(recs, opts) {
       const td = teamDropStamp(g);
       if (td) {
         turned++;
-        console.log('  match=' + m + ': turned into a brawl from round ' + td.from + ' (seat' + (td.mask & (td.mask - 1) ? 's ' : ' ')
-          + [0, 1, 2, 3, 4, 5].filter((s) => (td.mask >> s) & 1).join(',') + ' gone' + (td.extra ? ', one more level played' : '') + '): ' + td.n + ' of ' + td.of
+        console.log('  match=' + m + ': turned into a brawl from round ' + td.from + ' (' + (td.mask ? 'seat' + (td.mask & (td.mask - 1) ? 's ' : ' ')
+          + [0, 1, 2, 3, 4, 5].filter((s) => (td.mask >> s) & 1).join(',') + ' gone' : 'no seat named') + (td.extra ? ', one more level played' : '') + '): ' + td.n + ' of ' + td.of
           + ' writers say so -- ranks read as places, no team claim (O1094)');
       } else if (g.some(teamDropSays)) {
         turnedSplit++;
