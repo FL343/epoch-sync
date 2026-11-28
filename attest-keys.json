@@ -633,6 +633,24 @@
         }
       }
     },
+    "2026112901": {
+      "pubs": [
+        "07ebd51a85fbb043e7b34d78f69aa090d3547902d6292eeeb33d2fa1dab72963",
+        "db3ab4bf2c33e6a717de572e91b9bf08901d54628f44627d2572c2138980da85"
+      ],
+      "sealed": true,
+      "at": "2026-11-28T16:52:11.751Z",
+      "pubInfo": {
+        "db3ab4bf2c33e6a717de572e91b9bf08901d54628f44627d2572c2138980da85": {
+          "ch": "ea",
+          "elp": 8
+        },
+        "07ebd51a85fbb043e7b34d78f69aa090d3547902d6292eeeb33d2fa1dab72963": {
+          "ch": "ea",
+          "elp": 8
+        }
+      }
+    },
     "dev": {
       "pubs": [
         "f341d48777a90ad4ca0db15deb16824c7162c872fd48fa8c07b9b0458844d835"
