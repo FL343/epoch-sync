@@ -9618,12 +9618,21 @@ function ratingPlan(st, seasonId, existing, touched, nowMs) {
 //   plan = ratingPlan's { writes, deletes }, existing = the board as read ({ [sid]: .. }), bans = fullBanSet (a Set of sids) or
 //   null when the ban board could not be read -- then the plan as it was (architecture decision 10: not knowing never takes a
 //   row away). Unbanned, his row comes back by itself: the rows owed (version 6, a placed player with no row) or his next run.
-//   -> { writes, deletes, held: the banned writes left out, gone: the banned rows added to the deletes }
-function ratingBanFilter(plan, existing, bans) {
-  if (!bans || !bans.size) return { writes: plan.writes, deletes: plan.deletes, held: [], gone: [] };
+//   Two more guards (the coordinator's condition for O827, 2026-11-29: this is the one part of the change that can take a row
+//   away, architecture decision 10): opts.complete false (the ban board read stopped short of its end) = the plan as it was; and
+//   more banned accounts touched in one run than RATING_BAN_MAX (a ban is a hand-made act: a burst past it reads as a misread
+//   board, not a ban wave) = the plan as it was too, flagged `abnormal` for a warning -- nobody's row taken off, nobody's write
+//   held back.
+//   -> { writes, deletes, held: the banned writes left out, gone: the banned rows added to the deletes, abnormal? }
+const RATING_BAN_MAX = Math.max(0, Number(process.env.RATING_BAN_MAX || 10) | 0);
+function ratingBanFilter(plan, existing, bans, opts) {
+  const asWas = (extra) => Object.assign({ writes: plan.writes, deletes: plan.deletes, held: [], gone: [] }, extra || {});
+  if (!bans || !bans.size || (opts && opts.complete === false)) return asWas();
   const held = plan.writes.filter((w) => bans.has(String(w.sid)));
   const del0 = new Set(plan.deletes.map(String));
   const gone = Object.keys(existing || {}).filter((sid) => bans.has(String(sid)) && !del0.has(String(sid)));
+  const touched = new Set(held.map((w) => String(w.sid)).concat(gone.map(String)));
+  if (touched.size > RATING_BAN_MAX) return asWas({ abnormal: touched.size });
   return { writes: plan.writes.filter((w) => !bans.has(String(w.sid))), deletes: plan.deletes.concat(gone), held, gone };
 }
 // the live pass lines (7 levels) of one family from the hidden skills (x100) of its placed players, blended with the prior
@@ -14180,14 +14189,15 @@ async function main() {
   //   so after this run's per-size reads; the rating / cup upkeep on every exit path). null = could not be read (each user then does
   //   what it did before). A board not on this run's listing = no ban was ever written on this app = nobody banned.
   let banSet = undefined;
+  let banSetFull = false;   // O827: the ban board read to its end (readBoardAll complete) -- a row of the endless points board is only taken off on a full read
   const banSetOnce = async () => {
     if (banSet !== undefined) return banSet;
     banSet = null;
     const list0 = (lr.json && lr.json.response && lr.json.response.leaderboards) || [];
     const f = list0.find((x) => String(x.name || x.Name) === BAN_LB);
     const bid = f ? (f.id || f.ID) : null;
-    if (!bid) { banSet = new Set(); RUN.bans = '0 (no board)'; return banSet; }
-    try { const br = await readBoardAll(bid, 'ban board'); banSet = fullBanSet(br.ents, Date.now()); RUN.bans = String(banSet.size); console.log('ban board: ' + banSet.size + ' account(s) fully banned'); }
+    if (!bid) { banSet = new Set(); banSetFull = true; RUN.bans = '0 (no board)'; return banSet; }
+    try { const br = await readBoardAll(bid, 'ban board'); banSet = fullBanSet(br.ents, Date.now()); banSetFull = br.complete !== false; RUN.bans = String(banSet.size); console.log('ban board: ' + banSet.size + ' account(s) fully banned' + (banSetFull ? '' : ' (the read stopped short of the board\'s end)')); }
     catch (e) { banSet = null; RUN.bans = 'read failed'; ghWarn('ban board read failed (' + (e && e.message) + ') -- cup / tier cuts / composite fall back to not knowing'); }
     return banSet;
   };
@@ -14304,8 +14314,9 @@ async function main() {
           } catch (e) { ghWarn('rating: the rows owed could not be resolved (' + String((e && e.message) || e).slice(0, 100) + ') -- tried again later'); }
           // O827: a fully banned account's row comes off and is not written while the ban stands (ratingBanFilter; the ban board
           //   not read = the plan as it was)
-          const plan = ratingBanFilter(ratingPlan(st, seasonId, existing, touched, nowMs), existing, await banSetOnce());
+          const plan = ratingBanFilter(ratingPlan(st, seasonId, existing, touched, nowMs), existing, await banSetOnce(), { complete: banSetFull });
           if (plan.held.length || plan.gone.length) console.log('rating: ' + plan.held.length + ' write(s) of fully banned account(s) not sent, ' + plan.gone.length + ' row(s) of theirs deleted (O827)');
+          if (plan.abnormal) ghWarn('rating: ' + plan.abnormal + ' fully banned account(s) on this board in one run, over RATING_BAN_MAX ' + RATING_BAN_MAX + ' -- read as a misread ban board: no row taken off, no write held back (O827)');
           const held = plan.writes.filter((w) => appGone(gone, pid(w.sid), nowMs) && !fresh.has(w.sid));   // O976
           const writes = held.length ? plan.writes.filter((w) => held.indexOf(w) < 0) : plan.writes;
           wN += writes.length; dN += plan.deletes.length;
