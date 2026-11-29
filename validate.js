@@ -9612,6 +9612,20 @@ function ratingPlan(st, seasonId, existing, touched, nowMs) {
   }
   return { writes, deletes };
 }
+// O827 (2026-11-10, found while O825 settled the board into one): a fully banned account keeps no row on the endless points
+//   board. The sanctions job leaves this board alone (sanctions.js EXILE_KEEP: the reconcile owns it and would write a moved
+//   row straight back), so the reconcile does it here: his writes are not sent and a row of his on the board is deleted. Pure:
+//   plan = ratingPlan's { writes, deletes }, existing = the board as read ({ [sid]: .. }), bans = fullBanSet (a Set of sids) or
+//   null when the ban board could not be read -- then the plan as it was (architecture decision 10: not knowing never takes a
+//   row away). Unbanned, his row comes back by itself: the rows owed (version 6, a placed player with no row) or his next run.
+//   -> { writes, deletes, held: the banned writes left out, gone: the banned rows added to the deletes }
+function ratingBanFilter(plan, existing, bans) {
+  if (!bans || !bans.size) return { writes: plan.writes, deletes: plan.deletes, held: [], gone: [] };
+  const held = plan.writes.filter((w) => bans.has(String(w.sid)));
+  const del0 = new Set(plan.deletes.map(String));
+  const gone = Object.keys(existing || {}).filter((sid) => bans.has(String(sid)) && !del0.has(String(sid)));
+  return { writes: plan.writes.filter((w) => !bans.has(String(w.sid))), deletes: plan.deletes.concat(gone), held, gone };
+}
 // the live pass lines (7 levels) of one family from the hidden skills (x100) of its placed players, blended with the prior
 function elpLinesOf(hiddens, prior) {
   const N = (hiddens || []).length;
@@ -14288,7 +14302,10 @@ async function main() {
               console.log('rating: ' + owed.size + ' placed player(s) without a row and without a record this run -- ' + found + ' resolved through the xp board' + (banned ? ', ' + banned + ' fully banned left alone' : '') + (!xpId0 ? ' (no xp board)' : !bans ? ' (ban board not read: tried again later)' : ''));
             }
           } catch (e) { ghWarn('rating: the rows owed could not be resolved (' + String((e && e.message) || e).slice(0, 100) + ') -- tried again later'); }
-          const plan = ratingPlan(st, seasonId, existing, touched, nowMs);
+          // O827: a fully banned account's row comes off and is not written while the ban stands (ratingBanFilter; the ban board
+          //   not read = the plan as it was)
+          const plan = ratingBanFilter(ratingPlan(st, seasonId, existing, touched, nowMs), existing, await banSetOnce());
+          if (plan.held.length || plan.gone.length) console.log('rating: ' + plan.held.length + ' write(s) of fully banned account(s) not sent, ' + plan.gone.length + ' row(s) of theirs deleted (O827)');
           const held = plan.writes.filter((w) => appGone(gone, pid(w.sid), nowMs) && !fresh.has(w.sid));   // O976
           const writes = held.length ? plan.writes.filter((w) => held.indexOf(w) < 0) : plan.writes;
           wN += writes.length; dN += plan.deletes.length;
@@ -18864,3 +18881,4 @@ Object.assign(module.exports, { RESETTLE_FILE, loadResettleFree });   // Q413 / 
 Object.assign(module.exports, { pwSealName, pwOpenName, pwMapNames, pwKeys });   // O807 (test/pending-writes-no-names.js; the test harnesses open the file with pwMapNames)
 Object.assign(module.exports, { GONE_RETRY_MS, goneHolds, PENDING_W_MAX_MS, PENDING_W_FIELDS });   // O775 waiting writes of accounts answered result 27 (test/pending-writes-gone.js)
 Object.assign(module.exports, { coopResumePerkLoose, PERK_SHAPE_WHY });   // O922 casual co-op resume tolerance (test/coop-resume-perk-loose.js)
+Object.assign(module.exports, { ratingBanFilter });   // O827 a fully banned account keeps no row on the endless points board (test/rating-ban-rows.js)

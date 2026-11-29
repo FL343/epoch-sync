@@ -158,7 +158,7 @@ const EXILE_KEEP = Object.freeze({
   CRON_PULSE_LB: 'reconcile heartbeat row (ops monitor, one carrier row)',
   TRUST_LEDGER_LB: 'trust ledger mirror (friends-only reads, never shown; a ban must not erase the record)',
   LIKE_BOX_LB: 'like box (client-written input)',
-  ENDLESS_RATING_LB: 'endless points row, one a player a season (O825). The reconcile owns this board: it writes a player\'s row from its chain memory again whenever one of his runs settles, so a row moved away here would come back; the ladder rows the tier badge sits on are exiled',
+  ENDLESS_RATING_LB: 'endless points row, one a player a season (O825). The reconcile owns this board: it writes a player\'s row from its chain memory again whenever one of his runs settles, so a row moved away here would come back -- the reconcile itself takes a fully banned account\'s row off and writes none while the ban stands (O827, validate.js ratingBanFilter); the ladder rows the tier badge sits on are exiled',
   ENDLESS_RATING_LB_SOLO: 'endless tier score per family, before O825 (the reconcile no longer reads or writes it; the rows stay as they were)',
   ENDLESS_RATING_LB_DUO: 'endless tier score per family, before O825 (the reconcile no longer reads or writes it; the rows stay as they were)',
   ENDLESS_RATING_LB_TRIO: 'endless tier score per family, before O825 (the reconcile no longer reads or writes it; the rows stay as they were)',
