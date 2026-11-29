@@ -58,6 +58,12 @@ const { RULES_VER, LP_MAX, LP_SEG, lpSeg, LP_SEED, seedLp, SOFT_RESET, softReset
 //   Fail-open: whatever the table does (a throw, an incomplete board read), the run settles as ever and publishes no new number.
 const catchTab = require('./catch-up.js');
 const CATCH_UP_ON = String(process.env.CATCH_UP || '').toLowerCase() !== 'off';
+// O1122 shadow (companion RELEASE_073_PLAN section 9.2; gap-shadow.js): a ranked versus table with a diamond-and-up points line
+//   logs its rating spread and, per such line, its delta, the same line with no strong-side cut and with the cut -- the numbers
+//   a slope in place of the one cut at RS_THRESHOLD is tried on offline. Log only: nothing is applied, written or read back,
+//   points-plan.js is untouched. GAP_SHADOW=off switches it off; a throw warns and the settle goes on as ever.
+const gapShadow = require('./gap-shadow.js');
+const GAP_SHADOW_ON = String(process.env.GAP_SHADOW || '').toLowerCase() !== 'off';
 // a skill entry's deserved points (0 = none)
 function cuOf(sk) { return (CATCH_UP_ON && sk && Number.isFinite(sk.cu) && sk.cu > 0) ? (sk.cu | 0) : 0; }
 // the mode of a versus points line: the soft top tier of points-plan.js (O1093: every versus settleLine call passes it --
@@ -15437,6 +15443,7 @@ async function main() {
   // ===== O93 solo competitive segment settle (COMP block above) =====
   //   (soloState is read before the fresh list -- cloud audit Q245)
   const catchRun = { n: 0, pts: 0, lowN: 0, lowPts: 0 };   // O1093: the lines the catch-up raised this run and by how much (low: what it would have added under the floor -- shadow only, counted apart)
+  const gapRun = { tables: 0, lines: 0, diffs: 0, fails: 0 };   // O1122 shadow: the tables / diamond-and-up lines it logged this run, self-check differences, throws
   const ratingTouched = new Set();   // O103: sids whose competitive run history moved this run (settled segment / conviction) -> their rating row is redone in maintainRating
   const soloGapTick = { seen: {} };   // cloud audit Q428: soloChainPlan opts.gapSettle -- the solo lane's segments open this run, per chain key
   const elpHeldRuns = new Set();   // cloud audit Q433: the competitive runs (chain keys) the solo lane held back from settling this run (elpHoldNote)
@@ -17572,6 +17579,25 @@ async function main() {
       // Q264: the points plan of a player who settles as before Q227: the players rated here at their places there
       const ownRows = stoodOwn.size ? planIn.filter((q) => !stoodIds.has(String(q.steamID))).map((q) => Object.assign({}, q, { rank: rankNo[q.steamID] })) : null;
       const rsPlanOwn = ownRows ? reducedStakesPlan(ownRows, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType)) : null;
+      // O1122 shadow (gap-shadow.js, see GAP_SHADOW_ON): the table's spread and its diamond-and-up lines, logged -- the plan
+      //   above is what settles; this reads copies of its inputs and its rows, never changes them, and a throw only warns.
+      //   The team argument is the plan's own, written out again (test/gap-shadow.js holds the two the same).
+      if (GAP_SHADOW_ON && lpId && anyLp && rankedNow) {
+        try {
+          const guestIds = new Set(guests.map((x) => String(x.steamID))), kinds = {};
+          for (const q of planIn) {
+            const s = String(q.steamID);
+            kinds[q.steamID] = guestIds.has(s) ? 'g' : stoodOwn.has(s) ? 'o' : stoodIds.has(s) ? 'x' : !seatLp(q.steamID) ? 'q'
+              : (seededNow.has(q.steamID) || lp[q.steamID] == null) ? 'z' : 'L';
+          }
+          const gapSh = gapShadow.shadowOf({ planIn, matchType, rsPlan, kinds,
+            team: { scores, leaverSeats: leavers0.concat(namedOnly).map(x => x.seat), winTeam: t2Win, absent: absentIn, finished: finishedIn } });
+          if (gapSh) {
+            gapRun.tables++; gapRun.lines += gapSh.lines.length; gapRun.diffs += gapSh.diffs;
+            console.log('  gap-shadow ' + c.m + ': ' + gapShadow.lineOf(gapSh, matchType, plog) + ' (O1122, nothing applied)');
+          }
+        } catch (eG) { gapRun.fails++; ghWarn('gap-shadow ' + c.m + ': ' + String((eG && eG.message) || eG).slice(0, 120) + ' -- the match settled as ever (O1122)'); }
+      }
       // O716 review (Q389): D10 takes the ranked branch of Q210 / Q167 for the whole mixed table, so the ranked seats' points and
       //   ranked rating settle against the absent team. A QUICK seat of that table, though, settles as a quick one (D3): it takes
       //   the stored-rating update an all-quick table gives it (Q210: none against a whole absent team; Q167 rework 2: the present
@@ -17996,6 +18022,8 @@ async function main() {
       }
     } catch (eC) { ghWarn('catch-up: the table could not be built (' + String((eC && eC.message) || eC).slice(0, 120) + ') -- the deserved points stay as they were'); }
   }
+  if (gapRun.tables || gapRun.fails) console.log('gap-shadow: ' + gapRun.tables + ' ranked versus table(s) with a diamond-and-up points line, ' + gapRun.lines + ' such line(s), '
+    + gapRun.diffs + ' self-check difference(s), ' + gapRun.fails + ' throw(s) (O1122, shadow: nothing applied)');
   for (const sid of ratingSids) rowLayAhead('rw', sid, ratingWriteOf(sid).disp);
   goneReport();   // O775: the settle's line (every fold of the backlog into this run's writes is behind it)
   // the points writes, each with the details it will carry (its receipts ride it on disk from here); the rest of the receipts
