@@ -450,7 +450,8 @@
       "pubInfo": {
         "72657e46fc0d8b2dcbecc01af77723cca125ff746cf922730b2dfa22a56bbef4": {
           "ch": "ea",
-          "retiredAt": "2026-11-19T07:06:57.172Z"
+          "retiredAt": "2026-11-19T07:06:57.172Z",
+          "keepUntil": "2026-12-01T00:00:00.000Z"
         }
       }
     },
