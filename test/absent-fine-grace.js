@@ -277,8 +277,18 @@ try {
       JSON.stringify([pointsOf(on[4], p0), pointsOf(on[4], p1)]) === '[[2538],[2483]]'
       && JSON.stringify([pointsOf(on[4], p0), pointsOf(on[4], p1)]) === JSON.stringify([pointsOf(ctl[4], p0), pointsOf(ctl[4], p1)])
       && leavesOf(on[4], p0) + leavesOf(on[4], p1) === 0, JSON.stringify([pointsOf(on[4], p0), pointsOf(on[4], p1), pointsOf(ctl[4], p0), pointsOf(ctl[4], p1)]));
+    // W396: the streak state (streak-plan.js: { p, b, h, l, e: [[start minute, matchHash, k], ...], f: [[minute, matchHash], ...] })
+    //   carries minutes of the child's real clock (h, e[i][0], f[i][0]); the control runs a few seconds after the grace-on
+    //   timeline, so across a whole minute those differ by 1 (a flake, 3-6 % a run on a busy machine). Compare the minute-free
+    //   shape (the match, the kind, the freeze granted for it), and check the week's first absence froze: one event for his
+    //   match, a freeze, and the freeze grant listed.
+    const skOf = (r) => ((r.state.XP_FILE || {})[v.pid(p2)] || {}).sk || null;
+    const skShape = (sk) => sk ? JSON.stringify({ p: sk.p, b: sk.b, l: sk.l, e: (sk.e || []).map((x) => [x[1], x[2]]), f: (sk.f || []).map((x) => x[1]) }) : null;
+    const mh = c.S[0].d[3] | 0, FREEZE = require(path.join(__dirname, '..', 'streak-plan.js')).K.FREEZE;
+    const froze = (sk) => !!sk && (sk.e || []).filter((x) => x[1] === mh).length === 1 && (sk.e || []).find((x) => x[1] === mh)[2] === FREEZE && (sk.f || []).some((x) => x[1] === mh);
+    const skOn = skOf(on[4]), skCtl = skOf(ctl[4]);
     T('[2] the same streak event as the control (the week\'s first absence freezes)',
-      JSON.stringify(((on[4].state.XP_FILE || {})[v.pid(p2)] || {}).sk) === JSON.stringify(((ctl[4].state.XP_FILE || {})[v.pid(p2)] || {}).sk), JSON.stringify(((on[4].state.XP_FILE || {})[v.pid(p2)] || {}).sk));
+      skShape(skOn) !== null && skShape(skOn) === skShape(skCtl) && froze(skOn), 'on ' + JSON.stringify(skOn) + ' / control ' + JSON.stringify(skCtl));
   }
 
   // ---- [4] a second conviction inside the week / [4b] 8 days later ----
