@@ -2148,7 +2148,18 @@ console.log('-- [19] ELP version 6: the players the three-run rule finds unplace
     // mutations run as the entry module
     const asMain = (label, pairs, isRed) => { let mm = null; try { mm = mutantOf(pairs, true); } catch (e) { bad('[19] ' + label + ': ' + e.message); return false; } try { return isRed(mm.path); } finally { mm.done(); } };
     T('[19] mutation "the rows owed are not resolved" (touched accounts only, the job before): the two rows are never written -- red', asMain('rows owed', [["            if (owed.size && touched && typeof touched.add === 'function' && (", "            if (false && owed.size && touched && typeof touched.add === 'function' && ("]], (pth) => postsTo(runCron(boardsOf(), { SOLO_FILE: solo0() }, null, pth), BOARD.rAll).length === 0));
-    T('[19] mutation "a fully banned account is resolved too" writes its row -- red', asMain('banned resolved', [['if (bans.has(sid)) { banned++; continue; }', 'if (false) { banned++; continue; }']], (pth) => postsTo(runCron(boardsOf(), { SOLO_FILE: solo0() }, null, pth), BOARD.rAll).some((w) => field(w, 'steamid') === sBan)));
+    // O827: a fully banned account's row write is also held back by the row plan's own ban filter (ratingBanFilter), so with the
+    //   rows owed resolving him (the mutation) the board still gets no row of his -- the mutation reads as the rows owed's own line
+    //   (3 resolved, none left alone), and the second layer is checked on the same run
+    {
+      let mOut = '', mBanRow = true;
+      const red = asMain('banned resolved', [['if (bans.has(sid)) { banned++; continue; }', 'if (false) { banned++; continue; }']], (pth) => {
+        const r = runCron(boardsOf(), { SOLO_FILE: solo0() }, null, pth); mOut = r.out; mBanRow = postsTo(r, BOARD.rAll).some((w) => field(w, 'steamid') === sBan);
+        return /-- 3 resolved through the xp board/.test(r.out) && !/fully banned left alone/.test(r.out);
+      });
+      T('[19] mutation "a fully banned account is resolved too" resolves him (3 resolved, none left alone) -- red', red, mOut.split('\n').filter((l) => /rating:/.test(l)).join(' | ').slice(0, 400));
+      T('[19] ... and O827 still keeps his row off the board (the row plan\'s ban filter: 1 write of a fully banned account not sent)', !mBanRow && /rating: 1 write\(s\) of fully banned account\(s\) not sent, 0 row\(s\) of theirs deleted \(O827\)/.test(mOut), mOut.split('\n').filter((l) => /rating:/.test(l)).join(' | ').slice(0, 400));
+    }
     T('[19] mutation "the guard restores three parts" leaves the stamp behind after a throw (the window would start though nothing was seeded) -- red', asMain('three parts', [['      if (back[3] === null) delete st.elp3; else st.elp3 = back[3];\n', '']], (pth) => { const s = runCron(boardsOf(), { SOLO_FILE: bad0 }, null, pth).state.SOLO_FILE || {}; return s.elp3 !== undefined; }));
   }
   // in-process mutations
