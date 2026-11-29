@@ -29,7 +29,7 @@
 //   [12] mutation self-checks
 const { spawnSync } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
-const SCRUB = ['ABSENT_GRACE_N', 'ABSENT_GRACE_WINDOW_MS', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'GITHUB_STEP_SUMMARY'];
+const SCRUB = ['ABSENT_GRACE_N', 'ABSENT_GRACE_WINDOW_MS', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_EASE', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'GITHUB_STEP_SUMMARY'];
 for (const k of SCRUB) delete process.env[k];
 process.env.STATE_SALT = 's';   // same salt as the child runs below, so v.pid() addresses their state rows
 const VALIDATE = path.join(__dirname, '..', 'validate.js');
@@ -424,10 +424,14 @@ try {
     T('[11] validate.yml: the reconcile run step turns the grace on (ABSENT_GRACE_N: \'1\')', at >= 0 && /\n          ABSENT_GRACE_N: '1'\n/.test(run), run.split('\n').filter(l => /ABSENT_GRACE/.test(l)).join(' / '));
     const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && /\bABSENT_GRACE_N\b/.test(fs.readFileSync(path.join(WF, f), 'utf8')));
     T('[11] on no other workflow (the playtest / demo twins have no points board)', elsewhere.length === 0, elsewhere.join(','));
-    T('[11] validate.js: the conviction fine reads the grace (the graced fine cut from LEAVER_LP_FINE by g); a confession\'s fine does not (reconcileConfessions takes opts.penalty as before)',
-      /const gFine = absentGraceFine\(LEAVER_LP_FINE, confState\[cvKey\]\.g\);/.test(SRC)
-      && /const graced = absentGraceFree\(leavers, pid\(x\.steamID\), nowMs, absentGraceSaves\(cur, LEAVER_LP_FINE, gFine\)\);/.test(SRC)
-      && /const nv = leaverLpPenalty\(cur, graced \? gFine : LEAVER_LP_FINE\);/.test(SRC)
+    // O778: the conviction's fine is the ranked leave ladder's step capped by LEAVER_LP_FINE (fineL; test/leave-ladder.js) --
+    //   the grace is cut from that fine and saves against it
+    T('[11] validate.js: the conviction fine reads the grace (the graced fine cut from the conviction fine -- the ladder\'s step capped by LEAVER_LP_FINE -- by g); a confession\'s fine does not (reconcileConfessions takes opts.penalty as before)',
+      /fineL = ladderFine\(leavers\[pid\(x\.steamID\)\], cur, LEAVER_LP_FINE\);/.test(SRC)
+      && /const gFine = absentGraceFine\(fineL, confState\[cvKey\]\.g\);/.test(SRC)
+      && /const graced = absentGraceFree\(leavers, pid\(x\.steamID\), nowMs, absentGraceSaves\(cur, fineL, gFine\)\);/.test(SRC)
+      && /const nv = leaverLpPenalty\(cur, graced \? gFine : fineL\);/.test(SRC)
+      && /if \(!graced && nv < cur\) ladderAdd\(leavers, pid\(x\.steamID\), c\.m\);/.test(SRC)
       && SRC.split('absentGraceFree(').length === 3 && SRC.split('absentGraceFine(').length === 3 && SRC.split('absentGraceBack(').length === 3);
   }
 
@@ -459,10 +463,10 @@ try {
     { const s = mutant('N: Math.max(0, Number(process.env.ABSENT_GRACE_N || 0) | 0),', 'N: Math.max(0, Number(process.env.ABSENT_GRACE_N || 1) | 0),', 'ondefault');
       if (s) { const P = ids(3), rs = timeline(g3(P, 0x7a52).steps, P, s); T('[12] mutant: on by default -> [3] the control not fined', pointsOf(rs[4], P[2]).length === 0, JSON.stringify(pointsOf(rs[4], P[2]))); } }
     // m9 (review 1 F1): the graced fine back to 0 -> [13] the dropper of a pair not fined (the partner's +38 kept)
-    { const s = mutant('const nv = leaverLpPenalty(cur, graced ? gFine : LEAVER_LP_FINE);', 'const nv = leaverLpPenalty(cur, graced ? 0 : LEAVER_LP_FINE);', 'zerofine');
+    { const s = mutant('const nv = leaverLpPenalty(cur, graced ? gFine : fineL);', 'const nv = leaverLpPenalty(cur, graced ? 0 : fineL);', 'zerofine');
       if (s) { const P = ids(4), rs = timeline(pairGame(P, 0x9e51).steps, P, s, ON); T('[12] mutant: graced fine 0 -> [13] the dropper not fined, the pair +38', allOk(rs, 5) && pointsOf(rs[4], P[3]).length === 0 && JSON.stringify(pointsOf(rs[4], P[2])) === '[2538]', JSON.stringify([pointsOf(rs[4], P[2]), pointsOf(rs[4], P[3])])); } }
     // m10: g not read for the saving -> [13c] the grace spent though g covers the fine
-    { const s = mutant('absentGraceSaves(cur, LEAVER_LP_FINE, gFine)', 'absentGraceSaves(cur, LEAVER_LP_FINE, 0)', 'savesnog');
+    { const s = mutant('absentGraceSaves(cur, fineL, gFine)', 'absentGraceSaves(cur, fineL, 0)', 'savesnog');
       if (s) { const until = new Date(Date.now() + 10 * DAY).toISOString().replace(/\.[0-9]{3}Z$/, 'Z'); const P = ids(4), rs = timeline(pairGame(P, 0x9e53).steps, P, s, Object.assign({}, ON, { LEAVER_LP_EASY: '20', LEAVER_LP_EASY_UNTIL: until }));
         T('[12] mutant: the saving ignores g -> [13c] a grace spent where nothing was waived', allOk(rs, 5) && agOf(rs[4], P[3]) === 1, JSON.stringify(leaverOf(rs[4], P[3]))); } }
     // m11: the graced fine not capped at the fine -> [1] absentGraceFine(50, 70) above the fine

@@ -322,9 +322,15 @@ function check6(vv, src) {
   //   LEAVER_LP_FINE, never LEAVER_LP_PENALTY.
   const excuse = calls.filter((l) => /leaverLpPenalty\(cur, EAC_EXCUSE\.FINE\)/.test(l));
   assert.ok(excuse.length <= 1, 'excuse-fine sites: ' + excuse.length);
-  for (const l of calls) if (excuse.indexOf(l) < 0) assert.ok(/leaverLpPenalty\([^,]+, (LEAVER_LP_FINE|opts\.penalty|graced \? gFine : LEAVER_LP_FINE)\)/.test(l), 'a fine site not on LEAVER_LP_FINE: ' + l.trim());
-  // Q447: the graced fine is cut from LEAVER_LP_FINE itself (absentGraceFine), never from LEAVER_LP_PENALTY
+  // O778: the two leave fines are the ranked leave ladder's step capped by the fine of the day -- the settle conviction's
+  //   `graced ? gFine : fineL` with fineL = ladderFine(.., cur, LEAVER_LP_FINE), the confession's `fine` = ladderFine(.., base,
+  //   opts.penalty) (opts.penalty = LEAVER_LP_FINE, below); ladderFine never goes over that cap (test/leave-ladder.js [P1])
+  for (const l of calls) if (excuse.indexOf(l) < 0) assert.ok(/leaverLpPenalty\([^,]+, (LEAVER_LP_FINE|opts\.penalty|graced \? gFine : LEAVER_LP_FINE|graced \? gFine : fineL|fine)\)/.test(l), 'a fine site not on LEAVER_LP_FINE: ' + l.trim());
+  if (calls.some((l) => /graced \? gFine : fineL\)/.test(l))) assert.strictEqual(code.filter((l) => /\bfineL = ladderFine\(leavers\[pid\(x\.steamID\)\], cur, LEAVER_LP_FINE\);/.test(l)).length, 1, 'the conviction ladder fine not capped by LEAVER_LP_FINE');
+  if (calls.some((l) => /leaverLpPenalty\(base, fine\)/.test(l))) assert.strictEqual(code.filter((l) => /\bfine = ladderFine\(leavers\[c\.p\], base, opts\.penalty\);/.test(l)).length, 1, 'the confession ladder fine not capped by opts.penalty');
+  // Q447: the graced fine is cut from the conviction's fine of the day (absentGraceFine), never from LEAVER_LP_PENALTY
   if (calls.some((l) => /graced \? gFine : LEAVER_LP_FINE/.test(l))) assert.strictEqual(code.filter((l) => /\bconst gFine = absentGraceFine\(LEAVER_LP_FINE, /.test(l)).length, 1, 'the graced fine not cut from LEAVER_LP_FINE');
+  if (calls.some((l) => /graced \? gFine : fineL\)/.test(l))) assert.strictEqual(code.filter((l) => /\bconst gFine = absentGraceFine\(fineL, /.test(l)).length, 1, 'the graced fine not cut from the conviction fine');
   const pen = code.filter((l) => /\bpenalty: /.test(l));
   assert.ok(pen.length >= 1 && pen.every((l) => /penalty: LEAVER_LP_FINE\b/.test(l)), 'the confession fine: ' + pen.map((l) => l.trim()).join(' | '));
   // LEAVER_LP_PENALTY in code only where it is the base of the window's fine, the knob, or a log
@@ -352,8 +358,10 @@ const UNIT = {
   harsherFine: ['  if (!(fine <= Number(base))) return off;\n', '', check1],
   markNotRead: ['    if (w[j] && w[j][2]) continue;   // O777', '    if (false) continue;   // O777', check2b],
   markNotReadXp: ['    if (w[j] && w[j][2]) continue;   // O777', '    if (false) continue;   // O777', check3],
-  fineSiteSource: ['        const nv = leaverLpPenalty(cur, graced ? gFine : LEAVER_LP_FINE);', '        const nv = leaverLpPenalty(cur, graced ? gFine : LEAVER_LP_PENALTY);', check6],
-  graceFineSource: ['        const gFine = absentGraceFine(LEAVER_LP_FINE, confState[cvKey].g);', '        const gFine = absentGraceFine(LEAVER_LP_PENALTY, confState[cvKey].g);', check6],   // Q447
+  fineSiteSource: ['        const nv = leaverLpPenalty(cur, graced ? gFine : fineL);', '        const nv = leaverLpPenalty(cur, graced ? gFine : LEAVER_LP_PENALTY);', check6],
+  graceFineSource: ['        const gFine = absentGraceFine(fineL, confState[cvKey].g);', '        const gFine = absentGraceFine(LEAVER_LP_PENALTY, confState[cvKey].g);', check6],   // Q447
+  ladderCapSource: ['fineL = ladderFine(leavers[pid(x.steamID)], cur, LEAVER_LP_FINE);', 'fineL = ladderFine(leavers[pid(x.steamID)], cur, LEAVER_LP_PENALTY);', check6],   // O778
+  confLadderCapSource: ['fine = ladderFine(leavers[c.p], base, opts.penalty);', 'fine = ladderFine(leavers[c.p], base, LEAVER_LP_PENALTY);', check6],   // O778
 };
 for (const key of Object.keys(UNIT)) {
   const [from, to, fn] = UNIT[key];
@@ -371,7 +379,7 @@ const E2E = {
     const c = cell('on', file), a = after(c, file);
     return c.m.okAll && a.n.okAll && !checkMarked(c) && J(c.entryI && c.entryI.w) === J([[MM.mh, 0]]) && a.xpI === XP_HALF;   // unmarked, counted after the window
   }],
-  fineSiteOld: ['        const nv = leaverLpPenalty(cur, graced ? gFine : LEAVER_LP_FINE);', '        const nv = leaverLpPenalty(cur, graced ? gFine : LEAVER_LP_PENALTY);', (file) => {
+  fineSiteOld: ['        const nv = leaverLpPenalty(cur, graced ? gFine : fineL);', '        const nv = leaverLpPenalty(cur, graced ? gFine : LEAVER_LP_PENALTY);', (file) => {
     const c = cell('on', file);
     return c.m.okAll && !checkOn(c) && c.w.length === 1 && c.w[0].score === 1400;   // the 100 inside the window
   }],

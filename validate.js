@@ -5431,13 +5431,15 @@ async function reconcileConfessions(confs, groups, processed, confState, leavers
     if (opts.appliesLpFn(c.mt | 0, confSeatOf(c)) && opts.readLp) {   // O716: a mixed table fines a ranked seat only (D9)
       const e = await opts.readLp(String(c.steamID));
       const base = e ? (e.score | 0) : (opts.seedFor ? opts.seedFor(String(c.steamID)) : 0);
-      const nv = leaverLpPenalty(base, opts.penalty);
+      const lvl = ladderLevelOf(leavers[c.p]), fine = ladderFine(leavers[c.p], base, opts.penalty);   // O778: the step of his ladder, capped by the fine of the day
+      const nv = leaverLpPenalty(base, fine);
       st.ded = base - nv;
       // O480: the fine's points receipt rides the write (a LEAVE entry with the fine; SEEDED when no row of this season stood)
       const okW = await opts.writeLp(String(c.steamID), nv, e && e.details, { m: c.m, change: nv - base, kind: 'fine', seeded: !e || !!e.seeded });
-      if (okW) res.penalized++; else { st.ded = 0; ghWarn('confession LP write failed ' + plog(String(c.steamID))); }
+      if (okW) { res.penalized++; if (st.ded > 0) ladderAdd(leavers, c.p, c.m); } else { st.ded = 0; ghWarn('confession LP write failed ' + plog(String(c.steamID))); }   // O778: a fine that took points goes on his ladder
       if (opts.checkpoint) opts.checkpoint();   // R1-B2-03: the fine's marker (+ exit-rate hit) on disk before anything else can exit
-      console.log('  confess ' + c.m + ': ' + plog(String(c.steamID)) + ' ' + dispName(c.dispCode) + ' pts ' + base + '-' + opts.penalty + '->' + nv + (e ? '' : ' (seeded base)'));
+      console.log('  confess ' + c.m + ': ' + plog(String(c.steamID)) + ' ' + dispName(c.dispCode) + ' pts ' + base + '-' + fine + '->' + nv + (e ? '' : ' (seeded base)')
+        + (LEAVER_EASE_ON ? ' [ladder step ' + (lvl + 1) + (fine < (opts.penalty | 0) ? ' of the fine of the day ' + (opts.penalty | 0) : '') + '] (O778)' : ''));
     } else {
       console.log('  confess ' + c.m + ': ' + plog(String(c.steamID)) + ' ' + dispName(c.dispCode) + ' exit-rate only (non-ranked)');
     }
@@ -7023,6 +7025,15 @@ function careerWon(matchType, rank) { return isTeamMt(matchType) ? ((rank | 0) <
 //   carry). Tiers and minSample as before. Client mirror: rating-store LEAVER_XP_MIRROR + estimatedLeaverFactor (the
 //   recentAbandons window), lockstep 9c.
 const LEAVER_XP = { minSample: 20, window: 50, tiers: [{ maxRate: 0.05, factor: 1.0 }, { maxRate: 0.15, factor: 0.5 }, { maxRate: 1.01, factor: 0.3 }] };
+// O778 (companion KNIFE_O778_LEAVER_EASE_PLAN; the user's call 2026-11-09 on the leaver research: "use the numbers directly"):
+//   the leaves eased -- the XP table below and the ranked leave ladder (ladderFine). LEAVER_EASE=1 switches both on (validate.yml,
+//   its own one-line change after this code is live); unset = the rules before, byte for byte. The XP table: the smallest
+//   sample 20 -> 30, at most 10% leaves no discount, 10-20% x0.75, more x0.5 (the x0.3 tier gone): 3 leaves in a first 30
+//   matches cost nothing. Every reading is at least the old one (test/leave-ladder.js [P2], any leaves / finishes); the
+//   window (50 events) is the same. The client's mirror (rating-store LEAVER_XP_MIRROR) moves with the client half.
+const LEAVER_EASE_ON = String(process.env.LEAVER_EASE || '').trim() === '1';
+const LEAVER_XP_EASE = { minSample: 30, window: 50, tiers: [{ maxRate: 0.10, factor: 1.0 }, { maxRate: 0.20, factor: 0.75 }, { maxRate: 1.01, factor: 0.5 }] };
+if (LEAVER_EASE_ON) Object.assign(LEAVER_XP, { minSample: LEAVER_XP_EASE.minSample, tiers: LEAVER_XP_EASE.tiers });
 // per-end disposition -> credit class (lockstep mirror of client table): 0,1,10 valid / 5,7 abandoner / else innocent.
 function dispClassOf(code) { const c = code | 0; return (c === 0 || c === 1 || c === DISP_NOSUMMARY) ? 'valid' : ((c === 5 || c === 7) ? 'abandoner' : 'innocent'); }
 // effective leave rate with min-denominator smoothing -> tier factor (the table function: leaves and finishes over whatever span
@@ -7088,6 +7099,7 @@ function unnoteLeave(leavers, p, m) {
   const e = leavers[p];
   if (!e) return false;
   e.leaves = Math.max(0, (e.leaves | 0) - 1);
+  ladderDrop(e, m);   // O778: a fined ranked leave taken back leaves the ladder too (no entry of that match: nothing)
   if (!Array.isArray(e.w)) return true;   // old format: the lifetime count is all it holds (its old leaves = leaves)
   const mh = mhOfKey(m);
   for (let i = e.w.length - 1; i >= 0; i--) {
@@ -7132,11 +7144,74 @@ function leaverFactorOf(entry, games) {
 //   (games = his lifetime finishes, this one included)
 function noteFinish(leavers, p, games) {
   const e = leavers && leavers[p];
+  if (e && Array.isArray(e.lr) && e.lr.length) { e.lr[e.lr.length - 1][1] = (e.lr[e.lr.length - 1][1] | 0) + 1; ladderTidy(e); }   // O778: quick and ranked finishes alike
   if (!e || !Array.isArray(e.w) || !e.w.length) return;
   e.w[e.w.length - 1][1] = (e.w[e.w.length - 1][1] | 0) + 1;
   const win = leaverWindowOf(e, games);
   if (win.keep > 0) { e.w.splice(0, win.keep); delete e.o; }
   else if (e.o && !win.oldIn) delete e.o;
+}
+// ---- O778 the ranked leave ladder (companion KNIFE_O778_LEAVER_EASE_PLAN section 2) ----
+// The user's numbers (2026-11-09, the leaver research): the 1st ranked leave costs what his tier's last place loses + 10 (gold
+//   27), the 2nd 60, the 3rd and on 100; 10 matches in a row without a leave take the level down one. Always capped by the fine
+//   of the day (LEAVER_LP_FINE: the launch week's 50 while O777 is on, else LEAVER_LP_PENALTY 100), so no ranked leave costs
+//   more than before this change (test/leave-ladder.js [P1]); points-plan.js is untouched (RULES_VER stays): a client built
+//   before shows its flat 100 and the receipt corrects it down, the shape the launch week has had since EA.
+// State: leavers[pid].lr = [[mh, g], ...] the ranked leaves of his that took points (a fine landed), oldest first: mh = the
+//   match hash (what a retraction names), g = his valid finishes after it (quick and ranked: the leave window's own count) up
+//   to the next one or now; lb = the level of the entries folded off its front (absent = 0). Written only here (ladderAdd /
+//   ladderDrop / ladderTidy and noteFinish's count): an account that never had a fined ranked leave carries neither field, so
+//   its state is byte for byte what it was. Not on the ladder: a graced absence (Q447), a leave marked by the O777 window
+//   (its w entry [mh, g, 1]), an excused seat (O886, never noteLeave'd), a fine that took nothing (0 points) or never landed.
+const LEAVE_LADDER = { PLUS1: 10, STEP2: 60, STEP3: 100, MAX: 3, CLEAN: 10, KEEP: 12 };
+// one entry on top of a level: +1 (at most MAX), then one down per CLEAN finishes after it (at least 0)
+function ladderStep(L, x) { return Math.max(0, Math.min(LEAVE_LADDER.MAX, (L | 0) + 1) - Math.floor(Math.max(0, (x && x[1]) | 0) / LEAVE_LADDER.CLEAN)); }
+// his ladder level now (0 = none)
+function ladderLevelOf(e) {
+  if (!e || !Array.isArray(e.lr)) return 0;
+  let L = Math.max(0, Math.min(LEAVE_LADDER.MAX, e.lb | 0));
+  for (const x of e.lr) L = ladderStep(L, x);
+  return L;
+}
+// the fine of his next ranked leave at `cur` points: the step after his level, never more than `cap` (the fine of the day)
+function ladderFine(e, cur, cap) {
+  if (!LEAVER_EASE_ON) return Math.max(0, cap | 0);   // switched off: the fine of the day, as before O778
+  const step = ladderLevelOf(e) + 1;
+  const f = step === 1 ? LEAVE_LADDER.PLUS1 - lpDelta(Math.max(0, cur | 0), 2, 2) : (step === 2 ? LEAVE_LADDER.STEP2 : LEAVE_LADDER.STEP3);
+  return Math.max(0, Math.min(f, Math.max(0, cap | 0)));
+}
+// the front of the list folded into lb once it is longer than KEEP; a level back at 0 forgets the history (both fields go)
+function ladderTidy(e) {
+  if (!e || !Array.isArray(e.lr)) return;
+  while (e.lr.length > LEAVE_LADDER.KEEP) { e.lb = ladderStep(e.lb | 0, e.lr[0]); e.lr.shift(); }
+  if (!e.lb) delete e.lb;
+  if (!e.lr.length || ladderLevelOf(e) === 0) { delete e.lr; delete e.lb; }
+}
+// a ranked leave that took points goes on the ladder -- unless the O777 window marked it (its w entry [mh, g, 1])
+function ladderAdd(leavers, p, m) {
+  const e = leavers && leavers[p];
+  if (!LEAVER_EASE_ON || !e) return false;   // switched off: no ladder state is written (the entries already there stay and are still kept)
+  const mh = mhOfKey(m);
+  if (Array.isArray(e.w) && e.w.some((x) => x && (x[0] | 0) === mh && x[2])) return false;
+  e.lr = (Array.isArray(e.lr) ? e.lr : []).concat([[mh, 0]]);
+  ladderTidy(e);
+  return true;
+}
+// that match's entry off the ladder (its leave taken back, its fine never landed): its finishes join the entry before it, or
+//   the folded level when it was the first; no entry of that match = nothing
+function ladderDrop(e, m) {
+  if (!e || !Array.isArray(e.lr)) return false;
+  const mh = mhOfKey(m);
+  for (let i = e.lr.length - 1; i >= 0; i--) {
+    if (((e.lr[i] && e.lr[i][0]) | 0) !== mh) continue;
+    const g = (e.lr[i][1] | 0);
+    if (i > 0) e.lr[i - 1][1] = (e.lr[i - 1][1] | 0) + g;
+    else if (e.lb) e.lb = Math.max(0, (e.lb | 0) - Math.floor(g / LEAVE_LADDER.CLEAN));
+    e.lr.splice(i, 1);
+    ladderTidy(e);
+    return true;
+  }
+  return false;
 }
 // M194 / W57 (2026-10-15, user ruling under architecture decision 10 -- when anti-cheat and not hurting honest players
 //   collide, do not hurt them): during the Steam Next Fest the DEMO channel records leaves but does not discount XP for
@@ -7215,6 +7290,11 @@ const LEAVER_LP_FINE = LEAVER_LP_EASY_ON.fine;   // the fine every ranked leave 
   else if ((rawF || rawU) && !(Date.parse(rawU) <= Date.now())) ghWarn('LEAVER_LP_EASY=' + JSON.stringify(rawF) + ' / LEAVER_LP_EASY_UNTIL=' + JSON.stringify(rawU) + ' not honored (a whole number 0..' + LEAVER_LP_PENALTY
     + ' and a strict ISO-8601 UTC instant at most ' + (LEAVER_XP_RECORD_ONLY_MAX_MS / 86400000) + ' days ahead) -- ranked leave fine stays ' + LEAVER_LP_PENALTY);
   else if (rawF || rawU) console.log('leaver points: the easy fine ended at ' + rawU + ' -- ranked leave fine ' + LEAVER_LP_PENALTY + ' again');
+  // O778 (see LEAVER_EASE_ON)
+  const rawE = String(process.env.LEAVER_EASE || '').trim();
+  if (LEAVER_EASE_ON) console.log('leaver ease (O778): XP discount from ' + LEAVER_XP.minSample + ' events, ' + LEAVER_XP.tiers.map((t) => '<=' + t.maxRate + ' x' + t.factor).join(' / ')
+    + '; ranked leave ladder: last place + ' + LEAVE_LADDER.PLUS1 + ' / ' + LEAVE_LADDER.STEP2 + ' / ' + LEAVE_LADDER.STEP3 + ', one down per ' + LEAVE_LADDER.CLEAN + ' finishes, at most the fine of the day ' + LEAVER_LP_FINE);
+  else if (rawE) ghWarn('LEAVER_EASE=' + JSON.stringify(rawE) + ' not honored (1 switches it on) -- the leave rules of before O778');
 }
 // ---- Q447 (cloud audit; ASK_USER A93): the week's first ranked absence is not fined ----
 // A ranked seat convicted absent at a settle (in the roster, his own start read, no record and no confession of his: a
@@ -18028,15 +18108,18 @@ async function main() {
         const cur = lp[x.steamID] == null ? 0 : lp[x.steamID];
         // Q447: the week's first absence of his is fined only what it handed his own premade party (ABSENT_GRACE; a solo seat
         //   nothing; the conviction itself stands)
-        const gFine = absentGraceFine(LEAVER_LP_FINE, confState[cvKey].g);
-        const graced = absentGraceFree(leavers, pid(x.steamID), nowMs, absentGraceSaves(cur, LEAVER_LP_FINE, gFine));
+        // O778: his fine = the step of his ladder, capped by the fine of the day (LEAVER_LP_FINE); the grace reads that fine
+        const lvl = ladderLevelOf(leavers[pid(x.steamID)]), fineL = ladderFine(leavers[pid(x.steamID)], cur, LEAVER_LP_FINE);
+        const gFine = absentGraceFine(fineL, confState[cvKey].g);
+        const graced = absentGraceFree(leavers, pid(x.steamID), nowMs, absentGraceSaves(cur, fineL, gFine));
         if (graced) { noteAbsentGrace(leavers, pid(x.steamID), nowMs, c.m); confState[cvKey].gr = 1; RUN.absentGraced = (RUN.absentGraced | 0) + 1; }
-        const nv = leaverLpPenalty(cur, graced ? gFine : LEAVER_LP_FINE);
+        const nv = leaverLpPenalty(cur, graced ? gFine : fineL);
         if (nv !== cur) { lp[x.steamID] = nv; changedLp[x.steamID] = nv; confState[cvKey].ded = cur - nv; }
+        if (!graced && nv < cur) ladderAdd(leavers, pid(x.steamID), c.m);   // O778: off it again below when his points write does not land
         noteReceipt(x.steamID, g[0].d[3] | 0, nv - cur, RECEIPT_F.LEAVE | (seededSet && seededSet.has(x.steamID) ? RECEIPT_F.SEEDED : 0), 0);   // O480
         console.log('  leaver LP ' + c.m + ': ' + plog(x.steamID) + (graced
-          ? ' pts ' + cur + (nv !== cur ? '-' + (cur - nv) + '->' + nv + ' only what his absence handed his party, not the fine (' + LEAVER_LP_FINE + ')' : ' not fined') + ' -- his first absence in ' + Math.round(ABSENT_GRACE.MS / 86400000) + ' days (' + absentGraceUsed(leavers, pid(x.steamID), nowMs) + ' of ' + ABSENT_GRACE.N + ' in the window, Q447)'
-          : ' pts ' + cur + '-' + LEAVER_LP_FINE + '->' + nv));
+          ? ' pts ' + cur + (nv !== cur ? '-' + (cur - nv) + '->' + nv + ' only what his absence handed his party, not the fine (' + fineL + ')' : ' not fined') + ' -- his first absence in ' + Math.round(ABSENT_GRACE.MS / 86400000) + ' days (' + absentGraceUsed(leavers, pid(x.steamID), nowMs) + ' of ' + ABSENT_GRACE.N + ' in the window, Q447)'
+          : ' pts ' + cur + '-' + fineL + '->' + nv + (LEAVER_EASE_ON ? ' [ladder step ' + (lvl + 1) + (fineL < LEAVER_LP_FINE ? ' of the fine of the day ' + LEAVER_LP_FINE : '') + '] (O778)' : '')));
       }
     }
     processed.add(c.m); settled++; likeKeys.push(c.m);
@@ -18261,7 +18344,7 @@ async function main() {
     const lpOk = new Set(Object.keys(changedLp).filter((sid) => lpPlanned[sid] || lpWaiting(sid)));
     for (const [k, sid, gains] of lateCv) {
       const st = confState[k]; if (!st) continue;
-      if (!lpOk.has(sid)) st.ded = 0;
+      if (!lpOk.has(sid)) { st.ded = 0; ladderDrop(leavers[pid(sid)], k.slice(k.indexOf('|') + 1)); }   // O778: the fine never landed -- off his ladder
       st.g = gains.reduce((a, y) => a + (lpOk.has(y[0]) ? y[1] : 0), 0);
     }
   }
@@ -18722,6 +18805,7 @@ Object.assign(module.exports, { leaverXpRecordOnlyUntil, LEAVER_XP_RECORD_ONLY, 
 Object.assign(module.exports, { leaverSwitchUntil, LEAVER_XP_RECORD_ONLY_CHANNELS, leaverLpFineOf, LEAVER_LP_EASY_ON, LEAVER_LP_FINE });   // O777 launch week: + the main channel, window leaves marked, ranked leave fine
 Object.assign(module.exports, { ABSENT_GRACE, absentGraceUsed, absentGraceFine, absentGraceSaves, absentGraceFree, absentGraceBack, noteAbsentGrace, returnAbsentGrace });   // cloud audit Q447 the week's first ranked absence is not fined (test/absent-fine-grace.js)
 Object.assign(module.exports, { leaverEntry, noteLeave, unnoteLeave, leaverWindowOf, leaverFactorOf, noteFinish });   // O717 N2: the leave window
+Object.assign(module.exports, { LEAVER_EASE_ON, LEAVER_XP_EASE, LEAVE_LADDER, ladderStep, ladderLevelOf, ladderFine, ladderTidy, ladderAdd, ladderDrop });   // O778 the leaves eased (test/leave-ladder.js)
 Object.assign(module.exports, { NL_OPP_CAP, NL_REPEAT });   // cloud audit Q161 named-only losing seats counted on the account
 Object.assign(module.exports, { PAIR_DISPUTE, pairDispute1v1, pairDisputeTable, pairDisputeCount, SANITY_HOST_SLUGS, SANITY_HEADER_SLUGS, sanityHeaderHeld, sanityWriterFaults });   // cloud audit Q289 / Q290 / Q291 / Q292 a key of two voices whose writers disagree
 Object.assign(module.exports, { ffaPlaceOf, ffaLowerHalf });   // cloud audit Q174 named-only lower-half FFA seats counted on the account

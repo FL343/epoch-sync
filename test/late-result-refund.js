@@ -480,7 +480,7 @@ const U = {};
   })());
   T('[11] only writes that land count -- laid in the backlog before anything goes out, they land or wait (Q334); counted before the state save', (() => {
     const iW = SRC.indexOf('  if (lpBoardId) for (const sid of Object.keys(changedLp)) lpPlanned[sid] = lpLayAhead(sid, changedLp[sid], lpDet[sid], reveal[sid]);'), iU = SRC.indexOf('st.g = gains.reduce((a, y) => a + (lpOk.has(y[0]) ? y[1] : 0), 0);');
-    const iD = SRC.indexOf('      if (!lpOk.has(sid)) st.ded = 0;'), iS = SRC.indexOf('  saveSettled(true);'), iP = SRC.indexOf('  const wPoints = await mapPool(Object.keys(changedLp)');
+    const iD = SRC.indexOf('      if (!lpOk.has(sid)) { st.ded = 0; ladderDrop('), iS = SRC.indexOf('  saveSettled(true);'), iP = SRC.indexOf('  const wPoints = await mapPool(Object.keys(changedLp)');
     return iW > 0 && iU > iW && iD > iW && iS > iU && iS > iD && iP > iS && /const saveSettled = \(checkpoint\) => \{[\s\S]{0,700}?\n    saveConfessions\(confState, nowMs, confLive\);/.test(SRC);
   })());
   T('[11] the upkeep passes the window, the scores tag and the board; a late result forgiven is saved on the early return too',
