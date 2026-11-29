@@ -182,7 +182,7 @@ async function confOff(V, switchedOn) {
   const MIN = 60000;
   let nid = 600;
   const ids = (k) => Array.from({ length: k }, () => H.SID(nid++));
-  function conviction(env, script) {
+  function conviction(env, script, files0) {
     const P = ids(3), sc = [9000, 6000, 3000], h = 0x7781;
     const S = P.map((s, seat) => ({ sid: s, d: H.rec(0xB2, 2, h, seat, 0, false, P, null) }));
     const R = [0, 1].map((seat) => ({ sid: P[seat], d: H.rec(0xB1, 2, h, seat, seat + 1, seat === 0, P, sc) }));
@@ -192,7 +192,7 @@ async function confOff(V, switchedOn) {
     for (const [ms, recs] of steps) {
       const boards = H.shardBoards(recs, [{ id: 5, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] },
         { id: 7, name: 'points', entries: P.map((s) => ({ steamID: s, score: pts[s] == null ? 2500 : pts[s] })) }, { id: 8, name: 'cp_bank', entries: [] }]);
-      const r = H.runCron(boards, state ? H.advance(state, ms) : null, env || {}, script || null, 'leave-ladder');
+      const r = H.runCron(boards, state ? H.advance(state, ms) : (files0 ? files0(P) : null), env || {}, script || null, 'leave-ladder');
       for (const x of H.setPosts(r, 7)) { const s = /steamid=([0-9]+)/.exec(x.body)[1]; pts[s] = Number(/score=(-?[0-9]+)/.exec(x.body)[1]); }
       rs.push(r); state = r.state;
       if (r.code !== 0) break;
@@ -205,6 +205,21 @@ async function confOff(V, switchedOn) {
     on.ok && on.pts === 2473 && on.lv.lr && on.lv.lr.length === 1 && /leaver LP [^\n]*pts 2500-27->2473 \[ladder step 1 of the fine of the day 100\] \(O778\)/.test(on.out)
     && /leaver ease \(O778\): XP discount from 30 events/.test(on.out), J([on.ok, on.pts, on.lv]) + ' ' + (on.out.match(/leaver LP[^\n]*/g) || []).join(' / '));
   T('[3] ... switched off: 2400 (the fine of 100), no ladder state, no O778 line', offR.ok && offR.pts === 2400 && !('lr' in offR.lv) && !/O778/.test(offR.out), J([offR.ok, offR.pts, offR.lv]));
+
+  // ---- [4] the live combination the day the switch goes on (11-29 the validate.yml run step): LEAVER_EASE + the O777 launch week
+  //   still open (XP record-only, the ranked fine 50, every leave marked) + the Q447 grace (one a week) ----
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const FUT = iso(Date.now() + 24 * 3600 * 1000);
+  const LIVE = { LEAVER_EASE: '1', LEAVER_XP_RECORD_ONLY_UNTIL: FUT, LEAVER_LP_EASY: '50', LEAVER_LP_EASY_UNTIL: FUT };
+  {
+    const g = conviction(Object.assign({ ABSENT_GRACE_N: '1' }, LIVE));
+    T('[4] live combination, his first absence of the week: graced (not fined, the board 2500), no ladder entry', g.ok && g.pts == null && !('lr' in g.lv) && /not fined -- his first absence in 7 days/.test(g.out), J([g.ok, g.pts, g.lv]) + ' ' + (g.out.match(/leaver LP[^\n]*/g) || []).join(' / '));
+    // the winner (seat 0) carries 5 old leaves: the eased table reads x0.75 for them (the old x0.3), the launch week pins x1
+    const f = conviction(LIVE, null, (P) => ({ LEAVERS_FILE: { [ON.pid(P[0])]: { leaves: 5, lastMatch: 'x' } } }));
+    T('[4] ... not graced (no grace knob): gold 2500 -> 2473 (step 1 under the fine of the day 50), no ladder entry (the launch week marked the leave); XP pinned x1, the eased table read x0.75',
+      f.ok && f.pts === 2473 && !('lr' in f.lv) && /leaver LP [^\n]*pts 2500-27->2473 \[ladder step 1 of the fine of the day 50\] \(O778\)/.test(f.out)
+      && / x1 \(record-only, would be x0\.75\)/.test(f.out), J([f.ok, f.pts, f.lv]) + ' ' + (f.out.match(/leaver LP[^\n]*|  xp [^\n]*record-only[^\n]*/g) || []).join(' / '));
+  }
 
   // ---- [M] mutations ----
   const pure = [
