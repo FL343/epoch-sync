@@ -200,7 +200,8 @@ const NOW0 = Date.now(), SPAN = 3 * 86400000;
 const stampOf = (x) => (Math.abs(x - NOW0) < SPAN ? 'Tms' : Math.abs(x - NOW0 / 1000) < SPAN / 1000 ? 'Ts' : Math.abs(x - NOW0 / 60000) < SPAN / 60000 ? 'Tmin' : x);
 const unclock = (x) => (typeof x === 'number' ? stampOf(x) : Array.isArray(x) ? x.map(unclock) : (x && typeof x === 'object') ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, unclock(y)])) : x);
 const raw = (m) => J(Object.fromEntries(Object.keys(m.last.raw).sort().map((f) => { let o; try { o = unclock(JSON.parse(m.last.raw[f])); } catch (e) { o = m.last.raw[f]; } return [f, o]; })));
-const LATER = { FAKE_CLOCK_DAYS: String(70 / 86400), NODE_OPTIONS: '--require "' + H.ROOT.replace(/\\/g, '/') + '/tools/fake-clock.js"' };
+//   (on top of any shift the nightly clock run already put on this process: tools/time-bomb.js runs the suite at +3 / +14 / +35 days)
+const LATER = { FAKE_CLOCK_DAYS: String((Number(process.env.FAKE_CLOCK_DAYS) || 0) + 70 / 86400), NODE_OPTIONS: '--require "' + H.ROOT.replace(/\\/g, '/') + '/tools/fake-clock.js"' };
 const ROOT = H.ROOT.replace(/\\/g, '/');
 function mutant(pairs, file) {
   let m = fs.readFileSync(path.join(H.ROOT, file || 'validate.js'), 'utf8');
