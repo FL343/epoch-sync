@@ -7725,6 +7725,7 @@ function ratingHistUpsert(st, p, fam, seasonId, runId, depth, nowMs, segFlags, r
   const i = h.runs.findIndex((r) => (r[0] >>> 0) === runId);
   if (i >= 0) {
     const r = h.runs[i];
+    const lv0 = (r[3] && Array.isArray(r[10]) && ((r[7] | 0) & (ELP_R_V7 | ELP_R_V8))) ? [r[1] | 0, (r[7] | 0) & ELP_R_QUIT] : null;   // Q451: a settled version 7 / 8 run as it settled
     if (depth > (r[1] | 0)) {
       r[1] = depth;
       // O825: a late segment raised a run that is settled already (an idle settle, then the client came back): his hidden skills
@@ -7742,6 +7743,9 @@ function ratingHistUpsert(st, p, fam, seasonId, runId, depth, nowMs, segFlags, r
     // O942: the version bit stays as its first segment set it; the quit bit comes with the final segment only (nothing moves after it)
     r[6] = nowMs; r[7] = ((r[7] | 0) & 1) | fin | (((r[7] | 0) & 1) ? 0 : sus) | ((r[7] | 0) & (ELP_R_V7 | ELP_R_V8 | ELP_R_QUIT)) | (((r[7] | 0) & 1) ? 0 : quit);
     if (r[8] == null && runSeed != null) r[8] = runSeed | 0;
+    // Q451: the segment moved a settled version 7 / 8 run's depth (or brought the quit of its final segment after the settle): its
+    //   level chain walked again from it joins the family's extras (elpLvRewalk); its points and every state the job carries stay
+    if (lv0 && ((r[1] | 0) > lv0[0] || ((r[7] | 0) & ELP_R_QUIT) !== lv0[1])) elpLvRewalk(st, p, fam, seasonId, h, i, nowMs);
     // cloud audit Q433: a segment of the run settled -- a hold note of an earlier pass leaves (one of this pass stays: a segment
     //   of the run still waits behind this one, elpHoldNote), so a note never outlives the deferral it stood for
     if (h.hold && typeof h.hold === 'object' && Number(h.hold[String(runId)]) < nowMs) { delete h.hold[String(runId)]; if (!Object.keys(h.hold).length) delete h.hold; }
@@ -8485,6 +8489,115 @@ function elpLvSetOf(low, outs) {
 }
 function elpLvSet(c, fam) { const a = (c && c.lvs && Array.isArray(c.lvs[fam])) ? c.lvs[fam] : []; return a.map((x) => pointsPlan.elpLevelOf(x)).filter(Boolean); }
 function elpLvSetOfArrs(a) { return Array.isArray(a) ? a.map(elpLvOfArr).filter(Boolean) : []; }
+// ---- Q451 (cloud audit 2026-11-26, M1076 question 2): the readings a late segment's depth adds ----
+// A late segment that raises a run settled already (ratingHistUpsert: an idle settle and the client came back, a segment first seen
+//   late) moves its depth only: its points stay as settled (O825), and so does the level chain it stepped -- r[10] / r[11], c.lv /
+//   c.lvs, the runs after it. A version 7 / 8 placement run that missed is floored at its depth x MISS_FLOOR, so the shallower depth
+//   left him a lower level, a lower placement seed and lower points after it (2026-11-22..25: three duo pairs settled at depth 5,
+//   raised to 6 / 7 next day; the job's own code replayed pass by pass, evidence/M1076-q2-depth-raise on the companion repo's audit
+//   branch). Readings only (architecture decision 10: nothing settled moves, and the chain the job carries, its set and the row stay
+//   exactly as they are): the chain walked again from that run at its new depth (elpLvRewalk) is kept beside the set as an EXTRA
+//   reading of the family -- c.lvx[fam] (version 7) / c.lvx8[fam] (version 8). A later run reads each extra on its own line: the
+//   target his client would have shown had he held it (a team run: each team line the run's readings read, or his own where it is
+//   deeper -- the host took the highest; never a shallower one). Not on the lines his lower level showed: an extra judged on that
+//   easier target passes him where the chain he should have held misses, and a placement seeds far above either chain (own check
+//   2026-11-26: a placement 5 -> 8 then 6 / 0 / 0 seeded 2473 against 478 settled at 8 from the start). On its own line an extra
+//   is the chain he would have held at the depth he played: a seed at most the higher of that chain's and the job's
+//   (test/elp-level-rewalk.js [8]), and the job's own readings stay, so nothing is below what the job gives without it. A team
+//   run's extras also read each extra's own level as a line (the host may have read any state a member held), and where he went
+//   deeper than every target they take the job's own fallback: the highest line, the family's OWN extra on it (the chain his own
+//   state walked; elpLvExtraPut keeps it first) -- review round 1 (2026-11-26) found the highest extra state taken there, a duo
+//   placement seeding 2800 against 721 for the twin settled deep from the start ([8] now also runs a duo grid). It
+//   enters the verdict and points (the pick: the best for him) and a placement's seed (the best level a reading ends on), never the
+//   carry, the set, the row's level or r[10..12], so every level state the job writes without extras it writes the same with them. The
+//   extra's own step goes on as the family's extra after the run, unless a state of the set or another extra covers it (L and Lm both
+//   at least its: no better for points or a seed). A conviction's replay drops the family's extras with the set. Team mates do not
+//   read another member's extras (his team line stays the one the host may have read).
+const ELP_LVX_MAX = ELP_LV_SET_MAX;
+// the extra readings of family fam on points entry c (v8: the version 8 ones), as level states
+function elpLvExtra(c, fam, v8) {
+  const m = c ? (v8 ? c.lvx8 : c.lvx) : null, a = (m && typeof m === 'object' && Array.isArray(m[fam])) ? m[fam] : [];
+  return a.map((x) => (v8 ? pointsPlan.elpLevelOf8(x) : pointsPlan.elpLevelOf(x))).filter(Boolean);
+}
+// set family fam's extras to xs, its first the family's OWN extra (the chain the job's own state walked at the depth he played: what
+//   the job's own reading is to the set -- elpLvChooseExtra reads it where every target is below the depth, review round 1), the rest
+//   highest first, each left out where a state of base (the set) or an extra kept before covers it (L and Lm both at least its: no
+//   better for points or a seed); the own one stays while any is kept (the fallback reads it), and every one covered = the family's
+//   extras leave (the job holds as good a chain already); at most ELP_LVX_MAX; none left = the family's key leaves (and the map with
+//   its last key). Returns the kept states, the own one first
+function elpLvExtraPut(c, fam, v8, xs, base) {
+  if (!c) return [];
+  const key = v8 ? 'lvx8' : 'lvx', bs = (base || []).filter(Boolean), cov = (x) => (b) => b.L >= x.L && b.Lm >= x.Lm;
+  const u = elpLvUniq(xs || []), own = u[0], keep = own ? [own] : [];
+  for (const x of u.slice(1).sort((a, b) => (b.L - a.L) || (b.Lm - a.Lm))) {
+    if (keep.length >= ELP_LVX_MAX) break;
+    if (bs.some(cov(x)) || keep.some(cov(x))) continue;
+    keep.push(x);
+  }
+  if (keep.length === 1 && own && bs.some(cov(own))) keep.length = 0;
+  if (keep.length) { if (!c[key] || typeof c[key] !== 'object') c[key] = {}; c[key][fam] = keep; }
+  else if (c[key] && typeof c[key] === 'object') { delete c[key][fam]; if (!Object.keys(c[key]).length) delete c[key]; }
+  else if (c[key] !== undefined) delete c[key];
+  return keep;
+}
+// the extras' steps of a run with the lowest first (the earliest on a tie): the family's own extra goes on as the job's own level does
+//   (the carry: the lowest any kept reading leaves)
+function elpLvOwnFirst(xs) { let lo = null; for (const x of xs || []) if (x && (!lo || x.L < lo.L)) lo = x; return lo ? [lo].concat(xs.filter((x) => x !== lo)) : []; }
+// the extra readings of a run: each extra state x on its own line x.L; a team run (team: elpTeamLevel / elpTeamLevel8 found its
+//   lines) on every team line the run's own readings read (reads: its readings so far, the verdictOnly ones left out) and on every
+//   extra's own level (the host may have read any state a member held: elpTeamLevel's lines are the members' readings, and the
+//   extras are his states had the run settled at the depth he played -- review round 1: without them the family's own extra, read
+//   only on the lower lines the job's chain gave, was left out where a higher extra was kept, and became the highest), each raised
+//   to x.L where that is deeper (ln = the line itself, x.L on a solo run: elpLvChooseExtra's fallback). Marked extra (elpLvChoose /
+//   elpLvChoose8); x-major, the family's own extra first
+function elpLvExtraReads(xs, reads, team) {
+  const out = [];
+  if (!xs.length) return out;
+  if (!team) { for (const x of xs) out.push({ x, L: x.L, ln: x.L, extra: true }); return out; }
+  const Ls = [...new Set(reads.filter((rd) => !rd.verdictOnly && !rd.extra).map((rd) => rd.L).concat(xs.map((x) => x.L)))];
+  for (const x of xs) for (const L of Ls) out.push({ x, L: Math.max(L, x.L), ln: L, extra: true });
+  return out;
+}
+// walk family fam's level chain again from settled run h.runs[i] (version 7 or 8: its state before on r[10], the target its carried
+//   step read on r[10][6]) at the depth and quit it holds now, then through every later settled run of the same version in the
+//   entry's (first-seen) order at the depth it holds now, each judged on the walked state's own line (elpLvExtraReads' rule: the
+//   target his client would have shown on it; a team run's recorded target where deeper), not the target the job's lower chain
+//   recorded there (that easier target would pass him where this chain misses). A version 7 run
+//   of a family that went on to version 8 since: the state the version 7 walk ends on is read onto version 8 as the family's first
+//   version 8 run read the version 7 level (elpLevelInit8 under each line pair of elpLevelStarts8 at that run, the same depth cap),
+//   and each walks on through the version 8 runs. The states the walk ends on join the family's extras of the version it ends in
+//   (elpLvExtraPut). Nothing else moves. Returns the states added ([]: the step at run i is the one it took, or the set covers them).
+function elpLvRewalk(st, p, fam, s, h, i, nowMs) {
+  const c = elpAllOf(st, p, s), r0 = h && Array.isArray(h.runs) ? h.runs[i] : null;
+  if (!c || !Array.isArray(r0) || !r0[3] || !Array.isArray(r0[10]) || !Array.isArray(r0[11])) return [];
+  const v8 = !!((r0[7] | 0) & ELP_R_V8);
+  if (!v8 && !((r0[7] | 0) & ELP_R_V7)) return [];
+  const stepOf = (x, r, w8, own) => {   // own: judged on x's own line (a later run), else on the target the run recorded (run i)
+    const placing = r[10][5] | 0, tRec = r[10].length > 6 ? (r[10][6] | 0) : (r[5] | 0);
+    const tm = st.elpTeam && st.elpTeam[String(r[0] >>> 0)], team = fam !== 'solo' && !!ELP.PRIOR[fam] && !!tm && Array.isArray(tm.r) && tm.r.length > 0;
+    const tx = (w8 ? pointsPlan.elpTargetOfL8 : pointsPlan.elpTargetOfL)(x.L, r[8] | 0), t = !own ? tRec : team ? Math.max(tRec, tx) : tx;
+    return (w8 ? pointsPlan.elpLevelStep8 : pointsPlan.elpLevelStep)(x, { pass: (r[1] | 0) >= t, depth: r[1] | 0, T: t, quit: !!((r[7] | 0) & ELP_R_QUIT), placing }) || x;
+  };
+  const walk = (x, j0, w8) => { for (let j = j0; j < h.runs.length; j++) { const r = h.runs[j]; if (Array.isArray(r) && r[3] && ((r[7] | 0) & (w8 ? ELP_R_V8 : ELP_R_V7)) && Array.isArray(r[10])) x = stepOf(x, r, w8, true); } return x; };
+  const same = (a, b) => !!a && !!b && a.L === b.L && a.Lm === b.Lm && a.s === b.s && a.last === b.last && a.run === b.run;
+  const x0 = (v8 ? elpLvOfArr8 : elpLvOfArr)(r0[10]), was = (v8 ? elpLvOfArr8 : elpLvOfArr)(r0[11]);
+  if (!x0) return [];
+  const x1 = stepOf(x0, r0, v8);
+  if (same(x1, was)) return [];
+  let ends = [walk(x1, i + 1, v8)], e8 = v8;
+  if (!v8 && c.lv8 && pointsPlan.elpLevelOf8(c.lv8[fam])) {   // the family went on to version 8: through its first version 8 run's start
+    const j8 = h.runs.findIndex((r) => Array.isArray(r) && r[3] && ((r[7] | 0) & ELP_R_V8) && Array.isArray(r[10]));
+    if (j8 < 0) return [];
+    const r8 = h.runs[j8], at8 = r8[2] ? r8[2] : nowMs;
+    const { depths, l8s } = elpStartInputs8(st, fam, s, h, r8[0] >>> 0, at8, nowMs), l7s = elpStartLines7(st, fam, s, at8, nowMs), xs = [];
+    for (const l7 of l7s) for (const l8 of l8s) xs.push(pointsPlan.elpLevelInit8(ends[0], depths, l7, l8));
+    ends = elpLvUniq(xs).map((y) => walk(y, j8, true)); e8 = true;
+  }
+  const lv = e8 ? c.lv8 : c.lv, own = (lv && typeof lv === 'object') ? (e8 ? pointsPlan.elpLevelOf8(lv[fam]) : pointsPlan.elpLevelOf(lv[fam])) : null;
+  const base = elpLvUniq([own].concat(e8 ? elpLvSet8(c, fam) : elpLvSet(c, fam))), had = elpLvExtra(c, fam, e8);
+  const kept = elpLvExtraPut(c, fam, e8, had.concat(ends), base);
+  return kept.filter((k) => !had.some((x) => same(x, k)));
+}
 // the states player p's level of family fam may have started from for run runId (first seen at `at`; no version 7 run of the family
 //   settled before it), the job's own first (second opinion 2026-11-21 night: the job read one, a client holding another table or
 //   another list of runs started elsewhere): elpLevelInit of every reading of the version 6 skill his client may have held -- the runs
@@ -8579,7 +8692,15 @@ function elpRowLevel(ctx, p, fam, runId, at) {
 //   section 13). Ties go to the earlier reading. Returns { pick: { rd, t, v }, carry: { rd, t, after }, outs: [after of each kept] }.
 //   O1015: a verdictOnly reading (elpRestartReads) counts only where its target is the depth (his client ended the run at its line
 //   there) and then enters the pick only; the carry and the outs are those of the other readings, exactly as without it.
+//   Q451: an extra reading (rd.extra, elpLvExtraReads) never reaches that choice (elpLvChoose0: the readings without them, exactly as
+//   before); it is kept by the same rule among the extras alone, offered to the pick only, and its step goes to outsX (the family's
+//   extras after the run), never to the carry or the outs.
 function elpLvChoose(reads, depth, seed, quit, placing, resumed, val) {
+  const ch = elpLvChoose0(reads.filter((rd) => !rd.extra), depth, seed, quit, placing, resumed, val);
+  ch.outsX = elpLvChooseExtra(reads.filter((rd) => rd.extra).map((rd) => ({ rd, t: pointsPlan.elpTargetOfL(rd.L, seed) })), depth, quit, placing, resumed, pointsPlan.elpLevelStep, (a) => { const v = val(a); if (v.score > ch.pick.v.score) ch.pick = { rd: a.rd, t: a.t, v }; }, (L) => pointsPlan.elpTargetOfL(L, seed));
+  return ch;
+}
+function elpLvChoose0(reads, depth, seed, quit, placing, resumed, val) {
   const every = reads.map((rd) => ({ rd, t: pointsPlan.elpTargetOfL(rd.L, seed) }));
   const all = every.filter((a) => !a.rd.verdictOnly), only = every.filter((a) => a.rd.verdictOnly && a.t === depth);
   let keep = resumed ? all : all.filter((a) => a.t >= depth);
@@ -8595,6 +8716,27 @@ function elpLvChoose(reads, depth, seed, quit, placing, resumed, val) {
   }
   for (const a of only) { const v = val(a); if (!pick || v.score > pick.v.score) pick = { rd: a.rd, t: a.t, v }; }
   return { pick, carry, outs };
+}
+// Q451: the extra readings of a choice (xa: { rd, t } of each), kept by elpLvChoose's rule among themselves (a target at the depth or
+//   deeper unless the run stood parked), each offered to the pick (take) and stepped by its own result. None kept (he went deeper
+//   than every target): elpLvChoose0's own fallback -- the reading of the highest LINE, the earliest on a tie (the family's own extra,
+//   elpLvExtraPut), on that line (tOf: its target), a pass. Review round 1 (2026-11-26): taking the highest raised line instead took
+//   the highest extra STATE on a team run (the job takes its own state on the highest team line), and a duo placement 40 levels deep
+//   seeded 2800 against 721 settled deep from the start. Returns their steps (outsX), the own extra's first
+function elpLvChooseExtra(xa, depth, quit, placing, resumed, step, take, tOf) {
+  const outsX = [];
+  if (!xa.length) return outsX;
+  let keep = resumed ? xa : xa.filter((a) => a.t >= depth);
+  if (!keep.length) {
+    let hi = null; for (const a of xa) if (!hi || a.rd.ln > hi.rd.ln) hi = a;
+    keep = [{ rd: { x: hi.rd.x, L: hi.rd.ln, ln: hi.rd.ln, extra: true }, t: tOf(hi.rd.ln) }];
+  }
+  for (const a of keep) {
+    take(a);
+    const after = step(a.rd.x, { pass: depth >= a.t, depth, T: a.t, quit, placing });
+    if (after) outsX.push(after);
+  }
+  return outsX;
 }
 // ---- O1015 (the user, 2026-11-24: fix it now and make the points up): the restart start of a 0.6.1-0.6.3 client ----
 // A 0.6.1-0.6.3 client lost its level on every relaunch (it read the row without the level: Q432; and its local ledger dropped the
@@ -8665,6 +8807,8 @@ function elpSettleRunLv(st, p, c, h, r, fam, s, nowMs, ctx) {
   const reads = [];
   for (const x of xs) { if (team) for (const ln of team.lns) reads.push({ x, L: ln * 100 }); else reads.push({ x, L: x.L }); }
   for (const rd of elpRestartReads(st, p, c, h, r, fam, s, nowMs, ctx, team, quit, reads)) reads.push(rd);   // O1015: verdict only
+  const X = elpLvExtra(c, fam, false);
+  for (const rd of elpLvExtraReads(X, reads, !!team)) reads.push(rd);   // Q451: the pick and the seed only
   const placing = c.placed ? -1 : Math.min(ELP.MIN_RUNS - 1, c.n | 0);
   const off = pointsPlan.targetOffset(seed), cur = Math.max(0, Math.min(LP_MAX, c.lp | 0));
   const val = c.placed
@@ -8679,13 +8823,14 @@ function elpSettleRunLv(st, p, c, h, r, fam, s, nowMs, ctx) {
     flags = (pk.protect ? ELP.PROTECT_RS : 0) | (pk.clamped ? RECEIPT_F.SERIES : 0);
   } else if (((c.n | 0) + 1) >= ELP.MIN_RUNS) {
     let lp = 0;
-    for (const x of ch.outs) for (const tb of tabs) lp = Math.max(lp, pointsPlan.elpLevelSeed(x.L, tb[fam], tb.solo));
+    for (const x of ch.outs.concat(ch.outsX)) for (const tb of tabs) lp = Math.max(lp, pointsPlan.elpLevelSeed(x.L, tb[fam], tb.solo));   // Q451: + the extras' steps
     c.lp = lp; c.placed = 1; c.seedRun = [fam, rid]; delete c.took; d = lp; flags = RECEIPT_F.SEEDED; seeded = true;
   }
   r[10] = elpLvArr(ch.carry.rd.x, placing).concat([ch.carry.t]); r[11] = elpLvArr(after, placing);
   (c.lv = c.lv || {})[fam] = after;
   const set = elpLvSetOf(after, ch.outs);   // Q432: every reading this run kept goes on (his 0.6.1 client's own chain is one of them)
   (c.lvs = c.lvs || {})[fam] = set; r[12] = set.map((x) => elpLvArr(x, placing));
+  if (X.length || ch.outsX.length) elpLvExtraPut(c, fam, false, elpLvOwnFirst(ch.outsX), set);   // Q451: the extras go on (unless the set covers them)
   r[3] = 2; r[4] = d; r[5] = T;
   c.n = (c.n | 0) + 1; c.t = nowMs;
   c.ring = receiptPush(c.ring || [], elpRunRk(s, r[8]), d, flags, 0xff);
@@ -8709,6 +8854,7 @@ function elpLevelReplay(c, h, fam, gone) {
   }
   (c.lv = c.lv || {})[fam] = x;
   (c.lvs = c.lvs || {})[fam] = [x];
+  elpLvExtraPut(c, fam, false, [], []);   // Q451: the family's extras leave with the set
 }
 // Q432 (2026-11-22, P0): the one-time lift. Before the set was carried (elpLvSetOf), a run whose 0.6.1 client ended at its own
 //   line was judged a miss whenever that client's chain had parted from the job's lowest reading. Once a season (st.elp3.q432 stamps
@@ -8827,6 +8973,52 @@ function elpO1015Lift(st, seasonId, nowMs) {
   }
   return out;
 }
+// the players the one-time pass leaves out (the first 8 characters of the player key; every key that starts so is left out): the
+//   user decided otherwise for them on 2026-11-26 (companion repo archive/ELP_EARLY_SETTLE_2026-11-25/m1085/README.md, ROADMAP O1064)
+//   -- M1085's five (8a680db9, and the two duo pairs still placing: points made up, no level added; the 12-03 rescan replays them and
+//   makes up any difference) and the ten O1064 players still placing (their level is not changed: the placement settles as it is).
+//   A late raise after this change walks their chains as anyone's (rule 3); only this pass skips them.
+const ELP_Q451_SKIP = ['8a680db9', '96287345', '512c1118', '099a6de8', '0c33cb20',
+  '4059c681', '608ab617', '5b32728a', '08efcd26', '4d86d44b', 'f0c1ee76', '01a7212e', '712ac213', '67042dba', '82dec599'];
+// Q451: the season's one-time pass for the runs raised before elpLvRewalk came (st.elp3.q451 stamps it, like q432 / o1015). In every
+//   family entry of the season, the first settled version 7 run and the first settled version 8 run whose recorded step no longer
+//   matches what it holds -- the step from r[10] at the depth and quit it holds now is not r[11]: a late segment raised it (or its
+//   final segment came after the settle) -- is walked again (elpLvRewalk) and the state the walk ends on joins the family's extras.
+//   Readings only: no points, no run, no level the job carries, no set moves. The players of ELP_Q451_SKIP are left out. Returns
+//   { players, runs, adds: [{ p, fam, rid, v8, x }], skipped } (runs: the chains that gained an extra; adds: the dry run's report, one
+//   per state kept, v8 = the version of the raised run; skipped: the points entries left out)
+function elpQ451Lift(st, seasonId, nowMs) {
+  const s = seasonId | 0, out = { players: 0, runs: 0, adds: [], skipped: 0 }, pids = [], tail = '|' + ELP_ALL + '|' + s;
+  for (const k of Object.keys((st && st.hist) || {})) {
+    if (!k.endsWith(tail)) continue;
+    if (ELP_Q451_SKIP.includes(k.slice(0, 8))) { out.skipped++; continue; }
+    pids.push(k.slice(0, -tail.length));
+  }
+  for (const p of pids) {
+    const c = elpAllOf(st, p, s);
+    if (!c) continue;
+    let n = 0;
+    for (const { fam, h } of elpFamEntries(st, p, s)) {
+      for (const v8 of [false, true]) {
+        const bit = v8 ? ELP_R_V8 : ELP_R_V7, ofArr = v8 ? elpLvOfArr8 : elpLvOfArr, step = v8 ? pointsPlan.elpLevelStep8 : pointsPlan.elpLevelStep;
+        const i = h.runs.findIndex((r) => {
+          if (!Array.isArray(r) || !r[3] || !((r[7] | 0) & bit) || !Array.isArray(r[10]) || !Array.isArray(r[11])) return false;
+          const x0 = ofArr(r[10]), was = ofArr(r[11]);
+          if (!x0 || !was) return false;
+          const t = r[10].length > 6 ? (r[10][6] | 0) : (r[5] | 0);
+          const x = step(x0, { pass: (r[1] | 0) >= t, depth: r[1] | 0, T: t, quit: !!((r[7] | 0) & ELP_R_QUIT), placing: r[10][5] | 0 });
+          return !!x && !(x.L === was.L && x.Lm === was.Lm && x.s === was.s && x.last === was.last && x.run === was.run);
+        });
+        if (i < 0) continue;
+        const xs = elpLvRewalk(st, p, fam, s, h, i, nowMs);
+        for (const x of xs) out.adds.push({ p, fam, rid: h.runs[i][0] >>> 0, v8, x });
+        if (xs.length) n++;
+      }
+    }
+    if (n) { out.players++; out.runs += n; }
+  }
+  return out;
+}
 // ---- O991 version 8: the grow phase (points-plan.js ELP8; plan mvp/KNIFE_O991_ENDLESS_GROW_PLAN.md in the companion repo) ----
 // A version 8 run (r[7] & ELP_R_V8) settles like a version 7 one -- the same readings, the same choice of verdict and carry (the Q432
 //   set included), the same team line rule (D5 + O992) -- under the version 8 functions and on its own state: the points entry's
@@ -8862,10 +9054,25 @@ function elpRowLevel8(ctx, p, fam, runId, at) {
 function elpLevelStarts8(st, p, c, fam, s, h, runId, at, nowMs, ctx) {
   const rid = runId >>> 0, v7s = elpV7StatesOf(ctx, c, p, fam, rid, at);
   if (!v7s.length) return elpSilverStarts8(st, fam, s, h, rid, at, nowMs);
-  const { depths, l8s } = elpStartInputs8(st, fam, s, h, rid, at, nowMs);
-  const l7s = elpLinesUniq([elpLinesAt(st, fam, s, at, ELP_V7_TABS)].concat(elpCandidateTabs(st, s, at, nowMs, ELP_V7_TABS).map((tb) => tb[fam]), [pointsPlan.ELP7.PRIOR[fam]]));
+  const { depths, l8s } = elpStartInputs8(st, fam, s, h, rid, at, nowMs), l7s = elpStartLines7(st, fam, s, at, nowMs);
   const xs = [];
   for (const x7 of v7s) for (const l7 of l7s) for (const l8 of l8s) xs.push(pointsPlan.elpLevelInit8(x7, depths, l7, l8));
+  return elpLvUniq(xs);
+}
+// the version 7 lines a FIRST version 8 run's start may read the version 7 level through (elpLevelStarts8): the job's own at `at`, the
+//   other candidate tables of version 7 or older, the version 7 prior
+function elpStartLines7(st, fam, s, at, nowMs) {
+  return elpLinesUniq([elpLinesAt(st, fam, s, at, ELP_V7_TABS)].concat(elpCandidateTabs(st, s, at, nowMs, ELP_V7_TABS).map((tb) => tb[fam]), [pointsPlan.ELP7.PRIOR[fam]]));
+}
+// Q451: the version 8 extras of family fam before run runId of player p (points entry c, family entry h): the family's own
+//   (c.lvx8[fam]) once it holds a version 8 level, else -- its FIRST version 8 run -- the version 7 extras (c.lvx[fam]) read onto the
+//   version 8 scale exactly as elpLevelStarts8 reads the version 7 level (each line pair, the same depth cap)
+function elpLvExtra8Before(st, p, c, h, fam, s, runId, at, nowMs, ctx) {
+  if (c && c.lv8 && pointsPlan.elpLevelOf8(c.lv8[fam])) return elpLvExtra(c, fam, true);
+  const x7s = elpLvExtra(c, fam, false);
+  if (!x7s.length) return [];
+  const { depths, l8s } = elpStartInputs8(st, fam, s, h, runId >>> 0, at, nowMs), l7s = elpStartLines7(st, fam, s, at, nowMs), xs = [];
+  for (const x7 of x7s) for (const l7 of l7s) for (const l8 of l8s) xs.push(pointsPlan.elpLevelInit8(x7, depths, l7, l8));
   return elpLvUniq(xs);
 }
 // the inputs of a FIRST version 8 run's starts (elpLevelStarts8 / elpSilverStarts8): the depths of his settled runs of the family
@@ -9029,8 +9236,14 @@ function elpTeamLevel8(st, r, fam, s, nowMs, ctx) {
 // elpLvChoose of version 8 (the same rule: a reading whose target is below the depth cannot have been his client's unless the run
 //   stood parked; the verdict and points the best for him; the carry the lowest of the kept readings' steps), with elpTargetOfL8 /
 //   elpLevelStep8. A verdictOnly reading (elpSilverReads8) is kept by the same rule and enters the pick only: the carry and the outs
-//   are those of the other readings, exactly as without it
+//   are those of the other readings, exactly as without it. Q451: an extra reading as in elpLvChoose (elpLvChoose08 never sees it; the
+//   pick only; its step to outsX)
 function elpLvChoose8(reads, depth, seed, quit, placing, resumed, val) {
+  const ch = elpLvChoose08(reads.filter((rd) => !rd.extra), depth, seed, quit, placing, resumed, val);
+  ch.outsX = elpLvChooseExtra(reads.filter((rd) => rd.extra).map((rd) => ({ rd, t: pointsPlan.elpTargetOfL8(rd.L, seed) })), depth, quit, placing, resumed, pointsPlan.elpLevelStep8, (a) => { const v = val(a); if (v.score > ch.pick.v.score) ch.pick = { rd: a.rd, t: a.t, v }; }, (L) => pointsPlan.elpTargetOfL8(L, seed));
+  return ch;
+}
+function elpLvChoose08(reads, depth, seed, quit, placing, resumed, val) {
   const every = reads.map((rd) => ({ rd, t: pointsPlan.elpTargetOfL8(rd.L, seed) }));
   const all = every.filter((a) => !a.rd.verdictOnly), only = every.filter((a) => a.rd.verdictOnly && (resumed || a.t >= depth));
   let keep8 = resumed ? all : all.filter((a) => a.t >= depth);
@@ -9063,6 +9276,8 @@ function elpSettleRunLv8(st, p, c, h, r, fam, s, nowMs, ctx) {
   for (const x of xs) { if (team) for (const ln of team.lns) reads.push({ x, L: ln * 100 }); else reads.push({ x, L: x.L }); }
   for (const rd of elpSilverReads8(st, p, c, h, r, fam, s, at, nowMs, ctx, team, quit, depth, seed, reads)) reads.push(rd);   // O1015 v8: verdict only
   for (const rd of elpTeamSilverReads8(st, p, r, fam, s, nowMs, ctx, team, quit, depth, seed, xs, reads)) reads.push(rd);   // Q441: verdict only
+  const X8 = elpLvExtra8Before(st, p, c, h, fam, s, rid, at, nowMs, ctx);
+  for (const rd of elpLvExtraReads(X8, reads, !!team)) reads.push(rd);   // Q451: the pick and the seed only
   const placing = c.placed ? -1 : Math.min(ELP.MIN_RUNS - 1, c.n | 0);
   const off = pointsPlan.targetOffset(seed), cur = Math.max(0, Math.min(LP_MAX, c.lp | 0));
   const val = c.placed
@@ -9077,13 +9292,14 @@ function elpSettleRunLv8(st, p, c, h, r, fam, s, nowMs, ctx) {
     flags = (pk8.protect ? ELP.PROTECT_RS : 0) | (pk8.clamped ? RECEIPT_F.SERIES : 0);
   } else if (((c.n | 0) + 1) >= ELP.MIN_RUNS) {
     let lp = 0;
-    for (const x of ch.outs) for (const tb of tabs8) lp = Math.max(lp, pointsPlan.elpLevelSeed8(x.L, tb[fam], tb.solo));
+    for (const x of ch.outs.concat(ch.outsX)) for (const tb of tabs8) lp = Math.max(lp, pointsPlan.elpLevelSeed8(x.L, tb[fam], tb.solo));   // Q451: + the extras' steps
     c.lp = lp; c.placed = 1; c.seedRun = [fam, rid]; delete c.took; d = lp; flags = RECEIPT_F.SEEDED; seeded = true;
   }
   r[10] = elpLvArr(ch.carry.rd.x, placing).concat([ch.carry.t]); r[11] = elpLvArr(after, placing);
   (c.lv8 = c.lv8 || {})[fam] = after;
   const set8 = elpLvSetOf(after, ch.outs);   // the Q432 rule: every reading this run kept goes on
   (c.lvs8 = c.lvs8 || {})[fam] = set8; r[12] = set8.map((x) => elpLvArr(x, placing));
+  if (X8.length || ch.outsX.length) elpLvExtraPut(c, fam, true, elpLvOwnFirst(ch.outsX), set8);   // Q451: the extras go on (unless the set covers them)
   r[3] = 2; r[4] = d; r[5] = T;
   c.n = (c.n | 0) + 1; c.t = nowMs;
   c.ring = receiptPush(c.ring || [], elpRunRk(s, r[8]), d, flags, 0xff);
@@ -9105,6 +9321,7 @@ function elpLevelReplay8(c, h, fam, gone) {
   }
   (c.lv8 = c.lv8 || {})[fam] = x;
   (c.lvs8 = c.lvs8 || {})[fam] = [x];
+  elpLvExtraPut(c, fam, true, [], []);   // Q451: the family's version 8 extras leave with the set
 }
 // Version 6: seed player p (points entry c: not placed, MIN_RUNS settled runs or more) without a new run -- the players the three-run
 //   rule finds with three or four settled runs. Every settled run stays a placement run (nothing is settled again); the seed
@@ -13919,6 +14136,12 @@ async function main() {
       st.elp3.o1015 = { at: nowMs, season: seasonId | 0, players: lf.players, runs: lf.runs, pts: lf.pts };
       console.log('endless points: O1015 lift (once a season) -- ' + lf.runs + ' version 7 run(s) of ' + lf.players + ' player(s) a relaunched 0.6.1-0.6.3 client may have ended at its line, judged a miss, now a pass (+' + lf.pts + ' points in all; nothing taken)');
     }
+    // Q451: the season's one-time pass for the runs a late segment raised before elpLvRewalk came, after O1015's (same snapshot rule)
+    if (st.elp3 && !(st.elp3.q451 && (st.elp3.q451.season | 0) === (seasonId | 0))) {
+      const lf = elpQ451Lift(st, seasonId, nowMs);
+      st.elp3.q451 = { at: nowMs, season: seasonId | 0, players: lf.players, runs: lf.runs };
+      console.log('endless points: Q451 pass (once a season) -- ' + lf.runs + ' level chain(s) of ' + lf.players + ' player(s) a late segment raised after their run settled, walked again at the depth it holds now: an extra reading each (no points move; it counts for his next verdict and placement only)');
+    }
     const done = elpSettleAll(st, seasonId, nowMs);
     if (done.bad && done.bad.length) ghWarn('endless points: ' + done.bad.length + ' damaged history entr' + (done.bad.length === 1 ? 'y' : 'ies') + ' left alone (first ' + String(done.bad[0]).slice(0, 8) + ') -- their runs settle nothing until the state is repaired');
     for (const x of done) console.log('  endless points ' + x.k.split('|')[1] + ' ' + x.k.slice(0, 8) + ': run ' + (x.runId >>> 0).toString(16) + (x.noRun ? ' seeded without a new run (three settled runs or more, no placement)' : ' target ' + x.T + (x.pass ? ' passed' : ' missed')) + ' -> ' + (x.d >= 0 ? '+' : '') + x.d + (x.seeded && !x.noRun ? ' (placement done: seeded)' : '') + (x.held ? ' (a miss inside the old-client window, fewer than ' + ELP.MIN_RUNS_OLD + ' settled runs: no points taken)' : '') + (x.teamH !== undefined ? ' (team level ' + (x.teamH == null ? 'none' : x.teamH) + ')' : '') + (x.alts > 1 ? ' (best of ' + x.alts + ' targets his client may have shown)' : '') + (x.v8 ? ' [v8]' : ''));
@@ -18535,6 +18758,7 @@ Object.assign(module.exports, { RATING, RATING_FAMS, ENDLESS_RATING_LB, ELP_ALL,
 Object.assign(module.exports, { ELP_R_V7, ELP_R_QUIT, elpSegLv, elpTabVer, elpPriorPub, elpLevelBefore, elpMemberLevelBefore, elpTeamLevel, elpRowFresh, elpRowLevel, elpSettleRunLv, elpLevelReplay });
 Object.assign(module.exports, { ELP_LV_SET_MAX, elpLvSetOf, elpLvSet, elpQ432Lift });   // Q432   // O942 version 7 (test/endless-level.js)
 Object.assign(module.exports, { ELP_RESTART_BACK, elpRestartOn, elpRestartStart, elpRestartOwn, elpRestartChainAt, elpRestartReads, elpO1015Lift, elpLvChoose });   // O1015 (test/elp-restart-start.js)
+Object.assign(module.exports, { ELP_LVX_MAX, ELP_Q451_SKIP, elpLvExtra, elpLvExtraPut, elpLvExtraReads, elpLvChooseExtra, elpLvOwnFirst, elpLvRewalk, elpLvExtra8Before, elpStartLines7, elpQ451Lift });   // Q451 (test/elp-level-rewalk.js)
 Object.assign(module.exports, { ELP_R_V8, ELP_V7_TABS, elpRunVer, elpCutVer, elpLinesAt8, elpLinesByFam8, elpCandidateTabs8, elpLvSet8, elpV7StatesOf, elpRowLevel8, elpLevelStarts8, elpLevelBefore8,
   elpMemberLevelBefore8, elpTeamLevel8, elpLvChoose8, elpSettleRunLv8, elpLevelReplay8, soloMilestones, elpStartInputs8, elpSilverStarts8, elpSilverReads8, elpMemberSilver8, elpHighestOf, elpTeamSilverLines8, elpTeamSilverReads8 });   // O991 version 8 (test/endless-level8.js)
 Object.assign(module.exports, { CUP, CUP_FAMS, ENDLESS_CUP_LB, ENDLESS_CUP_HONOR_LB, cupWeekId, cupWeekStart, cupWeekBack, cupNextWeek, cupEdition, cupWeekBoardName, teamBlockSids,
