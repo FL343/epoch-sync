@@ -192,7 +192,15 @@ function play(env, script) {
 }
 const settled = (m) => m.rs.every((r) => r.code === 0) && new Set(m.last.state.PROCESSED_FILE || []).has(m.key);
 const writes = (m) => m.rs.map((r) => r.posts.filter((p) => /SetLeaderboardScore/.test(p.url)).map((p) => p.body).sort()).map((x) => J(x)).join('\n');
-const raw = (m) => J(m.last.raw).replace(/\b1[78]\d{11}\b/g, 'T');   // the run's own wall-clock stamps (two runs differ by milliseconds) read as one
+// the state files with the run's own wall-clock stamps read as one: every number within 3 days of now in ms, seconds or minutes
+//   (the state carries all three: pending writes / signals / starts in ms, the streak events of xp.json and likes.json in unix
+//   minutes). The control run below (`off`) runs 70 s later on a shifted clock, so a stamp this misses turns [7] red every
+//   time, never now and then.
+const NOW0 = Date.now(), SPAN = 3 * 86400000;
+const stampOf = (x) => (Math.abs(x - NOW0) < SPAN ? 'Tms' : Math.abs(x - NOW0 / 1000) < SPAN / 1000 ? 'Ts' : Math.abs(x - NOW0 / 60000) < SPAN / 60000 ? 'Tmin' : x);
+const unclock = (x) => (typeof x === 'number' ? stampOf(x) : Array.isArray(x) ? x.map(unclock) : (x && typeof x === 'object') ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, unclock(y)])) : x);
+const raw = (m) => J(Object.fromEntries(Object.keys(m.last.raw).sort().map((f) => { let o; try { o = unclock(JSON.parse(m.last.raw[f])); } catch (e) { o = m.last.raw[f]; } return [f, o]; })));
+const LATER = { FAKE_CLOCK_DAYS: String(70 / 86400), NODE_OPTIONS: '--require "' + H.ROOT.replace(/\\/g, '/') + '/tools/fake-clock.js"' };
 const ROOT = H.ROOT.replace(/\\/g, '/');
 function mutant(pairs, file) {
   let m = fs.readFileSync(path.join(H.ROOT, file || 'validate.js'), 'utf8');
@@ -202,14 +210,15 @@ function mutant(pairs, file) {
   const p = path.join(dir, file || 'validate.js'); fs.writeFileSync(p, m);
   return { path: p, mod: () => { delete require.cache[p]; return require(p); }, src: m, done: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} } };
 }
-const on = play(), off = play({ GAP_SHADOW: 'off' });
+const on = play(), off = play(Object.assign({ GAP_SHADOW: 'off' }, LATER));
 {
   const lines = (on.out.match(/  gap-shadow [^\n]*/g) || []);
   T('[7] the real main(): one gap-shadow line for the table (the diamond line with its numbers), the run\'s summary; GAP_SHADOW=off: none',
     settled(on) && settled(off) && lines.length === 1 && lines[0].indexOf('gap-shadow ' + on.key + ': mt 0x2 pc 4 spread ') === 2 && /,L,m\d+,p6400,r1,[SWM]\+,a\d+,n\d+,f\d+,c0,e0 ; /.test(lines[0])
     && /\ngap-shadow: 1 ranked versus table\(s\) with a diamond-and-up points line, 1 such line\(s\), 0 self-check difference\(s\), 0 throw\(s\)/.test(on.out)
     && !/gap-shadow/.test(off.out), lines.join(' / ') + ' / ' + (on.out.match(/\ngap-shadow:[^\n]*/) || [''])[0]);
-  T('[7] ... and every board write and every state file the same byte for byte, on and off', writes(on) === writes(off) && raw(on) === raw(off), (writes(on) === writes(off)) ? 'state differs' : 'writes differ');
+  T('[7] ... and every board write the same byte for byte, every state file the same but for the run\'s own clock stamps, on and off (the off run 70 s later: its raw state does differ)',
+    writes(on) === writes(off) && raw(on) === raw(off) && J(on.last.raw) !== J(off.last.raw), (writes(on) === writes(off)) ? (raw(on) === raw(off) ? 'the control run is not later (no clock shift?)' : 'state differs') : 'writes differ');
 }
 {
   const mu = mutant([['const gapSh = gapShadow.shadowOf({', 'const gapSh = (() => { throw new Error(\'boom\'); })() || gapShadow.shadowOf({']]);
@@ -250,6 +259,12 @@ const on = play(), off = play({ GAP_SHADOW: 'off' });
     let red = false;
     try { red = wiringOff(mu.src, PSRC).length > 0; } catch (e) { red = true; console.log('    (' + (e && e.message) + ')'); } finally { mu.done(); }
     T('[M] "' + name + '" turns its check red', red);
+  }
+  {
+    // the clock stamps: a reading that misses the minute stamps (xp.json streak events, likes.json) must see the 70 s later run differ
+    const noMin = (x) => (typeof x === 'number' ? (Math.abs(x - NOW0) < SPAN ? 'Tms' : Math.abs(x - NOW0 / 1000) < SPAN / 1000 ? 'Ts' : x) : Array.isArray(x) ? x.map(noMin) : (x && typeof x === 'object') ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, noMin(y)])) : x);
+    const rawNoMin = (m) => J(Object.fromEntries(Object.keys(m.last.raw).sort().map((f) => { let o; try { o = noMin(JSON.parse(m.last.raw[f])); } catch (e) { o = m.last.raw[f]; } return [f, o]; })));
+    T('[M] "[7] the minute stamps left in" turns the state check red (every run, the control being 70 s later)', rawNoMin(on) !== rawNoMin(off));
   }
   {
     const mu = mutant([['const gapSh = gapShadow.shadowOf({', 'const gapSh = (() => { for (const k in (rsPlan || {})) rsPlan[k].adjDelta += 1; return null; })() || gapShadow.shadowOf({']]);
