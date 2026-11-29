@@ -261,7 +261,10 @@ let E5;
   const dec = tcOf(E5);
   const hid = v.elpHiddensOf(RW.st, 'solo', 0);
   const all = v.elpLinesOf(Object.values(hid), prior);
-  T('[5] run exits 0, no points row rewritten (history matches the board), table published', E5.code === 0 && setTo(E5, BOARD.rAll).length === 0 && delTo(E5, BOARD.rAll).length === 0 && setTo(E5, BOARD.rSolo).length === 0 && !!dec, E5.out.split('\n').filter((l) => /tiercut|rating|ban/.test(l)).join(' | '));
+  // O827: the three fully banned accounts' rows come off the endless points board (ratingBanFilter); nobody else's row moves
+  T('[5] run exits 0, no points row rewritten (history matches the board) but the 3 fully banned accounts\' rows deleted (O827), table published', E5.code === 0 && setTo(E5, BOARD.rAll).length === 0
+    && sidsOf(delTo(E5, BOARD.rAll)).join() === RBAN.map((e) => String(e.steamID)).sort().join() && setTo(E5, BOARD.rSolo).length === 0 && !!dec
+    && /rating: 0 write\(s\) of fully banned account\(s\) not sent, 3 row\(s\) of theirs deleted \(O827\)/.test(E5.out), E5.out.split('\n').filter((l) => /tiercut|rating|ban/.test(l)).join(' | '));
   eq('[5] published solo lines: the lower of with / without the 3 banned, N 223', dec && [dec.byFam.solo.pass, dec.byFam.solo.N], [v.elpLinesSkipBanned(hid, new Set(RBAN.map((e) => e.steamID)), prior).pass, 223]);
   T('[5] every published line <= the line over everyone, and the grandmaster line came down', dec && dec.byFam.solo.pass.every((c, i) => c <= all.pass[i]) && dec.byFam.solo.pass[6] < all.pass[6], JSON.stringify([dec && dec.byFam.solo.pass, all.pass]));
   T('[5] the log says the banned were left out', /tiercut solo: N=223 .*\(3 banned left out/.test(E5.out));
@@ -316,7 +319,8 @@ const SRC = S.SRC;
   const lane = SRC.slice(SRC.indexOf('const banSetOnce = async () => {'), SRC.indexOf('const maintainRating = async'));
   T('[7] the ban board is looked up on the listing only, never created (sanctions.js owns it)', /=== BAN_LB/.test(lane) && !/findOrCreateBoard\(BAN_LB/.test(SRC) && !/resolveSeasonBoard\([^)]*BAN_LB/.test(SRC));
   T('[7] read once per run (memoized, failure included)', /if \(banSet !== undefined\) return banSet;/.test(lane) && /banSet = null;/.test(lane));
-  T('[7] every exit path that keeps the cup / tier cuts gets the bans (maintainRating / maintainCup ask for them themselves; ELP version 6: the rows owed of maintainRating too -- a fully banned account is not resolved)', (SRC.match(/await banSetOnce\(\)/g) || []).length === 4 && /if \(bans\.has\(sid\)\) \{ banned\+\+; continue; \}/.test(SRC));
+  T('[7] every exit path that keeps the cup / tier cuts gets the bans (maintainRating / maintainCup ask for them themselves; ELP version 6: the rows owed of maintainRating too -- a fully banned account is not resolved; O827: the row plan of maintainRating too)', (SRC.match(/await banSetOnce\(\)/g) || []).length === 5 && /if \(bans\.has\(sid\)\) \{ banned\+\+; continue; \}/.test(SRC)
+    && /ratingBanFilter\(ratingPlan\(st, seasonId, existing, touched, nowMs\), existing, await banSetOnce\(\)\)/.test(SRC));
   T('[7] the composite read of the bans sits after the per-size reads (just before the composite loop)', SRC.indexOf('const ovBans = await banSetOnce();') > SRC.indexOf("'solo comp board'") && SRC.indexOf('const ovBans = await banSetOnce();') < SRC.indexOf('for (const F of OVERALL_FAMS) { await writeOverall(F, false); await writeOverall(F, true); }'));
 }
 const ROOT = S.ROOT.replace(/\\/g, '/');
