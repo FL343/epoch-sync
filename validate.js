@@ -84,6 +84,7 @@ const mhOfKey = (m) => parseInt(String(m), 10) | 0;   // a match key starts with
 //   streak-plan.js, one copy for this job and for the client (see its header); the gate V54B3_STREAK is next to XP_CFG
 const streakPlan = require('./streak-plan.js');
 const startProof = require('./start-proof.js');   // O462: a matchmade start's seat commitment (one copy with the client, its vendor copy byte-locked there)
+const passPlan = require('./pass-plan.js');   // O1014: the friend's pass -- the remote guest block of a result record (one copy with the client, see PASS_ON)
 const trustLedger = require('./trust-ledger.js');   // O198 v1 (knife 5.5b-1): the per-account violation event ledger (trust.json + trust_ledger mirror board)
 // ---- O480 points-row backlog (PENDING_WRITES_FILE; test/receipt-ring.js, test/pending-writes.js, test/stale-lp-read.js) ----
 // pid -> { rc, w, l }, de-identified like every state file (pid keys; a matchHash is the key the start rosters in starts.json carry
@@ -2584,6 +2585,171 @@ const PRIVATE_XP = {
   LEVEL_SECONDS: 75, PACE_FRAC: 0.5,                   // same physical floor family as ENDLESS
 };
 function isPrivateMt(mt) { return baseMt(mt) === PRIVATE_XP.MT; }
+// ---- O1014 the friend's pass (companion plan mvp/FRIEND_PASS_PLAN.md section 3.6; the block and its rules: pass-plan.js) ----
+// A friend who does not own the game plays as his owner's guest seat (O989) and earns XP of his own: the record names him in
+// the remote guest block (pass-plan.js), this job credits him by the formula the others of the match run, keeps it in
+// PASS_XP_FILE (pid keys) and mirrors it onto the free app's board (PASS_APPID's pass_xp); once he buys the game it is added
+// to his full game XP row once (passPromote). Off unless the job sets PASS_XP=1 (the main channel only): off = every line of
+// it inert, the job of before O1014 byte for byte (the guest seats of a friends' room are held by the header as ever).
+//   On, besides the credit itself: a friends' room (type 10) may carry guest seats (the header allows the guest mask there,
+//   an account count of one included: the owner and his friend alone); such a room of ONE account whose writer names his
+//   friend(s) in a usable block settles on its one writer (the passLone lane: the base P of its levels for each, x LONE_MULT,
+//   paced and day-capped; user 2026-11-30 "x0.6 like a bot match"); in any friends' room its guest seats are players of it
+//   (the zero-sum transfer runs over writers and guests, see creditXpPrivate).
+//   PASS_XP_FILE: { pid: { s: his sid sealed (pwSealName under STATE_SALT: needed to write his row, never shown), t: his pass
+//     XP so far, w: the value last landed on pass_xp, lw: the UTC day of his last daily first win, cd / cx: the daily cap's day
+//     and its credit, pe: the end (ms) of the last match he was credited for (one match at a time), mg: the part of t already
+//     added to his full game XP row, g: when Steam last answered his row 27 } }
+const PASS_ON = !PT_MODE && String(process.env.PASS_XP || '').trim() === '1';
+const PASS_XP_FILE = process.env.PASS_XP_FILE || 'pass-xp.json';
+const PASS_APPID = Number(process.env.PASS_APPID || passPlan.APPID);
+const PASS_DAY_CAP = (() => { const s = process.env.PASS_DAY_CAP_XP, n = Number(s); return (s != null && s !== '' && Number.isInteger(n) && n >= 0) ? n : passPlan.DAY_CAP_XP; })();
+const PASS_GONE_RETRY_MS = 24 * 3600000;   // a row answered 27 (the free app left his library) goes again a day later (O775's rhythm)
+// the board of the friends' XP on the free app (a sandbox run: a *_test board, like every board it writes)
+function passBoardName() { return process.env.PASS_XP_LB || (sandboxOn() ? passPlan.BOARD + '_test' : passPlan.BOARD); }
+// one record's usable remote guest block -> { seat: sid } or null (pass-plan.js checked: against its own roster and writer)
+function passSeatsOfRec(r) {
+  if (!r || !Array.isArray(r.d)) return null;
+  return passPlan.checked(passPlan.blockOf(r.d), r.roster || decodeRoster(r.d), String(r.steamID), guestSeatMaskOf(r.d[2] | 0));
+}
+// a group's remote guests -> { seat: sid }: the writers' vote, one vote per account (his first record); lone = the passLone lane
+function passSeatsOf(g, lone) {
+  const seen = new Set(), per = [];
+  for (const r of g || []) { const w = String(r.steamID); if (seen.has(w)) continue; seen.add(w); per.push(passSeatsOfRec(r)); }
+  return passPlan.majority(per, !!lone);
+}
+// the passLone shape: a friends' room whose records are all one account's from one seat, its roster that account alone, its
+//   one guest seat right after his seat and named in his own usable block. A friends' room with a guest the block does not name
+//   (a couch guest: no such room yet) or any other account is not this lane (two accounts settle as a friends' room ever did).
+function passLoneShape(g) {
+  if (!g || !g.length) return false;
+  const r0 = g[0], mt = r0.d[2] | 0, pc = r0.d[8] | 0;
+  if (!isPrivateMt(mt) || pc < 2 || pc > 6) return false;
+  const w = String(r0.steamID), seat = r0.d[5] | 0;
+  if (guestSeatMaskOf(mt) !== (1 << (seat + 1))) return false;
+  for (const r of g) if (String(r.steamID) !== w || (r.d[5] | 0) !== seat) return false;
+  const ro = r0.roster || decodeRoster(r0.d), acc = Object.keys(ro);
+  if (acc.length !== 1 || (acc[0] | 0) !== seat || String(ro[seat]) !== w) return false;
+  const named = passSeatsOfRec(r0);
+  return !!named && Object.keys(named).length === 1 && named[seat + 1] != null;
+}
+function loadPass() { try { const o = JSON.parse(fs.readFileSync(PASS_XP_FILE, 'utf8')); return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {}; } catch (e) { return {}; } }
+function savePass(s) {
+  if (!Object.keys(s).length && !fs.existsSync(PASS_XP_FILE)) return;   // the switch on but nobody credited yet: no file
+  try { writeStateFile(PASS_XP_FILE, JSON.stringify(s, null, 0)); } catch (e) { ghWarn('write ' + PASS_XP_FILE + ' failed: ' + (e && e.message)); }
+}
+// credit one friend: gain = the match's XP for his seat (before the cap); t0 / end = the match's start and end (ms) -> credited.
+//   One match at a time: a match that began before the end of the last one he was credited for (an owner's parallel tables naming
+//   the same account) credits him nothing. The daily cap is every mode together (PASS_DAY_CAP).
+function passCredit(ps, sid, gain, today, t0, end, m, kind, run) {
+  const p = pid(sid);
+  const st = ps[p] = ps[p] || { t: 0, w: 0 };
+  if (!st.s) st.s = pwSealName(String(sid), pwKeys());
+  if (Number(st.pe) > 0 && Number(t0) < Number(st.pe)) {
+    run.paced = (run.paced | 0) + 1;
+    console.log('  pass ' + plog(sid) + ' ' + kind + ' ' + m + ': began before the end of the last match he was credited for -- nothing (one match at a time, O1014)');
+    return 0;
+  }
+  const got = passPlan.capCredit(st, today, gain, PASS_DAY_CAP);
+  st.t = (st.t | 0) + got;
+  st.pe = Math.max(Number(st.pe) || 0, Number(end) || 0);
+  run.n = (run.n | 0) + 1; run.xp = (run.xp | 0) + got;
+  console.log('  pass ' + plog(sid) + ' ' + kind + ' ' + m + ' +' + got + (got < gain ? ' (day-capped from ' + gain + ')' : '') + ' -> ' + st.t + ' (O1014)');
+  return got;
+}
+// the guests of a settled matchmade group (quick / ranked / team codes) who are pass friends: their XP by creditXp's formula --
+//   his seat's place (rankOf, the guests are in it), his seat's money, never the ranked x1.25 (a guest seat is never ranked), his own
+//   daily first win, his own level boost (no supporter pack, no streak), the match's progress factor, no leaver factor (he has no
+//   record: his main's record decides his class; a main who left took his guest with him). Every gain goes through passCredit.
+function passCreditMatch(ps, g, c, matchType, scores, rankOf, today, progFrac, t0, run) {
+  const named = passSeatsOf(g, false);
+  if (!Object.keys(named).length) return;
+  const recBySeat = {};
+  for (const r of g) { const s = r.d[5] | 0; if (recBySeat[s] == null) recBySeat[s] = r; }
+  const dur = Math.max(0, (g[0].d[9] | 0)) * 1000;
+  for (const k of Object.keys(named)) {
+    const seat = k | 0, sid = named[k], main = recBySeat[seat - 1];
+    if (!main || !isGuestSeat(matchType, seat) || isGuestSeat(matchType, seat - 1)) continue;   // his main not at this settle: no seat of his
+    const cls = dispClassOf(main.dispCode), gid = guestIdOf(seat);
+    const st = ps[pid(sid)] || {};
+    const won = cls === 'valid' && careerWon(matchType, rankOf[gid]);
+    const firstWin = won && !c.quitLone && (st.lw | 0) < today;
+    const bm = xpBoostMult(xpLevelOf(st.t | 0), false, 0);
+    const gain = computeXpGain(cls, ((rankOf[gid] || 1) | 0) - 1, scores[seat] | 0, false, firstWin, progFrac == null ? 1 : progFrac, bm);
+    if (passCredit(ps, sid, gain, today, t0, t0 + dur, c.m, cls + ' rank' + ((rankOf[gid] || 1) | 0) + (firstWin ? ' dailyWin' : ''), run) > 0 && firstWin) ps[pid(sid)].lw = today;
+  }
+}
+// a friends' room (PASS_ON): { guests: the guest seats whose main is at this settle, lone: the passLone lane } for creditXpPrivate,
+//   or null (off, no guest, or Q316's one-voice settle -- that one stays as it was: one voice cannot rank its table)
+function passPrivateOf(c, guests) {
+  if (!PASS_ON || !(c.passLone || ((guests || []).length && !c.pvLone))) return null;
+  return { guests: (guests || []).map((x) => x.seat | 0), lone: !!c.passLone };
+}
+// the pass friends of a settled friends' room: gRaw = creditXpPrivate's raw gains of the guest seats; each friend the writers' vote
+//   names (the passLone lane: its one writer) gets raw x his own level boost (passCredit)
+function passCreditPrivate(ps, g, c, gRaw, today, t0, lv, run) {
+  const named = passSeatsOf(g, !!c.passLone), dur = Math.max(0, g[0].d[9] | 0) * 1000;
+  for (const k of Object.keys(named)) {
+    if (gRaw[k] == null) continue;
+    const st = ps[pid(named[k])] || {};
+    passCredit(ps, named[k], Math.max(0, Math.round(gRaw[k] * xpBoostMult(xpLevelOf(st.t | 0), false, 0))), today, t0, t0 + dur, c.m, 'private' + (c.passLone ? ' lone' : '') + ' lv' + lv, run);
+  }
+}
+// the friends' rows on the free app's board: every friend whose XP moved since his row last landed (absolute, ForceUpdate:
+//   idempotent, a failed or cut-off write goes again next run). After the settle's state is on disk (the credit is never lost to a
+//   write); answered 27 (the free app left his library: O775) -> held a day. Saves the state.
+async function passWriteRows(ps, nowMs, run) {
+  const due = Object.keys(ps).filter((p) => { const st = ps[p]; return st && st.s && (st.t | 0) !== (st.w | 0) && !(Number(st.g) > 0 && Number(st.g) <= nowMs && nowMs - Number(st.g) < PASS_GONE_RETRY_MS); });
+  if (due.length) {
+    const name = passBoardName();
+    const res0 = await postForm('/ISteamLeaderboards/FindOrCreateLeaderboard/v2/', {
+      key: KEY, appid: PASS_APPID, name, sortmethod: 'Descending', displaytype: 'Numeric', createifnotfound: 1, onlytrustedwrites: 1, onlyfriendsreads: 0, format: 'json',
+    });
+    const lb = (res0.json && res0.json.result && res0.json.result.leaderboard) || (res0.json && res0.json.leaderboard) || null;
+    const id = lb && (lb.leaderBoardID || lb.leaderboardID || lb.id || lb.ID);
+    if (!res0.ok || !id) ghWarn('pass board ' + name + ' (app ' + PASS_APPID + ') not resolved HTTP ' + res0.status + ' -- ' + due.length + ' friend row(s) wait for the next run (O1014)');
+    else {
+      const K = pwKeys();
+      for (const p of due) {
+        const st = ps[p], sid = pwOpenName(st.s, K);
+        if (!sid || sid[0] === '~' || !sidPlausible(sid)) { run.unsealed = (run.unsealed | 0) + 1; continue; }   // sealed under another salt: ages with nothing
+        const res = await postForm('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: PASS_APPID, leaderboardid: id, steamid: sid, score: st.t | 0, scoremethod: 'ForceUpdate', format: 'json' });
+        const rc = res.json && res.json.result && res.json.result.result;
+        if (res.ok && (rc == null || rc === 1)) { st.w = st.t | 0; delete st.g; run.rows = (run.rows | 0) + 1; console.log('  ok pass ' + plog(sid) + ' = ' + st.w); }
+        else if (rc === 27) { st.g = nowMs; run.gone = (run.gone | 0) + 1; console.log('  pass ' + plog(sid) + ': Steam answered 27 (no longer has the free app) -- his row waits a day (O1014)'); }
+        else ghWarn('write pass ' + plog(sid) + ' failed HTTP ' + res.status + ' ' + String(res.text).slice(0, 120));
+      }
+    }
+  }
+  savePass(ps);
+}
+// a friend who now owns the game (strict: bought, kept, his own license) -> the part of his pass XP not added yet onto his full
+//   game XP row, once: xp / changedXp take it before the settle's writes are laid ahead (so it goes out, waits and lands like any
+//   XP write of the settle, Q318 / Q334), and mg moves to t with the settle's state, saved before the first write goes out -- a run
+//   that dies after the save sends the same absolute row again, one that dies before it adds nothing. Pass XP he earns later
+//   (t past mg) is added the next time he is a candidate. cands: accounts seen this run (writers of the records read, the
+//   promotion claims); his row is read when the board read missed him (xp[sid] unknown: never an absolute write on a guess).
+async function passPromote(ps, cands, xp, changedXp, xpId, run) {
+  const own = require('./ownership.js');
+  for (const sid of cands) {
+    const st = ps[pid(String(sid))];
+    if (!st) continue;
+    const due = (st.t | 0) - (st.mg | 0);
+    if (due <= 0) continue;
+    const r = await getJson(BASE + '/ISteamUser/CheckAppOwnership/v4/?key=' + KEY + '&appid=' + APPID + '&steamid=' + sid + '&format=json');
+    if (!r.ok || !own.definite(r.json)) { run.ownUnknown = (run.ownUnknown | 0) + 1; continue; }
+    if (!own.ownsStrict(r.json, String(sid))) { run.notOwned = (run.notOwned | 0) + 1; continue; }
+    if (xp[sid] == null) {
+      let e = null;
+      try { e = await readUserEntry(xpId, sid, 'pass promote'); } catch (err) { run.readFail = (run.readFail | 0) + 1; continue; }
+      if (e) xp[sid] = e.score | 0;
+    }
+    xp[sid] = (xp[sid] | 0) + due; changedXp[sid] = xp[sid];
+    st.mg = st.t | 0;
+    run.promoted = (run.promoted | 0) + 1;
+    console.log('  pass promote ' + plog(sid) + ': owns the game -- +' + due + ' pass XP onto his XP row -> ' + xp[sid] + ' (O1014)');
+  }
+}
 // ---- a friends' room only one of its players wrote a result for (cloud audit Q316) ----
 // A friends' room key settles only with two consistent writers (rule 1 above). When the other player is honest but his
 // result never lands -- he closed the game on the results page or it crashed there, and he did not come back to a menu
@@ -3468,11 +3634,14 @@ function sanityFlags(g) {
   //   ranked (a guest has no points). 'guest-range': a bit past the seats, seat 0 (no seat before it for its main), or fewer
   //   than two accounts at the table (a couch pair never plays alone). 'guest-pair': the seat before a guest is not his
   //   main's -- another guest, the other team of a team code, or a brawl's premade trio / another party pair over the two.
+  //   O1014 (PASS_ON only): a friends' room (type 10) may carry guest seats too, and one account is enough there (the owner and
+  //   his friend alone; the passLone lane decides whether it settles)
   const guestMask = guestSeatMaskOf(mt);
   if (guestMask) {
+    const pvGuests = PASS_ON && base === PRIVATE_XP.MT;
     if (PT_MODE && !out.includes('mt')) out.push('mt');
-    if (SEAT_MASK_BASES.indexOf(base) < 0 || (guestMask & seatMask) !== 0) out.push('guest-mask');
-    if ((guestMask >> Math.max(0, Math.min(pc, 6))) !== 0 || (guestMask & 1) || accountSeatsOf(mt, pc) < 2) out.push('guest-range');
+    if ((SEAT_MASK_BASES.indexOf(base) < 0 && !pvGuests) || (guestMask & seatMask) !== 0) out.push('guest-mask');
+    if ((guestMask >> Math.max(0, Math.min(pc, 6))) !== 0 || (guestMask & 1) || accountSeatsOf(mt, pc) < (pvGuests ? 1 : 2)) out.push('guest-range');
     else for (let s = 1; s < pc; s++) {
       if (!((guestMask >> s) & 1)) continue;
       let off = ((guestMask >> (s - 1)) & 1) === 1;
@@ -10708,16 +10877,36 @@ function privateProgressOf(g) {
 // win-trading nets zero; ties transfer nothing since avgRank == every rank). No money bonus,
 // no daily-first-win, no leaver factor, no career counters -- deliberately narrow.
 // Day cap: per-UTC-day credited private XP <= dayCapXp (state pvDay/pvXp per pid).
-function creditXpPrivate(g, rankOf, lv, xp, changedXp, xpState, today, spSet) {
+// O1014 (PASS_ON only; pv absent = the formula above, byte for byte): pv = { guests: the guest seats of the room whose main is at
+//   this settle, lone: the passLone lane }. The guest seats are players of the room: N and the average place run over the writer
+//   seats AND them (rankOf holds them under guestIdOf), so the transfer still sums to ~0 over everybody who played; a guest's class
+//   is his main's. lone: one writer (the owner) and his friend -> no transfer (one voice cannot say who won, Q316's reading), each
+//   valid seat P x LONE_MULT, an innocent one base x LONE_MULT. Returns { guestSeat: raw } -- the guest's gain before his own boost
+//   (P + t, base, or their lone share; the caller rounds raw x his boost and credits it to the friend, passCredit) -- or {}.
+function creditXpPrivate(g, rankOf, lv, xp, changedXp, xpState, today, spSet, pv) {
   const recBySeat = {};
   for (const r of g) { const s = r.d[5] | 0; if (recBySeat[s] == null) recBySeat[s] = r; }
   const seats = Object.keys(recBySeat).map(k => k | 0).sort((a, b) => a - b);
-  const N = seats.length;
+  const gSeats = (pv && Array.isArray(pv.guests)) ? pv.guests.map((s) => s | 0).filter((s) => recBySeat[s] == null && recBySeat[s - 1] != null) : [];
+  const lone = !!(pv && pv.lone);
+  const rankAt = (s) => ((rankOf[recBySeat[s] ? recBySeat[s].steamID : guestIdOf(s)] || 1) | 0);
+  const N = seats.length + gSeats.length;
   let avgR = 0;
-  for (const s of seats) avgR += ((rankOf[recBySeat[s].steamID] || 1) | 0);
+  for (const s of seats.concat(gSeats)) avgR += rankAt(s);
   avgR = N > 0 ? avgR / N : 1;
   const P = PRIVATE_XP.base + PRIVATE_XP.perLevel * lv;
   const T = Math.round(P * PRIVATE_XP.transferFrac);
+  const lm = lone ? passPlan.LONE_MULT : 1;
+  const rawOf = (cls, s) => {
+    if (cls !== 'valid') return PRIVATE_XP.base * lm;
+    if (lone) return P * lm;
+    return P + ((N >= 2) ? Math.round(T * (avgR - rankAt(s)) * 2 / (N - 1)) : 0);
+  };
+  const out = {};
+  for (const s of gSeats) {
+    const cls = dispClassOf(recBySeat[s - 1].dispCode);
+    if (cls !== 'abandoner') out[s] = rawOf(cls, s);
+  }
   for (const s of seats) {
     const r = recBySeat[s], sid = r.steamID, p = pid(sid);
     const cls = dispClassOf(r.dispCode);
@@ -10725,7 +10914,8 @@ function creditXpPrivate(g, rankOf, lv, xp, changedXp, xpState, today, spSet) {
     const st = xpState[p] = xpState[p] || { lastWinDay: 0, games: 0 };
     const bm = xpBoostMult(xpLevelOf(xp[sid] | 0), !!(spSet && spSet.has(String(sid))));   // pre-credit board value (same rule as creditXp, + supporter pack)
     let gain;
-    if (cls === 'valid') {
+    if (pv) gain = Math.max(0, Math.round(rawOf(cls, s) * bm));   // O1014: the guests in N / the place, or the lone lane
+    else if (cls === 'valid') {
       const t = (N >= 2) ? Math.round(T * (avgR - ((rankOf[sid] || 1) | 0)) * 2 / (N - 1)) : 0;
       gain = Math.max(0, Math.round((P + t) * bm));
     } else {
@@ -10738,8 +10928,9 @@ function creditXpPrivate(g, rankOf, lv, xp, changedXp, xpState, today, spSet) {
     if (credited > 0) { xp[sid] = (xp[sid] | 0) + credited; changedXp[sid] = xp[sid]; }
     console.log('  xp-private ' + plog(sid) + ' ' + cls + ' rank' + ((rankOf[sid] || 1) | 0) + ' lv' + lv
       + (bm !== 1 ? ' boost x' + bm : '') + ' +' + credited
-      + (credited < gain ? ' (day-capped from ' + gain + ')' : '') + ' -> ' + (xp[sid] | 0));
+      + (credited < gain ? ' (day-capped from ' + gain + ')' : '') + ' -> ' + (xp[sid] | 0) + (lone ? ' (lone x' + passPlan.LONE_MULT + ', O1014)' : ''));
   }
+  return out;
 }
 
 // ===== O156 bot-match XP credit (match type 11) =====
@@ -12442,6 +12633,13 @@ function groupRecords(recs, opts) {
       const cons = voidByConsensus(g.map(r => r.dispCode));
       consistentMatches.push({ m, g, void: cons.isVoid, botLone: true });
       console.log('  match=' + m + ': lone bot record accepted (single-writer lane) disp=[' + g.map(r => r.disp).join(',') + ']');
+    }
+    // O1014 (PASS_ON only): a friends' room of one account and his friend(s) -- passLoneShape
+    else if (writers < 2 && same && PASS_ON && passLoneShape(g)) {
+      consistent++;
+      const cons = voidByConsensus(g.map(r => r.dispCode));
+      consistentMatches.push({ m, g, void: cons.isVoid, passLone: true });
+      console.log('  match=' + m + ': lone friends\' room of one account and his pass friend(s) accepted (single-writer lane, O1014) disp=[' + g.map(r => r.disp).join(',') + ']');
     }
     else if (writers < 2) { lone++; console.log('  match=' + m + ': lone(' + g.length + (g.length > 1 ? ' records / 1 writer' : '') + ')'); }
     else if (same) {
@@ -15368,6 +15566,7 @@ async function main() {
     for (const sid of rowPendingSids('xw', Object.keys(xp))) { const w = rowWaiting('xw', sid); if (w) { xp[sid] = w.v | 0; xpRetrySids.push(sid); } }
   }
   const xpState = xpId ? loadXp() : {};
+  const passState = (PASS_ON && xpId) ? loadPass() : {}, passRun = {};   // O1014: the friends' pass XP (PASS_XP_FILE; off: never read, never written)
   if (xpId && streakEarly.length) {   // O181: this run's early streak events (see streakEarlyFile)
     const n = streakApplyEarly(xpState, streakEarly, nowMs);
     if (n) console.log('streak: ' + n + ' early event(s) (confessions / orphaned starts / late results forgiven)');
@@ -17357,11 +17556,15 @@ async function main() {
       }
       if (writerPaced(c.m, writerSids, pendP.t0, reqMsP)) continue;   // one match at a time per account
       countDay();
-      if (xpId) creditXpPrivate(g, rankOf, lvP, xp, changedXp, xpState, today, spSet);
+      const pvG = passPrivateOf(c, guests);   // O1014 (PASS_ON): the guest seats in the room's vote / the passLone lane; null = as ever
+      const gRaw = xpId ? creditXpPrivate(g, rankOf, lvP, xp, changedXp, xpState, today, spSet, pvG) : {};
+      if (xpId && pvG) passCreditPrivate(passState, g, c, gRaw, today, pendP.t0 || nowMs, lvP, passRun);
       if (xpId) creditCareerMatch(g, matchType, rankOf, xpState, careerTouched);   // 5.4a career: games + time, no W/L (user 09-05)
       console.log('  private settle ' + c.m + ': ' + g.length + ' writers, lv ' + lvP + (c.void ? ' (void majority -- XP by class only, nothing else to void)' : '')
-        + (c.pvLone ? ' (one writer, the other seat(s) never wrote a result: base XP for him alone, Q316)' : ''));
+        + (c.pvLone ? ' (one writer, the other seat(s) never wrote a result: base XP for him alone, Q316)' : '')
+        + (c.passLone ? ' (the owner and his pass friend alone: x' + passPlan.LONE_MULT + ' each, O1014)' : ''));
       if (c.pvLone) RUN.pvLonePaid = (RUN.pvLonePaid | 0) + 1;
+      if (c.passLone) passRun.lone = (passRun.lone | 0) + 1;
       processed.add(c.m); settledPrivate++;
       continue;
     }
@@ -17434,6 +17637,7 @@ async function main() {
     if (progFrac !== 1) console.log('  progress ' + c.m + ': ' + prog + '/' + XP_CFG.progressLevels + ' levels -> points x' + progFrac);
     if (xpId) creditXp(g, matchType, scores, rankX, xp, changedXp, xpState, leavers, today, progFrac, careerDet, spSet,
       { t0: seqStartMs(seq, c.m, pend.t0 || nowMs), nowMs, absentSeats: new Set(absentNow.map((x) => x.seat | 0)) }, !!c.quitLone);   // O181: the streak orders by the match's start (Q346: a class first seen together in its players' own order); W103: the quit-lone floor
+    if (xpId && PASS_ON && guests.length) passCreditMatch(passState, g, c, matchType, scores, rankX, today, progFrac, seqStartMs(seq, c.m, pend.t0 || nowMs), passRun);   // O1014: the pass friends at the table
     if (xpId) creditCareerMatch(g, matchType, rankX, xpState, careerTouched);   // 5.4a career matrix (mode x character; W/L in quick / ranked cells; Q264: rankX, his win as his XP / CP read it)
     // CP (the endless-economy wallet) earns from matchmade records on the same credit classes.
     // Starter wallet first (every channel, O789 (1)): writers only (a leaver whose first-ever appearance is the
@@ -18380,7 +18584,23 @@ async function main() {
     saveConfessions(confState, nowMs, confLive);
     if (sigDirty) saveSignals(signals, nowMs);
     if (xpId) saveXp(xpState);
+    if (PASS_ON && xpId) savePass(passState);   // O1014: with the settle (a promotion's mg moves with the XP write it lays ahead)
   };
+  // O1014: the pass promotion (passPromote), ahead of the writes laid ahead below. Candidates: every writer of the records read
+  //   this run that has pass XP, and every such account on the promotion claim board (PASS_CLAIM_LB: a client-writable board of
+  //   this app that the full game's client writes a row to at its start while it has no XP row of its own yet; unset, or not in
+  //   the listing = the writers only -- this job never creates it)
+  if (PASS_ON && xpId && Object.keys(passState).length) {
+    const cands = new Set();
+    for (const r of recs) { const s = String(r.steamID); if (passState[pid(s)]) cands.add(s); }
+    const claimLb = String(process.env.PASS_CLAIM_LB || '');
+    const cl = claimLb ? ((lr.json && lr.json.response && lr.json.response.leaderboards) || []).find((x) => String(x.name || x.Name) === claimLb) : null;
+    if (cl) {
+      try { const cb = await readBoardAll(cl.id || cl.ID, 'pass claims'); for (const e of cb.ents) { const s = String(e.steamID); if (passState[pid(s)]) cands.add(s); } }
+      catch (eP) { ghWarn('pass claims board read failed (' + String((eP && eP.message) || eP).slice(0, 100) + ') -- the writers only this run (O1014)'); }
+    }
+    if (cands.size) await passPromote(passState, cands, xp, changedXp, xpId, passRun);
+  }
   // O775: an account Steam answered result 27 less than a day ago keeps his waiting writes home (his rows as read above) -- unless
   //   this run's settle moves a row of his (goneBack: the mark goes, they go with it). His new writes are in these maps already.
   goneBack([changedLp, changedXp, changedCp, changed].concat(ebBoards.map((d) => d.pool)), careerTouched);
@@ -18537,6 +18757,10 @@ async function main() {
   // Q318: an XP write that failed waits for the next run (the backlog's xw, laid ahead above), one that landed supersedes a waiting
   //   one (a failed consolation write of the account, Q315, was re-tagged on its value before it went out)
   Object.keys(changedXp).forEach((sid, i) => rowAfterWrite('xw', sid, changedXp[sid] | 0, !!(wXp[i] && wXp[i].status === 'fulfilled' && wXp[i].value)));
+  if (PASS_ON && xpId) {   // O1014: the friends' rows on the free app (after the settle's state is on disk: saveSettled above)
+    await passWriteRows(passState, nowMs, passRun);
+    if (Object.keys(passRun).length) console.log('pass: ' + Object.keys(passRun).sort().map((k) => k + ' ' + passRun[k]).join(', ') + ' (O1014)');
+  }
   const wCp = await mapPool(Object.keys(changedCp), CONCURRENCY, async (sid) => {
     const score = cpClamp(changedCp[sid]);   // Q110: never hand the int32 board an out-of-range score
     if (score !== changedCp[sid]) { RUN.cpClamped = (RUN.cpClamped | 0) + 1; ghWarn('write cp ' + plog(sid) + ': ' + changedCp[sid] + ' outside int32 -> clamped to ' + score + ' (Q110)'); }
@@ -18993,3 +19217,4 @@ Object.assign(module.exports, { pwSealName, pwOpenName, pwMapNames, pwKeys });  
 Object.assign(module.exports, { GONE_RETRY_MS, goneHolds, PENDING_W_MAX_MS, PENDING_W_FIELDS });   // O775 waiting writes of accounts answered result 27 (test/pending-writes-gone.js)
 Object.assign(module.exports, { coopResumePerkLoose, PERK_SHAPE_WHY });   // O922 casual co-op resume tolerance (test/coop-resume-perk-loose.js)
 Object.assign(module.exports, { ratingBanFilter });   // O827 a fully banned account keeps no row on the endless points board (test/rating-ban-rows.js)
+Object.assign(module.exports, { PASS_ON, PASS_XP_FILE, PASS_APPID, PASS_DAY_CAP, PASS_GONE_RETRY_MS, passPlan, passBoardName, passSeatsOfRec, passSeatsOf, passLoneShape, passCredit, passCreditMatch, passPrivateOf, passCreditPrivate, loadPass, savePass });   // O1014 the friend's pass (test/pass-xp.js)
