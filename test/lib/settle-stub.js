@@ -16,23 +16,27 @@ const SCRUB = ['PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'ALLOW_TEST', 'DEMO_APPI
   'SEEDCAP_ENFORCE', 'SEEDCAP_REJECT', 'GITHUB_STEP_SUMMARY', 'LEDGER_SHARDS', 'PT_SHARD_COUNT', 'ABSENT_GRACE_MS', 'READ_RETRY_MS', 'SANITY_MIN_START_AGE_MS',
   'SHARD_STRICT_BODY', 'CP_LB', 'TRUST_LB', 'REPORT_LB', 'START_CONFIRM_MS', 'SIG_PAIR_WINDOW_MS', 'RS_THRESHOLD', 'RS_UPSET_BONUS', 'RS_STRONG_UPSET_LOSS',
   'RS_SOLO_VS_TRIO', 'RS_TRIO_WIN', 'LEAVER_LP_PENALTY', 'CRON_PULSE_LB', 'TIERCUT_CARRIER_SID', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_EASE', 'LP_LAST_HOLD_MS', 'MSIG_BOTS', 'MSIG_PAIR',
-  'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB'];   // O1014
+  'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB', 'PASS_WRITES_PER_RUN', 'PASS_PROMOTE_PER_RUN', 'PASS_WRITE_BUDGET_S', 'PASS_STOP_AT_S'];   // O1014
 const STUB = [
   "const fs = require('fs');",
   "const FX = JSON.parse(fs.readFileSync(process.env.STUB_FIXTURE, 'utf8'));",
   "const FAIL = JSON.parse(process.env.STUB_FAIL || '{}');",
   "const FAIL_POST = JSON.parse(process.env.STUB_FAIL_POST || '{}');",
   "const POST_RC = JSON.parse(process.env.STUB_POST_RC || '{}');",   // O1014: { boardName: result code } answered to every write to that board (27 = no longer owns the app)
-  "const OWN = JSON.parse(process.env.STUB_OWN || '{}');",           // O1014: { sid: true } = CheckAppOwnership owns (bought, kept, his own); absent = does not
+  "const OWN = JSON.parse(process.env.STUB_OWN || '{}');",           // O1014: { sid: true | ISO time } = CheckAppOwnership owns (bought, kept, his own) since that time (true: the moment asked); absent = does not
+  "const THROW = JSON.parse(process.env.STUB_THROW || '[]').map((x) => new RegExp(x));",   // O1014 review: a request whose url + ' ' + body matches one of these throws (a network error)
+  "const EXIT_ON = JSON.parse(process.env.STUB_EXIT_ON || '[]').map((x) => new RegExp(x));",   // O1014 review: a POST matching one of these lands (logged), then the process dies at once (a run cut by the step's limit)
   'const madeName = {};',
   'const byId = {}; for (const b of FX.boards) byId[String(b.id)] = b;',
   'let nextId = 90000;',
   'const resp = (o, st) => { const t = JSON.stringify(o); return { ok: (st || 200) < 400, status: st || 200, text: async () => t }; };',
   'global.fetch = async (url, init) => {',
   '  const u = String(url);',
+  "  if (THROW.some((re) => re.test(u + ' ' + String((init && init.body) || '')))) throw new Error('injected network error');",
   "  if (init && init.method === 'POST') {",
   "    const body = String(init.body || '');",
   "    fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ url: u, body }) + '\\n');",
+  "    if (EXIT_ON.some((re) => re.test(u + ' ' + body))) process.exit(0);",
   '    if (/FindOrCreateLeaderboard/.test(u)) {',
   "      const nm = decodeURIComponent((/(?:^|&)name=([^&]*)/.exec(body) || [])[1] || '');",
   '      const had = FX.boards.find((b) => b.name === nm);',
@@ -47,7 +51,7 @@ const STUB = [
   '    if (nmP && POST_RC[nmP] != null) return resp({ result: { result: POST_RC[nmP] } });',
   '    return resp({ result: { result: 1 } });',
   '  }',
-  "  if (/CheckAppOwnership/.test(u)) { const sid = (/steamid=([0-9]+)/.exec(u) || [])[1]; return resp({ appownership: OWN[sid] ? { ownsapp: true, permanent: true, timestamp: '2026-12-01T00:00:00Z', ownersteamid: sid, sitelicense: false, usercanceled: false } : { ownsapp: false, permanent: false, ownersteamid: '0' } }); }",
+  "  if (/CheckAppOwnership/.test(u)) { const sid = (/steamid=([0-9]+)/.exec(u) || [])[1]; return resp({ appownership: OWN[sid] ? { ownsapp: true, permanent: true, timestamp: (typeof OWN[sid] === 'string' ? OWN[sid] : new Date().toISOString()), ownersteamid: sid, sitelicense: false, usercanceled: false } : { ownsapp: false, permanent: false, ownersteamid: '0' } }); }",
   '  if (/GetLeaderboardsForGame/.test(u)) return resp({ response: { leaderboards: FX.boards.map(b => ({ id: b.id, name: b.name, entries: b.entries.length })) } });',
   '  if (/GetLeaderboardEntries/.test(u)) {',
   '    const b = byId[/leaderboardid=([0-9]+)/.exec(u)[1]];',
@@ -119,6 +123,8 @@ function advance(state, ms) {
   if (sg && sg.flagged) for (const k of Object.keys(sg.flagged)) sg.flagged[k] -= ms;
   if (sg && sg.stall) { sg.stall.from -= ms; sg.stall.at -= ms; }   // O348 (5) (knife 5.5b-1): the cron-stall marker
   if (sg && sg.t2rh) for (const k of Object.keys(sg.t2rh)) sg.t2rh[k] -= ms;   // Q435: when a team key's early-refusal hold began
+  const ps = files.PASS_XP_FILE;   // O1014: the friends' pass stamps (first match, last match end, a row's failures, its 27)
+  if (ps) for (const k of Object.keys(ps)) for (const f of ['fc', 'pe', 'ra', 'rb', 'g']) if (ps[k] && Number(ps[k][f]) > 0) ps[k][f] -= ms;
   const gr = files.GROUPS_FILE;
   if (gr) for (const k of Object.keys(gr)) if (gr[k] && gr[k].at) gr[k].at -= ms;
   const cf = files.CONFESSIONS_FILE;
