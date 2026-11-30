@@ -152,4 +152,42 @@ function shardBoards(recs, extra) {
   return b.concat(extra || []);
 }
 
-module.exports = { ROOT, VALIDATE, SRC, FILE_VARS, SCRUB, runCron, advance, setPosts, postsOf, postDetails, hexLE, SID, sidPair, rec, keyOf, shardBoards };
+// ---- O1128: a run's state files with its own wall-clock stamps read as one (the tests that run a later control: the same
+//   main() twice, the second on a clock shifted 70 s on, and compare the two states but for the stamps) ----
+// Every number within 3 days of now in ms, seconds or unix minutes, and every whole number within 3 days of today's UTC day
+//   number (Math.floor(ms / 86400000): SIGNALS_FILE day.d, XP_FILE lastWinDay). The day numbers were missed until 11-30: two
+//   runs 70 s apart differ in them only when they fall on the two sides of 00:00 UTC, so test/gap-shadow.js [7] went red when
+//   it started in the minute before UTC midnight, on main as well (cloud mail M1227). The ms / second / minute stamps always
+//   differ 70 s apart, so a stamp of those kinds a mask misses is red on every run; a day stamp is red only near midnight --
+//   test/gap-shadow.js [7] pins one pair of runs on the two sides of midnight so a missed day stamp is red on every run too.
+//   NOW0 is when this file was loaded (= when the test began): a test that runs longer than a day is not one of these.
+const DAY = 86400000, CLOCK_SPAN = 3 * DAY, NOW0 = Date.now();
+const stampOf = (x, now0) => (Math.abs(x - now0) < CLOCK_SPAN ? 'Tms' : Math.abs(x - now0 / 1000) < CLOCK_SPAN / 1000 ? 'Ts'
+  : Math.abs(x - now0 / 60000) < CLOCK_SPAN / 60000 ? 'Tmin' : (Number.isInteger(x) && Math.abs(x - now0 / DAY) < CLOCK_SPAN / DAY) ? 'Tday' : x);
+function unclock(x, now0) {
+  const n = now0 === undefined ? NOW0 : now0;
+  const u = (y) => (typeof y === 'number' ? stampOf(y, n) : Array.isArray(y) ? y.map(u) : (y && typeof y === 'object') ? Object.fromEntries(Object.entries(y).map(([k, z]) => [k, u(z)])) : y);
+  return u(x);
+}
+// runCron's `raw` (file var -> the file's text) as one string, files in name order, each read through unclock (a file that is
+//   not JSON as it is)
+const rawUnclocked = (raw, now0) => JSON.stringify(Object.fromEntries(Object.keys(raw).sort().map((f) => { let o; try { o = unclock(JSON.parse(raw[f]), now0); } catch (e) { o = raw[f]; } return [f, o]; })));
+// the env of a run on a clock `sec` seconds on from this process's own (on top of any shift the nightly clock run already put
+//   on this process: tools/time-bomb.js runs the suite at +3 / +14 / +35 days); sec may be negative
+const clockEnv = (sec) => ({ FAKE_CLOCK_DAYS: String((Number(process.env.FAKE_CLOCK_DAYS) || 0) + sec / 86400), NODE_OPTIONS: '--require "' + ROOT.replace(/\\/g, '/') + '/tools/fake-clock.js"' });
+// seconds from this process's now to the next 00:00 UTC
+const toMidnightSec = () => { const n = Date.now(); return ((Math.floor(n / DAY) + 1) * DAY - n) / 1000; };
+// the tests' mutations of the clock reading: a copy of this file with `good` replaced by `bad`, loaded from a temp dir (done()
+//   removes it). A missing anchor throws, so the caller's check is a FAIL then, not a red.
+function stubMutant(good, bad) {
+  const src = fs.readFileSync(__filename, 'utf8');
+  if (src.indexOf(good) < 0) throw new Error('mutation anchor missing in settle-stub.js: ' + good.slice(0, 80));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-stub-mut-'));
+  const p = path.join(dir, 'settle-stub.js');
+  fs.writeFileSync(p, src.split(good).join(bad).replace(new RegExp('__dir' + 'name', 'g'), JSON.stringify(__dirname)).replace(new RegExp('__file' + 'name', 'g'), JSON.stringify(__filename)));
+  try { return { mod: require(p), done: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} } }; }
+  catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e2) {} throw e; }
+}
+
+module.exports = { ROOT, VALIDATE, SRC, FILE_VARS, SCRUB, runCron, advance, setPosts, postsOf, postDetails, hexLE, SID, sidPair, rec, keyOf, shardBoards,
+  NOW0, stampOf, unclock, rawUnclocked, clockEnv, toMidnightSec, stubMutant };

@@ -16,7 +16,8 @@
 //       does not know it
 //   [7] over the REAL validate.js main() (offline board stub): a ranked brawl with a diamond line logs one gap-shadow line and
 //       the run's summary; GAP_SHADOW=off logs none and every board write and state file is the same byte for byte; the
-//       shadow throwing: a warning, the same writes and state
+//       shadow throwing: a warning, the same writes and state; the same pair pinned on the two sides of 00:00 UTC (O1128:
+//       the UTC day numbers in the state are the run's own stamps too)
 //   [M] mutations, each must turn its check red
 const fs = require('fs'), os = require('os'), path = require('path');
 const H = require('./lib/settle-stub.js');
@@ -192,16 +193,16 @@ function play(env, script) {
 }
 const settled = (m) => m.rs.every((r) => r.code === 0) && new Set(m.last.state.PROCESSED_FILE || []).has(m.key);
 const writes = (m) => m.rs.map((r) => r.posts.filter((p) => /SetLeaderboardScore/.test(p.url)).map((p) => p.body).sort()).map((x) => J(x)).join('\n');
-// the state files with the run's own wall-clock stamps read as one: every number within 3 days of now in ms, seconds or minutes
-//   (the state carries all three: pending writes / signals / starts in ms, the streak events of xp.json and likes.json in unix
-//   minutes). The control run below (`off`) runs 70 s later on a shifted clock, so a stamp this misses turns [7] red every
-//   time, never now and then.
-const NOW0 = Date.now(), SPAN = 3 * 86400000;
-const stampOf = (x) => (Math.abs(x - NOW0) < SPAN ? 'Tms' : Math.abs(x - NOW0 / 1000) < SPAN / 1000 ? 'Ts' : Math.abs(x - NOW0 / 60000) < SPAN / 60000 ? 'Tmin' : x);
-const unclock = (x) => (typeof x === 'number' ? stampOf(x) : Array.isArray(x) ? x.map(unclock) : (x && typeof x === 'object') ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, unclock(y)])) : x);
-const raw = (m) => J(Object.fromEntries(Object.keys(m.last.raw).sort().map((f) => { let o; try { o = unclock(JSON.parse(m.last.raw[f])); } catch (e) { o = m.last.raw[f]; } return [f, o]; })));
-//   (on top of any shift the nightly clock run already put on this process: tools/time-bomb.js runs the suite at +3 / +14 / +35 days)
-const LATER = { FAKE_CLOCK_DAYS: String((Number(process.env.FAKE_CLOCK_DAYS) || 0) + 70 / 86400), NODE_OPTIONS: '--require "' + H.ROOT.replace(/\\/g, '/') + '/tools/fake-clock.js"' };
+// the state files with the run's own wall-clock stamps read as one (settle-stub.js rawUnclocked): every number within 3 days of
+//   now in ms, seconds or minutes (the state carries all three: pending writes / signals / starts in ms, the streak events of
+//   xp.json and likes.json in unix minutes) and every whole number within 3 days of today's UTC day number (SIGNALS_FILE day.d,
+//   XP_FILE lastWinDay). The control run below (`off`) runs 70 s later on a shifted clock, so a ms / second / minute stamp the
+//   reading misses turns [7] red every time; the pinned pair (on 2 minutes before 00:00 UTC, off 2 minutes after) does the same
+//   for a day stamp. O1128 (11-30, cloud mail M1227): the day numbers were not read as stamps, and [7] went red whenever the
+//   suite started in the minute before UTC midnight (the two runs on two UTC days), on reconcile main as well.
+const NOW0 = H.NOW0;
+const raw = (m) => H.rawUnclocked(m.last.raw);
+const LATER = H.clockEnv(70);
 const ROOT = H.ROOT.replace(/\\/g, '/');
 function mutant(pairs, file) {
   let m = fs.readFileSync(path.join(H.ROOT, file || 'validate.js'), 'utf8');
@@ -220,6 +221,19 @@ const on = play(), off = play(Object.assign({ GAP_SHADOW: 'off' }, LATER));
     && !/gap-shadow/.test(off.out), lines.join(' / ') + ' / ' + (on.out.match(/\ngap-shadow:[^\n]*/) || [''])[0]);
   T('[7] ... and every board write the same byte for byte, every state file the same but for the run\'s own clock stamps, on and off (the off run 70 s later: its raw state does differ)',
     writes(on) === writes(off) && raw(on) === raw(off) && J(on.last.raw) !== J(off.last.raw), (writes(on) === writes(off)) ? (raw(on) === raw(off) ? 'the control run is not later (no clock shift?)' : 'state differs') : 'writes differ');
+}
+// the pinned pair (O1128): the same two runs, `on` 2 minutes before the next 00:00 UTC and the control 2 minutes after it (both
+//   from this process's clock, on top of any nightly shift), so they fall on two UTC days on every run, not only when the
+//   suite happens to start in the minute before midnight. Two minutes each side: a run of play() takes about a second here, a
+//   loaded test box many times that.
+const dayOf = (m) => ((m.last.state.SIGNALS_FILE || {}).day || {}).d;
+const toMid = H.toMidnightSec();
+const onM = play(H.clockEnv(toMid - 120)), offM = play(Object.assign({ GAP_SHADOW: 'off' }, H.clockEnv(toMid + 120)));
+{
+  T('[7] the pinned pair falls on two UTC days (SIGNALS_FILE day.d one apart: the clock pin took)', settled(onM) && settled(offM) && Number.isInteger(dayOf(onM)) && dayOf(offM) === dayOf(onM) + 1,
+    'day.d ' + dayOf(onM) + ' / ' + dayOf(offM));
+  T('[7] ... and across 00:00 UTC every board write the same byte for byte, every state file the same but for the run\'s own clock stamps (the UTC day numbers among them)',
+    writes(onM) === writes(offM) && raw(onM) === raw(offM), writes(onM) === writes(offM) ? 'state differs' : 'writes differ');
 }
 {
   const mu = mutant([['const gapSh = gapShadow.shadowOf({', 'const gapSh = (() => { throw new Error(\'boom\'); })() || gapShadow.shadowOf({']]);
@@ -261,11 +275,16 @@ const on = play(), off = play(Object.assign({ GAP_SHADOW: 'off' }, LATER));
     try { red = wiringOff(mu.src, PSRC).length > 0; } catch (e) { red = true; console.log('    (' + (e && e.message) + ')'); } finally { mu.done(); }
     T('[M] "' + name + '" turns its check red', red);
   }
-  {
-    // the clock stamps: a reading that misses the minute stamps (xp.json streak events, likes.json) must see the 70 s later run differ
-    const noMin = (x) => (typeof x === 'number' ? (Math.abs(x - NOW0) < SPAN ? 'Tms' : Math.abs(x - NOW0 / 1000) < SPAN / 1000 ? 'Ts' : x) : Array.isArray(x) ? x.map(noMin) : (x && typeof x === 'object') ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, noMin(y)])) : x);
-    const rawNoMin = (m) => J(Object.fromEntries(Object.keys(m.last.raw).sort().map((f) => { let o; try { o = noMin(JSON.parse(m.last.raw[f])); } catch (e) { o = m.last.raw[f]; } return [f, o]; })));
-    T('[M] "[7] the minute stamps left in" turns the state check red (every run, the control being 70 s later)', rawNoMin(on) !== rawNoMin(off));
+  // the clock reading (settle-stub.js stampOf) with one kind of stamp left in: the pair that shows it must differ, on every run.
+  //   A missing anchor or a mutant that does not load is a FAIL, not a red.
+  const clockMut = [
+    ['[7] the minute stamps left in (xp.json streak events, likes.json)', "  : Math.abs(x - now0 / 60000) < CLOCK_SPAN / 60000 ? 'Tmin' :", '  :', [on, off], 'the control being 70 s later'],
+    ['[7] the UTC day numbers left in (O1128 undone)', " : (Number.isInteger(x) && Math.abs(x - now0 / DAY) < CLOCK_SPAN / DAY) ? 'Tday' : x);", ' : x);', [onM, offM], 'the pinned pair being on two UTC days'],
+  ];
+  for (const [name, good, bad, [a, b], why] of clockMut) {
+    let red = false, err = '';
+    try { const mu = H.stubMutant(good, bad); try { red = mu.mod.rawUnclocked(a.last.raw, NOW0) !== mu.mod.rawUnclocked(b.last.raw, NOW0); } finally { mu.done(); } } catch (e) { err = String((e && e.message) || e); }
+    T('[M] "' + name + '" turns the state check red (every run, ' + why + ')', red, err);
   }
   {
     const mu = mutant([['const gapSh = gapShadow.shadowOf({', 'const gapSh = (() => { for (const k in (rsPlan || {})) rsPlan[k].adjDelta += 1; return null; })() || gapShadow.shadowOf({']]);
