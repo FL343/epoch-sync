@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "channel": "ea",
+  "until": "2027-01-01T00:00:00Z",
+  "about": "W397 (cloud workbench, 2026-11-29): one-shot top-up of five accounts whose classic endless runs settled short of the depth they reached (advisory draft W395; the user chose option one on 2026-11-28 -- top up, take nothing -- and on 2026-11-29 to land it once reviewed). validate.js loadReissue reads this file; each entry is done once (endless-solo.json rx). Pseudonyms only. Basis = public state: seedcap.json chain (the deepest layer each account reached on the run's seed) and endless-solo.json runs (the layer this job credited), at state commits 5ef45f045 (2026-11-28 07:03Z) and 71759e36d (2026-11-28 17:22Z).",
+  "entries": {
+    "w395-solo-c0293dff": {
+      "pid": "c0293dff2d82bc5e",
+      "xp": [85, 334],
+      "run": "c0293dff2d82bc5e|0|918040754",
+      "note": "solo classic run: the chain head sat at layer 85 until 2026-11-28 17:22Z, when the oldest segment still on the shards settled on its own past the gap (Q428) and paid XP from its own start layer only; the 55 segments before it never reached the shards again. Its start layer is between 328 and 334 (the two segments before it ended above 326 and below 335; the state keeps no start layers), so the XP is paid up to 334, the high end (architecture decision 10). No ladder: the gap settle raised his row to 407 and he has played on since."
+    },
+    "w395-team1-2793170a": {
+      "pid": "2793170a9e3d6a63",
+      "xp": [15, 40],
+      "board": "classic-duo",
+      "depth": 40,
+      "team": ["a07c09c7ab695963", "2793170a9e3d6a63"],
+      "run": "T|2793170a9e3d6a63+a07c09c7ab695963|0|1613826803",
+      "note": "two-seat classic run: credited to layer 15, seedcap chain 40 for this account (its later segments waited for one that never reached the shards; team lanes do not settle past a gap)."
+    },
+    "w395-team1-a07c09c7": {
+      "pid": "a07c09c7ab695963",
+      "xp": [15, 44],
+      "board": "classic-duo",
+      "depth": 44,
+      "team": ["a07c09c7ab695963", "2793170a9e3d6a63"],
+      "run": "T|2793170a9e3d6a63+a07c09c7ab695963|0|1613826803",
+      "note": "same run, seedcap chain 44 for this account (40 -> 44 was his own record alone: the user ruled it counts for him)."
+    },
+    "w395-team2-61b560c5": {
+      "pid": "61b560c5a327768f",
+      "xp": [14, 39],
+      "run": "T|61b560c5a327768f+e7fdda8db3f4df51|0|1123866155",
+      "note": "two-seat classic run: credited to layer 14, seedcap chain 39. No ladder: this pair already holds 48 from another run."
+    },
+    "w395-team2-e7fdda8d": {
+      "pid": "e7fdda8db3f4df51",
+      "xp": [14, 39],
+      "run": "T|61b560c5a327768f+e7fdda8db3f4df51|0|1123866155",
+      "note": "same run, seedcap chain 39. No ladder (48 already)."
+    }
+  }
+}

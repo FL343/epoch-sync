@@ -3326,6 +3326,65 @@ function loadResettleFree(file, nowMs) {
   if (!(until > nowMs)) return none;
   return new Set(Object.keys(j.keys).filter((m) => /^-?\d+_-?\d+_7$/.test(m) && j.keys[m] && j.keys[m].cp === 'free'));
 }
+// ===== one-shot reissue list (cloud workbench W397, 2026-11-29; the advisory draft W395 section 3, its option one) =====
+// Three classic (nostalgia) endless runs settled short of the depth their players reached (a resumed classic run whose next
+//   segment this job rejected as after-final before Q454; the run's later segments then waited and their records left the
+//   shards): one solo run and two two-seat runs, five accounts. The records are gone, so no re-settlement can bring them back;
+//   the user chose (2026-11-28) to top the five accounts up and take nothing from anyone, and (2026-11-29) to land it once it
+//   was reviewed. REISSUE_FILE (hand-written, public, lists/reissue.json beside the code: a config list, not state -- kept out of
+//   the root, where the json files are the bot's state and its policy tables) names each account by its pseudonym
+//   and says what it is owed: xp [from, to] = the classic depth XP of the layers from -> to (computeXpEndless at the account's
+//   level boost this run x CLASSIC.XP_MUL, the settle's own formula), and optionally a classic lifetime ladder (board
+//   'classic-solo' / 'classic-duo') raised to `depth` -- KeepBest against the row Steam holds for him (read for him alone this
+//   run), tie part 0, the duo row naming `team` (seat order). Each entry is done once: soloState.rx[id] records it with the
+//   settle's state (written ahead of the board writes, Q334), and the writes ride the settle's own XP / ladder pools (their
+//   retries included). The pseudonym maps to his Steam ID through this run's XP board read; an account not found there, a
+//   fully banned one, or a ladder read that fails leaves the entry for a later run. Nothing is ever lowered (architecture
+//   decision 10). Inert past `until`, on another channel than `channel`, or when the file is absent / unreadable. The APPLY_MMR=0
+//   dry run prints the same lines and keeps nothing. Only the main path runs it (a run that settles anything); the quiet
+//   returns at the top of main() do not (EA traffic reaches the main path every few runs).
+const REISSUE_FILE = process.env.REISSUE_FILE || require('path').join(__dirname, 'lists', 'reissue.json');   // (beside the code: config, not state)
+const REISSUE_BOARDS = ['classic-solo', 'classic-duo'];
+const REISSUE_PID = /^[0-9a-f]{16}$/;
+// the list as this run reads it: { until, entries: [{ id, pid, xp: [from, to] | null, board | null, depth, team | null }] } | null.
+//   A malformed entry is skipped on its own (the others stand); xp needs 0 <= from < to, a board needs a depth >= 1, a duo board
+//   a team of two pseudonyms naming the entry's own account.
+function loadReissue(file, channel, nowMs) {
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; }
+  if (!j || j.v !== 1 || !channel || String(j.channel || '') !== String(channel)) return null;
+  const until = Date.parse(String(j.until || ''));
+  if (!(until > nowMs)) return null;
+  const ents = (j.entries && typeof j.entries === 'object' && !Array.isArray(j.entries)) ? j.entries : {};
+  const isDepth = (n) => Number.isInteger(n) && n >= 0 && n <= ENDLESS.DEPTH_CAP;
+  const out = [];
+  for (const id of Object.keys(ents)) {
+    const e = ents[id];
+    if (!e || typeof e !== 'object' || !/^[a-z0-9-]{1,64}$/.test(id) || !REISSUE_PID.test(String(e.pid || ''))) continue;
+    const xp = Array.isArray(e.xp) && e.xp.length === 2 && isDepth(e.xp[0]) && isDepth(e.xp[1]) && e.xp[1] > e.xp[0] ? [e.xp[0], e.xp[1]] : null;
+    if (e.xp != null && !xp) continue;
+    const board = e.board == null ? null : String(e.board);
+    if (board != null && REISSUE_BOARDS.indexOf(board) < 0) continue;
+    if (board && !(isDepth(e.depth) && e.depth >= 1)) continue;
+    const team = board === 'classic-duo' && Array.isArray(e.team) ? e.team.map(String) : null;
+    if (board === 'classic-duo' && !(team && team.length === 2 && team.every((p) => REISSUE_PID.test(p)) && team[0] !== team[1] && team.indexOf(e.pid) >= 0)) continue;
+    if (!xp && !board) continue;
+    out.push({ id, pid: String(e.pid), xp, board, depth: board ? e.depth : 0, team });
+  }
+  return out.length ? { until, entries: out } : null;
+}
+// the classic depth XP of an entry's layers at boost bm (creditXpEndless: computeXpEndless x CLASSIC.XP_MUL, rounded)
+function reissueXpGain(xp, bm) { return xp ? Math.round(computeXpEndless(xp[0], xp[1], bm) * CLASSIC.XP_MUL) : 0; }
+// pure: what this run does for one open entry. row = his ladder row as read for him (classicRowScore; null = no row; ignored
+//   without a board); best = the ladder's best map value this run (null = none; a settle of this run may have raised it); bm =
+//   his boost. -> { gain, packed } (packed 0 = the ladder is not written: no board, or his row stands at or above the target)
+function reissueStep(e, row, best, bm) {
+  const gain = reissueXpGain(e.xp, bm);
+  if (!e.board) return { gain, packed: 0 };
+  const packed = packClassicScore(e.depth, 0);
+  const have = Math.max(row == null ? -1 : row, best == null ? -1 : best);
+  return { gain, packed: packed > have ? packed : 0 };
+}
 // pure: decoded pool rows [{ steamID, board, d }] -> { recs, starts } shaped like the shard reader's output (+ recovered: true)
 function recoverPick(rows, cfg, pubTable) {
   const kept = [], startsByM = {};
@@ -4934,6 +4993,7 @@ function writeRunSummary() {
       '| token resumes: replays caught / burnt-run segments / untagged settled / untagged refused | ' + s('resumeReplay', 0) + ' / ' + s('runBurnt', 0) + ' / ' + s('resumeUntagged', 0) + ' / ' + s('resumeUntaggedRej', 0) + ' |',
       '| solo same-key forks (another signed record under a settled segment key) | ' + s('soloKeyFork', 0) + ' |',
       '| reopened keys (RESETTLE_FILE): continue debits not charged / their CP (Q413 / O920 / O922) | ' + s('resettleCpFree', 0) + ' / ' + s('resettleCpFreeCp', 0) + ' |',
+      '| one-shot reissue list (REISSUE_FILE, W397): entries done this run / waiting; done of the list so far | ' + s('reissue', '-') + '; ' + s('reissueDone', '-') + ' |',
       '| signed solo segments whose guard clock went back inside the segment, counted and handled as usual (Q242) | ' + s('soloNegDur', 0) + ' |',
       '| endless runs idle past 45 days whose chain memory stays because a save can still bring them back / forgotten by the fuse (Q327) | ' + s('soloRunKept', 0) + ' / ' + s('soloRunFuse', 0) + ' |',
       '| unsettled records by layout version (O199: attestation / endless tail ints / ledger header) | ' + s('persistPending', '-') + ' |',
@@ -18158,6 +18218,45 @@ async function main() {
   // O520 likes lane (W79): after the settle loop (this run's matchmade keys are certified now, the XP state holds this run's
   //   players), before the dry-run return (the lane gates its own writes) -- it touches no settle state
   await processLikes(likeKeys, xpId ? xpState : null);
+  // W397: the one-shot reissue list (REISSUE_FILE, loadReissue) -- after the settle loop (this run's credits are in the maps),
+  //   before the dry-run return (APPLY_MMR=0 prints the same lines and keeps nothing)
+  {
+    const rl = loadReissue(REISSUE_FILE, KEY_CHANNEL, nowMs);
+    const rx = soloState.rx || {};
+    const open = rl ? rl.entries.filter((e) => !rx[e.id]) : [];
+    if (open.length) {
+      const want = new Set(); for (const e of open) { want.add(e.pid); for (const p of (e.team || [])) want.add(p); }
+      const sidOf = {};
+      if (xpId) for (const sid of Object.keys(xp)) { const p = pid(sid); if (want.has(p)) sidOf[p] = String(sid); }
+      const bans = await banSetOnce();   // Q338: null (not read) = nobody held back
+      let nDone = 0, nWait = 0;
+      for (const e of open) {
+        const tag = '  reissue ' + e.id + ': ' + e.pid.slice(0, 8);
+        const sid = sidOf[e.pid];
+        if (!xpId || !sid || (e.team || []).some((p) => !sidOf[p])) { nWait++; console.log(tag + (e.team ? ' (team ' + e.team.map((p) => p.slice(0, 8)).join('+') + ')' : '') + ' not on this run\'s XP board read -- waits (W397)'); continue; }
+        if (bans && bans.has(sid)) { nWait++; console.log(tag + ' fully banned -- waits (W397)'); continue; }
+        const F = e.board === 'classic-solo' ? { id: enClassicSoloId, best: endlessClassicSoloBest, changed: changedEndlessClassicSolo, name: ENDLESS_LB_CLASSIC_SOLO, low: 'solo' }
+          : e.board === 'classic-duo' ? classicFam.DUO : null;
+        let row = null;
+        if (F) {
+          if (!F.id) { nWait++; console.log(tag + ' classic ' + F.low + ' board unresolved -- waits (W397)'); continue; }
+          try { row = ladderRowScore(F.name, await readUserEntry(F.id, sid, 'reissue classic ' + F.low)); }
+          catch (err) { nWait++; console.log(tag + ' classic ' + F.low + ' row read failed (' + String((err && err.message) || err).slice(0, 80) + ') -- waits (W397)'); continue; }
+        }
+        const bm = xpBoostMult(xpLevelOf(xp[sid] | 0), !!(spSet && spSet.has(sid)));
+        const st = reissueStep(e, row, F ? F.best[sid] : null, bm);
+        if (st.packed) { F.best[sid] = st.packed; F.changed[sid] = e.team ? { s: st.packed, ts: 0, team: e.team.map((p) => sidOf[p]) } : { s: st.packed, ts: 0 }; }
+        const was = xp[sid] | 0;
+        if (st.gain > 0) { xp[sid] = was + st.gain; changedXp[sid] = xp[sid]; }
+        (soloState.rx = soloState.rx || {})[e.id] = { t: nowMs, xp: st.gain, b: st.packed };
+        nDone++;
+        console.log(tag + ' = ' + plog(sid) + (e.xp ? ' xp layers ' + e.xp[0] + '->' + e.xp[1] + (bm !== 1 ? ' boost x' + bm : '') + ' x' + CLASSIC.XP_MUL + ' +' + st.gain + ' (' + was + ' -> ' + (xp[sid] | 0) + ')' : ' no xp')
+          + (F ? '; classic ' + F.low + ' ladder ' + (st.packed ? (row == null ? 'no row' : row) + ' -> ' + st.packed + ' (depth ' + e.depth + ')' : 'row ' + row + ' already at or above depth ' + e.depth + ' -- not written') : '') + ' (W397)');
+      }
+      RUN.reissue = nDone + ' / ' + nWait;
+    }
+    if (rl) RUN.reissueDone = rl.entries.filter((e) => (soloState.rx || {})[e.id]).length + ' / ' + rl.entries.length;
+  }
 
   if (!APPLY_MMR) { console.log('APPLY_MMR=0 dry-run, nothing written'); return; }
 
@@ -18889,6 +18988,7 @@ Object.assign(module.exports, { START_PROOF_ENFORCE, startProof, proofState, pro
 Object.assign(module.exports, { LIKE: likePlan.LIKE, LIKES_FILE, LIKE_BOX_LB, LIKE_COUNT_LB, loadLikes, saveLikes });   // O520 likes lane (client knife 5.4d, W79; test/likes-lane.js)
 Object.assign(module.exports, { rankedSeatMaskOf, mtSansSeats, seatAppliesLp, anyAppliesLp, SEAT_MASK_BASES });   // O716 one queue for quick + ranked: the ranked-seat mask (test/seat-mask.js)
 Object.assign(module.exports, { RESETTLE_FILE, loadResettleFree });   // Q413 / O920 / O922 one-shot re-settlement (test/resettle-once.js)
+Object.assign(module.exports, { REISSUE_FILE, REISSUE_BOARDS, loadReissue, reissueXpGain, reissueStep });   // W397 one-shot reissue list (test/reissue-list.js)
 Object.assign(module.exports, { pwSealName, pwOpenName, pwMapNames, pwKeys });   // O807 (test/pending-writes-no-names.js; the test harnesses open the file with pwMapNames)
 Object.assign(module.exports, { GONE_RETRY_MS, goneHolds, PENDING_W_MAX_MS, PENDING_W_FIELDS });   // O775 waiting writes of accounts answered result 27 (test/pending-writes-gone.js)
 Object.assign(module.exports, { coopResumePerkLoose, PERK_SHAPE_WHY });   // O922 casual co-op resume tolerance (test/coop-resume-perk-loose.js)
