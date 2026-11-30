@@ -33,7 +33,7 @@
   else if (root) root.PASS_PLAN = api;
 })(typeof module === 'object' && !!module && typeof exports === 'object' && this === exports, typeof window !== 'undefined' ? window : null, function () {
   const RULES_VER = 1;
-  const FIXTURES_HASH = '0000000000000000';
+  const FIXTURES_HASH = '6f5c42fe236ba01d';
   const MAGIC = 0xD2;
   const VER = 1;
   const APPID = 5049460;          // the free app (the friend's pass); its board pass_xp holds the friend's XP

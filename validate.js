@@ -15485,9 +15485,50 @@ async function main() {
       saveLikes(st, loaded.text);
     } catch (e) { ghWarn('likes lane failed: ' + (e && e.message)); }
   };
+  // ---- O1014 the pass promotion's candidates (passPromote): every writer of the records read this run that has pass XP, and every
+  //   such account on the promotion claim board (PASS_CLAIM_LB: a client-writable board of this app that the full game's client
+  //   writes a row to at its start while it has no XP row of its own yet; unset, or not in the listing = the writers only; this
+  //   job never creates it) ----
+  const passCands = async (ps) => {
+    const cands = new Set();
+    for (const r of recs) { const s = String(r.steamID); if (ps[pid(s)]) cands.add(s); }
+    const claimLb = String(process.env.PASS_CLAIM_LB || '');
+    const cl = claimLb ? ((lr.json && lr.json.response && lr.json.response.leaderboards) || []).find((x) => String(x.name || x.Name) === claimLb) : null;
+    if (cl) {
+      try { const cb = await readBoardAll(cl.id || cl.ID, 'pass claims'); for (const e of cb.ents) { const s = String(e.steamID); if (ps[pid(s)]) { cands.add(s); if (!sidByPid.has(pid(s))) sidByPid.set(pid(s), s); } } }   // named: a waiting XP write of his goes with this run's retries
+      catch (eP) { ghWarn('pass claims board read failed (' + String((eP && eP.message) || eP).slice(0, 100) + ') -- the writers only this run (O1014)'); }
+    }
+    return cands;
+  };
+  // a quiet run (no match to settle: it returns before the XP board is read) still promotes and writes the friends' rows: the
+  //   promoted XP row is laid ahead in the backlog (xw, a: 1) with mg on disk, then the quiet run's own retry (rowRetry) sends it
+  //   -- the same write-ahead as a settle's. phase 'ahead' before rowRetry, 'rows' at the end.
+  let passQ = null;
+  const passQuiet = async (phase) => {
+    if (!PASS_ON || !XP_LB || !APPLY_MMR) return;
+    if (!passQ) passQ = { ps: loadPass(), run: {} };
+    const ps = passQ.ps, run = passQ.run;
+    if (phase === 'ahead') {
+      if (!Object.keys(ps).length) return;
+      const xb = ((lr.json && lr.json.response && lr.json.response.leaderboards) || []).find((x) => String(x.name || x.Name) === XP_LB);
+      if (!xb) return;
+      const cands = await passCands(ps);
+      if (!cands.size) return;
+      const xpM = {}, prom = {};
+      for (const sid of cands) { const w = rowWaiting('xw', sid); if (w) xpM[sid] = w.v | 0; }   // a waiting XP write is his row (Q318)
+      await passPromote(ps, cands, xpM, prom, xb.id || xb.ID, run);
+      const ids = Object.keys(prom);
+      for (const sid of ids) rowLayAhead('xw', sid, prom[sid] | 0);
+      if (ids.length) savePendingWrites(lpBacklog, nowMs);
+      savePass(ps);   // mg on disk with the write laid ahead, before rowRetry sends it
+      return;
+    }
+    await passWriteRows(ps, nowMs, run);
+    if (Object.keys(run).length) console.log('pass: ' + Object.keys(run).sort().map((k) => k + ' ' + run[k]).join(', ') + ' (O1014)');
+  };
 
   RUN.consistent = consistentMatches.length;
-  if (consistentMatches.length === 0) { console.log('no consistent matches'); await ebRetry(); await lpRetry(); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); writeRunSummary(); return; }
+  if (consistentMatches.length === 0) { console.log('no consistent matches'); await ebRetry(); await lpRetry(); await passQuiet('ahead'); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); await passQuiet('rows'); writeRunSummary(); return; }
   // cloud audit Q245: the solo chain memory is read before the fresh list -- a processed solo key the done memory remembers
   //   per owner comes back for a writer the lane never processed under it (soloReopenOwners); every other processed key
   //   stays out as before
@@ -15512,7 +15553,7 @@ async function main() {
     for (const [m, L] of seq.lag) if (L > 0) byMh.set(mhOfKey(m), m);
     for (const ev of streakEarly) { const m = byMh.get(ev.mh | 0); if (m != null) ev.t0 = seqStartMs(seq, m, ev.t0); }
   }
-  if (fresh.length === 0) { console.log('no fresh matches, skip'); await ebRetry(); await lpRetry(); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); writeRunSummary(); return; }
+  if (fresh.length === 0) { console.log('no fresh matches, skip'); await ebRetry(); await lpRetry(); await passQuiet('ahead'); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); await passQuiet('rows'); writeRunSummary(); return; }
 
   // playtest channel: no rating board exists (and must not -- lock layer 3); the TrueSkill
   // update block below is skipped wholesale, so the id is never consulted.
@@ -18586,19 +18627,9 @@ async function main() {
     if (xpId) saveXp(xpState);
     if (PASS_ON && xpId) savePass(passState);   // O1014: with the settle (a promotion's mg moves with the XP write it lays ahead)
   };
-  // O1014: the pass promotion (passPromote), ahead of the writes laid ahead below. Candidates: every writer of the records read
-  //   this run that has pass XP, and every such account on the promotion claim board (PASS_CLAIM_LB: a client-writable board of
-  //   this app that the full game's client writes a row to at its start while it has no XP row of its own yet; unset, or not in
-  //   the listing = the writers only -- this job never creates it)
-  if (PASS_ON && xpId && Object.keys(passState).length) {
-    const cands = new Set();
-    for (const r of recs) { const s = String(r.steamID); if (passState[pid(s)]) cands.add(s); }
-    const claimLb = String(process.env.PASS_CLAIM_LB || '');
-    const cl = claimLb ? ((lr.json && lr.json.response && lr.json.response.leaderboards) || []).find((x) => String(x.name || x.Name) === claimLb) : null;
-    if (cl) {
-      try { const cb = await readBoardAll(cl.id || cl.ID, 'pass claims'); for (const e of cb.ents) { const s = String(e.steamID); if (passState[pid(s)]) cands.add(s); } }
-      catch (eP) { ghWarn('pass claims board read failed (' + String((eP && eP.message) || eP).slice(0, 100) + ') -- the writers only this run (O1014)'); }
-    }
+  // O1014: the pass promotion (passPromote; candidates passCands), ahead of the writes laid ahead below
+  if (PASS_ON && xpId && APPLY_MMR && Object.keys(passState).length) {
+    const cands = await passCands(passState);
     if (cands.size) await passPromote(passState, cands, xp, changedXp, xpId, passRun);
   }
   // O775: an account Steam answered result 27 less than a day ago keeps his waiting writes home (his rows as read above) -- unless

@@ -117,6 +117,7 @@ console.log('-- reconcile twins --');
       CAMPAIGN_ENDLESS_FILE: /const processCampaignEndless = async \(\) => \{\s*if \(PT_MODE\) return;/,   // Gold Rush: the campaign never ships on these channels
       RFDUO_FILE: /const processRfduo = async \(\) => \{\s*if \(PT_MODE\) return;/,   // couch classic duo ladder: main app only (companion knife D3)
       CLASSIC_FILE: /const processClassicOwners = async \(xpMap, writers\) => \{\s*if \(PT_MODE\) return;/,   // classic loyalty crate: main app only
+      PASS_XP_FILE: /const PASS_ON = !PT_MODE && /,   // O1014 the friend's pass: main app only (every pass line is behind PASS_ON)
     };
     const vjs = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
     const written = [...new Set(Array.from(vjs.matchAll(/writeStateFile\(([A-Z0-9_]+_FILE),/g), m => m[1]))].sort();

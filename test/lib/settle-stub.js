@@ -15,12 +15,16 @@ const FILE_VARS = Array.from(new Set(Array.from(SRC.matchAll(/process\.env\.([A-
 const SCRUB = ['PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'ALLOW_TEST', 'DEMO_APPID', 'RANKED_LB', 'LP_LB', 'XP_LB', 'STARTS_MATURITY_MS', 'CONFESS_PRUNE_MS',
   'SEEDCAP_ENFORCE', 'SEEDCAP_REJECT', 'GITHUB_STEP_SUMMARY', 'LEDGER_SHARDS', 'PT_SHARD_COUNT', 'ABSENT_GRACE_MS', 'READ_RETRY_MS', 'SANITY_MIN_START_AGE_MS',
   'SHARD_STRICT_BODY', 'CP_LB', 'TRUST_LB', 'REPORT_LB', 'START_CONFIRM_MS', 'SIG_PAIR_WINDOW_MS', 'RS_THRESHOLD', 'RS_UPSET_BONUS', 'RS_STRONG_UPSET_LOSS',
-  'RS_SOLO_VS_TRIO', 'RS_TRIO_WIN', 'LEAVER_LP_PENALTY', 'CRON_PULSE_LB', 'TIERCUT_CARRIER_SID', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_EASE', 'LP_LAST_HOLD_MS', 'MSIG_BOTS', 'MSIG_PAIR'];
+  'RS_SOLO_VS_TRIO', 'RS_TRIO_WIN', 'LEAVER_LP_PENALTY', 'CRON_PULSE_LB', 'TIERCUT_CARRIER_SID', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_EASE', 'LP_LAST_HOLD_MS', 'MSIG_BOTS', 'MSIG_PAIR',
+  'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB'];   // O1014
 const STUB = [
   "const fs = require('fs');",
   "const FX = JSON.parse(fs.readFileSync(process.env.STUB_FIXTURE, 'utf8'));",
   "const FAIL = JSON.parse(process.env.STUB_FAIL || '{}');",
   "const FAIL_POST = JSON.parse(process.env.STUB_FAIL_POST || '{}');",
+  "const POST_RC = JSON.parse(process.env.STUB_POST_RC || '{}');",   // O1014: { boardName: result code } answered to every write to that board (27 = no longer owns the app)
+  "const OWN = JSON.parse(process.env.STUB_OWN || '{}');",           // O1014: { sid: true } = CheckAppOwnership owns (bought, kept, his own); absent = does not
+  'const madeName = {};',
   'const byId = {}; for (const b of FX.boards) byId[String(b.id)] = b;',
   'let nextId = 90000;',
   'const resp = (o, st) => { const t = JSON.stringify(o); return { ok: (st || 200) < 400, status: st || 200, text: async () => t }; };',
@@ -33,13 +37,17 @@ const STUB = [
   "      const nm = decodeURIComponent((/(?:^|&)name=([^&]*)/.exec(body) || [])[1] || '');",
   '      const had = FX.boards.find((b) => b.name === nm);',
   '      const id = had ? had.id : nextId++;',
+  '      if (!had) madeName[id] = nm;',
   '      return resp({ result: { result: 1, leaderboard: { leaderBoardID: id, leaderboardid: id } } });',
   '    }',
   '    const lid = (/leaderboardid=([0-9]+)/.exec(body) || [])[1];',
   '    const b = lid ? byId[lid] : null;',
   "    if (b && FAIL_POST[b.name]) return resp({ error: 'injected' }, FAIL_POST[b.name]);",
+  '    const nmP = b ? b.name : (lid ? madeName[lid] : null);',
+  '    if (nmP && POST_RC[nmP] != null) return resp({ result: { result: POST_RC[nmP] } });',
   '    return resp({ result: { result: 1 } });',
   '  }',
+  "  if (/CheckAppOwnership/.test(u)) { const sid = (/steamid=([0-9]+)/.exec(u) || [])[1]; return resp({ appownership: OWN[sid] ? { ownsapp: true, permanent: true, timestamp: '2026-12-01T00:00:00Z', ownersteamid: sid, sitelicense: false, usercanceled: false } : { ownsapp: false, permanent: false, ownersteamid: '0' } }); }",
   '  if (/GetLeaderboardsForGame/.test(u)) return resp({ response: { leaderboards: FX.boards.map(b => ({ id: b.id, name: b.name, entries: b.entries.length })) } });',
   '  if (/GetLeaderboardEntries/.test(u)) {',
   '    const b = byId[/leaderboardid=([0-9]+)/.exec(u)[1]];',
