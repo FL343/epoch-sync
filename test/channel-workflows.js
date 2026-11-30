@@ -61,12 +61,14 @@ console.log('-- reconcile twins --');
     //   M194 / W57 LEAVER_XP_RECORD_ONLY_UNTIL: the Next Fest record-only leaver window (validate.js honors it on the demo
     //   and, since O777, the main channel) -- a strict ISO-8601 UTC instant, on the demo twin and validate.yml only (never
     //   the playtest twin: that channel ignores it). O777 LEAVER_LP_EASY / LEAVER_LP_EASY_UNTIL: the launch week's ranked
-    //   leave fine, main channel only -> validate.yml only.
+    //   leave fine, main channel only -> validate.yml only. O778 LEAVER_EASE: the leaves eased (the XP table + the ranked
+    //   leave ladder), main channel only -> validate.yml only, and only as '1' when there (absent = off; test/leave-ladder.js [W]).
     const ISO = (v) => /^'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z'$/.test(v);
     const LEAVER_KNOBS = {
       LEAVER_XP_RECORD_ONLY_UNTIL: { files: ['demo.yml', 'validate.yml'], valid: ISO },
       LEAVER_LP_EASY: { files: ['validate.yml'], valid: (v) => /^'\d{1,4}'$/.test(v) && Number(v.slice(1, -1)) <= 100 },
       LEAVER_LP_EASY_UNTIL: { files: ['validate.yml'], valid: ISO },
+      LEAVER_EASE: { files: ['validate.yml'], valid: (v) => v === "'1'" },
     };
     const DEMO_ONLY = Object.fromEntries(Object.entries(LEAVER_KNOBS).filter(([, d]) => d.files.indexOf('demo.yml') >= 0));
     const kPt = Object.keys(ePt).sort(), kDm = Object.keys(eDm).filter((k) => !(k in DEMO_ONLY)).sort();

@@ -15,6 +15,12 @@
 //       fails leaves no entry; a quick seat none; switched off: 100 each time, no ladder state
 //   [3] over the REAL validate.js main() (offline board stub): a ranked FFA of three, the seat that wrote only its start is
 //       convicted -- switched on: 2500 -> 2473, the ladder entry, the log line's step; switched off: 2400 and no ladder state
+//   [4] the live combination: the leaver lines of validate.yml's run step as they stand (the launch week's fine and instant
+//       while still ahead -- a synthetic day ahead once it is past, so the nightly +14 / +35 day runs stay meaningful -- and the
+//       Q447 grace) with the switch on, through the real main()
+//   [W] the switch line (O778 turned on 2026-11-30): in validate.yml's run step, if there, exactly LEAVER_EASE: '1', once; on
+//       no other workflow and nowhere else in validate.yml. Absent passes (off = delete the line: a red test would skip the
+//       settle, so the emergency off must not need a test edit)
 //   [M] mutations, each must turn its check red
 const fs = require('fs'), os = require('os'), path = require('path');
 const H = require('./lib/settle-stub.js');
@@ -22,6 +28,23 @@ for (const k of H.SCRUB.concat(['LEAVER_EASE', 'ABSENT_GRACE_N'])) delete proces
 process.env.STATE_SALT = 's';
 const ROOT = H.ROOT.replace(/\\/g, '/');
 const SRC = fs.readFileSync(H.VALIDATE, 'utf8');
+
+// validate.yml's run step (the validate.js one; its job has a gate step with its own env before it) and its env lines
+function runStepOf(yml) { const at = yml.indexOf('\n      - name: run\n'), end = yml.indexOf('\n      - name: ', at + 1); return at < 0 ? null : yml.slice(at, end < 0 ? yml.length : end); }
+function runEnvOf(yml) { const run = runStepOf(yml) || '', out = {}; for (const l of run.split('\n')) { const m = /^ {10}([A-Z_0-9]+):\s*(.*)$/.exec(l); if (m) out[m[1]] = m[2].trim(); } return out; }
+// [W] -> what is off with the switch line (comments aside): in the run step at most once and then exactly LEAVER_EASE: '1';
+//   nowhere else in validate.yml; on no other workflow (main channel only)
+function wiringOff(yml, others) {
+  const off = [], run = runStepOf(yml), names = (s) => s.split('\n').filter((l) => /\bLEAVER_EASE\b/.test(l) && !/^\s*#/.test(l));
+  if (run == null) return ['validate.yml: no run step'];
+  const inRun = names(run);
+  if (inRun.length > 1) off.push('the run step names it ' + inRun.length + ' times');
+  if (inRun.length === 1 && inRun[0] !== "          LEAVER_EASE: '1'") off.push('the run step line is not LEAVER_EASE: \'1\': ' + inRun[0].trim());
+  const outside = names(yml.split(run).join(''));
+  if (outside.length) off.push('validate.yml outside the run step: ' + outside.map((l) => l.trim()).join(' / '));
+  for (const [f, s] of Object.entries(others)) if (/\bLEAVER_EASE\b/.test(s)) off.push(f + ' names it (main channel only)');
+  return off;
+}
 
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + detail : '')); } };
@@ -206,19 +229,56 @@ async function confOff(V, switchedOn) {
     && /leaver ease \(O778\): XP discount from 30 events/.test(on.out), J([on.ok, on.pts, on.lv]) + ' ' + (on.out.match(/leaver LP[^\n]*/g) || []).join(' / '));
   T('[3] ... switched off: 2400 (the fine of 100), no ladder state, no O778 line', offR.ok && offR.pts === 2400 && !('lr' in offR.lv) && !/O778/.test(offR.out), J([offR.ok, offR.pts, offR.lv]));
 
-  // ---- [4] the live combination the day the switch goes on (11-29 the validate.yml run step): LEAVER_EASE + the O777 launch week
-  //   still open (XP record-only, the ranked fine 50, every leave marked) + the Q447 grace (one a week) ----
+  // ---- [4] the live combination (O778 turned on 2026-11-30): the leaver lines of validate.yml's run step as they stand + the
+  //   switch -- the O777 launch week (XP record-only, the ranked fine of the day, every leave marked) and the Q447 grace ----
+  const YML = fs.readFileSync(path.join(H.ROOT, '.github', 'workflows', 'validate.yml'), 'utf8');
+  const RUN = runEnvOf(YML), unq = (v) => (v == null ? null : String(v).replace(/^'(.*)'$/, '$1'));
   const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
   const FUT = iso(Date.now() + 24 * 3600 * 1000);
-  const LIVE = { LEAVER_EASE: '1', LEAVER_XP_RECORD_ONLY_UNTIL: FUT, LEAVER_LP_EASY: '50', LEAVER_LP_EASY_UNTIL: FUT };
+  // the launch week's instant while still ahead (an hour's margin for the run); once past, a synthetic day ahead (the nightly
+  //   +14 / +35 day clocks): the combination stays under test, the instant itself is pinned in test/channel-leaver-record-only.js
+  const yUntil = unq(RUN.LEAVER_LP_EASY_UNTIL), open = !!yUntil && Date.parse(yUntil) > Date.now() + 3600 * 1000;
+  const EASY = unq(RUN.LEAVER_LP_EASY) != null ? unq(RUN.LEAVER_LP_EASY) : '50', UNTIL = open ? yUntil : FUT;
+  const LIVE = { LEAVER_EASE: '1', LEAVER_XP_RECORD_ONLY_UNTIL: UNTIL, LEAVER_LP_EASY: EASY, LEAVER_LP_EASY_UNTIL: UNTIL };
+  const f1 = Math.min(27, Number(EASY)), tail = f1 < Number(EASY) ? ' of the fine of the day ' + EASY : '';
+  console.log('    [4] the run step\'s leaver lines: LEAVER_LP_EASY ' + (RUN.LEAVER_LP_EASY || '(none: 50)') + ', until ' + (yUntil || '(none)')
+    + (open ? '' : ' (past or none: a synthetic ' + FUT + ')') + ', ABSENT_GRACE_N ' + (RUN.ABSENT_GRACE_N || '(none)') + ', LEAVER_EASE ' + (RUN.LEAVER_EASE || '(none: off)'));
   {
-    const g = conviction(Object.assign({ ABSENT_GRACE_N: '1' }, LIVE));
-    T('[4] live combination, his first absence of the week: graced (not fined, the board 2500), no ladder entry', g.ok && g.pts == null && !('lr' in g.lv) && /not fined -- his first absence in 7 days/.test(g.out), J([g.ok, g.pts, g.lv]) + ' ' + (g.out.match(/leaver LP[^\n]*/g) || []).join(' / '));
+    if (unq(RUN.ABSENT_GRACE_N) === '1') {
+      const g = conviction(Object.assign({ ABSENT_GRACE_N: '1' }, LIVE));
+      T('[4] live combination, his first absence of the week: graced (not fined, the board 2500), no ladder entry', g.ok && g.pts == null && !('lr' in g.lv) && /not fined -- his first absence in 7 days/.test(g.out), J([g.ok, g.pts, g.lv]) + ' ' + (g.out.match(/leaver LP[^\n]*/g) || []).join(' / '));
+    } else T('[4] (validate.yml carries no Q447 grace: the graced case not run)', true);
     // the winner (seat 0) carries 5 old leaves: the eased table reads x0.75 for them (the old x0.3), the launch week pins x1
     const f = conviction(LIVE, null, (P) => ({ LEAVERS_FILE: { [ON.pid(P[0])]: { leaves: 5, lastMatch: 'x' } } }));
-    T('[4] ... not graced (no grace knob): gold 2500 -> 2473 (step 1 under the fine of the day 50), no ladder entry (the launch week marked the leave); XP pinned x1, the eased table read x0.75',
-      f.ok && f.pts === 2473 && !('lr' in f.lv) && /leaver LP [^\n]*pts 2500-27->2473 \[ladder step 1 of the fine of the day 50\] \(O778\)/.test(f.out)
+    const lpRe = new RegExp('leaver LP [^\\n]*pts 2500-' + f1 + '->' + (2500 - f1) + ' \\[ladder step 1' + tail + '\\] \\(O778\\)');
+    T('[4] ... not graced (no grace knob): gold 2500 -> ' + (2500 - f1) + ' (step 1, 27, under the fine of the day ' + EASY + '), no ladder entry (the launch week marked the leave); XP pinned x1, the eased table read x0.75',
+      f.ok && f.pts === 2500 - f1 && !('lr' in f.lv) && lpRe.test(f.out)
       && / x1 \(record-only, would be x0\.75\)/.test(f.out), J([f.ok, f.pts, f.lv]) + ' ' + (f.out.match(/leaver LP[^\n]*|  xp [^\n]*record-only[^\n]*/g) || []).join(' / '));
+  }
+
+  // ---- [W] the switch line ----
+  {
+    const others = Object.fromEntries(fs.readdirSync(path.join(H.ROOT, '.github', 'workflows')).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml')
+      .map((f) => [f, fs.readFileSync(path.join(H.ROOT, '.github', 'workflows', f), 'utf8')]));
+    const off = wiringOff(YML, others);
+    T('[W] validate.yml: the switch line ' + (RUN.LEAVER_EASE ? 'LEAVER_EASE: \'1\' in the run step, once' : 'absent (the switch is off)') + '; nowhere else, on no other workflow', off.length === 0, off.join(' | '));
+    // the mutations run on a copy that carries the line (inserted after the Q447 one if this file has none)
+    const LINE = "          LEAVER_EASE: '1'\n";
+    const withL = YML.indexOf(LINE) >= 0 ? YML : YML.replace("          ABSENT_GRACE_N: '1'\n", "          ABSENT_GRACE_N: '1'\n" + LINE);
+    T('[W] (the mutation base carries the line once)', withL.split(LINE).length === 2);
+    const muts = [
+      ['the value \'0\'', (s) => s.replace(LINE, "          LEAVER_EASE: '0'\n"), {}],
+      ['unquoted 1', (s) => s.replace(LINE, '          LEAVER_EASE: 1\n'), {}],
+      ['\'true\'', (s) => s.replace(LINE, "          LEAVER_EASE: 'true'\n"), {}],
+      ['set twice', (s) => s.replace(LINE, LINE + LINE), {}],
+      ['moved to the persist step', (s) => s.replace(LINE, '').replace('          JOB_LIMIT_S: \'600\'\n', '          JOB_LIMIT_S: \'600\'\n' + LINE), {}],
+      ['also on the demo twin', (s) => s, { 'demo.yml': "        env:\n          PT_MODE: '1'\n" + LINE }],
+    ];
+    for (const [name, mut, extra] of muts) {
+      const s = mut(withL);
+      T('[M] "[W] ' + name + '" turns the switch-line check red', s !== withL || Object.keys(extra).length ? wiringOff(s, Object.assign({}, others, extra)).length > 0 : false);
+    }
+    T('[W] the line deleted passes (off = delete the line, no test edit)', wiringOff(withL.replace(LINE, ''), others).length === 0, wiringOff(withL.replace(LINE, ''), others).join(' | '));
   }
 
   // ---- [M] mutations ----

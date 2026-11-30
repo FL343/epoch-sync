@@ -223,6 +223,15 @@ jobs:
           # counted. 0 / unset = every conviction fined (the status quo). Main channel only (the only one with a points board).
           # test/absent-fine-grace.js pins this line.
           ABSENT_GRACE_N: '1'
+          # O778 (companion KNIFE_O778_LEAVER_EASE_PLAN; the user 2026-11-29 "push it, check it, then switch it on", and his nod
+          #   for this line in the rules-073 session): the leaves eased -- the XP table (from 30 events: <= 10% no discount, 10-20%
+          #   x0.75, more x0.5; the old one from 20: <= 5% none, 5-15% x0.5, more x0.3) and the ranked leave ladder (the 1st leave = his tier's last place + 10,
+          #   the 2nd 60, the 3rd and on 100; one level down per 10 finishes), never more than the fine of the day (the launch week's
+          #   LEAVER_LP_EASY above until its instant, 100 after). Off = delete this line (no test edit needed: the rules of before
+          #   O778 byte for byte; the ladder entries already written are kept and read again if it comes back on).
+          #   test/channel-workflows.js allows it here only, as '1'; test/leave-ladder.js [W] pins the line, [4] runs this step's
+          #   leaver lines with it through the real main().
+          LEAVER_EASE: '1'
         run: node validate.js
       - name: persist
         id: persist
