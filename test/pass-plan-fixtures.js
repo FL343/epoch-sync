@@ -47,7 +47,7 @@ const want = doc.cases.map((c) => J(c.out));
 }
 {
   const hex = '0x' + PS.MAGIC.toString(16).toUpperCase();
-  const others = fs.readdirSync(ROOT).filter((f) => /\.js$/.test(f) && f !== 'pass-plan.js')
+  const others = require(path.join(__dirname, 'root-listing.js')).rootEntries(ROOT).filter((f) => /\.js$/.test(f) && f !== 'pass-plan.js')
     .filter((f) => new RegExp('MAGIC\\s*=\\s*' + hex + '\\b', 'i').test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
   T('[6] the magic ' + hex + ' is no other block\'s here', !others.length, others.join(','));
   T('[6] the largest block (three friends) fits a 6-seat record with the character block and a signature block', 11 + 18 + 3 + PS.encode({ 1: '76561198000000009', 3: '76561198000000010', 5: '76561198000000011' }, 6).length + 21 <= PS.MAX_DETAILS);

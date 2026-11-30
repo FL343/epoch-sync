@@ -10883,7 +10883,9 @@ function privateProgressOf(g) {
 //   is his main's. lone: one writer (the owner) and his friend -> no transfer (one voice cannot say who won, Q316's reading), each
 //   valid seat P x LONE_MULT, an innocent one base x LONE_MULT. Returns { guestSeat: raw } -- the guest's gain before his own boost
 //   (P + t, base, or their lone share; the caller rounds raw x his boost and credits it to the friend, passCredit) -- or {}.
-function creditXpPrivate(g, rankOf, lv, xp, changedXp, xpState, today, spSet, pv) {
+// the friends' room credit as before O1014 (pv = null): the call every non-pass settle makes
+function creditXpPrivate(g, rankOf, lv, xp, changedXp, xpState, today, spSet) { return creditXpPrivateWith(g, rankOf, lv, xp, changedXp, xpState, today, spSet, null); }
+function creditXpPrivateWith(g, rankOf, lv, xp, changedXp, xpState, today, spSet, pv) {
   const recBySeat = {};
   for (const r of g) { const s = r.d[5] | 0; if (recBySeat[s] == null) recBySeat[s] = r; }
   const seats = Object.keys(recBySeat).map(k => k | 0).sort((a, b) => a - b);
@@ -15502,7 +15504,8 @@ async function main() {
   };
   // a quiet run (no match to settle: it returns before the XP board is read) still promotes and writes the friends' rows: the
   //   promoted XP row is laid ahead in the backlog (xw, a: 1) with mg on disk, then the quiet run's own retry (rowRetry) sends it
-  //   -- the same write-ahead as a settle's. phase 'ahead' before rowRetry, 'rows' at the end.
+  //   -- the same write-ahead as a settle's. Phase 'ahead' first thing in the quiet exit (before the retries), 'rows' after the
+  //   campaign / duo upkeep (both off the retry and upkeep sequences other tests pin).
   let passQ = null;
   const passQuiet = async (phase) => {
     if (!PASS_ON || !XP_LB || !APPLY_MMR) return;
@@ -15528,7 +15531,7 @@ async function main() {
   };
 
   RUN.consistent = consistentMatches.length;
-  if (consistentMatches.length === 0) { console.log('no consistent matches'); await ebRetry(); await lpRetry(); await passQuiet('ahead'); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); await passQuiet('rows'); writeRunSummary(); return; }
+  if (consistentMatches.length === 0) { console.log('no consistent matches'); await passQuiet('ahead'); await ebRetry(); await lpRetry(); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await passQuiet('rows'); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); writeRunSummary(); return; }
   // cloud audit Q245: the solo chain memory is read before the fresh list -- a processed solo key the done memory remembers
   //   per owner comes back for a writer the lane never processed under it (soloReopenOwners); every other processed key
   //   stays out as before
@@ -15553,7 +15556,7 @@ async function main() {
     for (const [m, L] of seq.lag) if (L > 0) byMh.set(mhOfKey(m), m);
     for (const ev of streakEarly) { const m = byMh.get(ev.mh | 0); if (m != null) ev.t0 = seqStartMs(seq, m, ev.t0); }
   }
-  if (fresh.length === 0) { console.log('no fresh matches, skip'); await ebRetry(); await lpRetry(); await passQuiet('ahead'); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); await passQuiet('rows'); writeRunSummary(); return; }
+  if (fresh.length === 0) { console.log('no fresh matches, skip'); await passQuiet('ahead'); await ebRetry(); await lpRetry(); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await passQuiet('rows'); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); writeRunSummary(); return; }
 
   // playtest channel: no rating board exists (and must not -- lock layer 3); the TrueSkill
   // update block below is skipped wholesale, so the id is never consulted.
@@ -17598,8 +17601,8 @@ async function main() {
       if (writerPaced(c.m, writerSids, pendP.t0, reqMsP)) continue;   // one match at a time per account
       countDay();
       const pvG = passPrivateOf(c, guests);   // O1014 (PASS_ON): the guest seats in the room's vote / the passLone lane; null = as ever
-      const gRaw = xpId ? creditXpPrivate(g, rankOf, lvP, xp, changedXp, xpState, today, spSet, pvG) : {};
-      if (xpId && pvG) passCreditPrivate(passState, g, c, gRaw, today, pendP.t0 || nowMs, lvP, passRun);
+      if (xpId && pvG) passCreditPrivate(passState, g, c, creditXpPrivateWith(g, rankOf, lvP, xp, changedXp, xpState, today, spSet, pvG), today, pendP.t0 || nowMs, lvP, passRun);
+      else if (xpId) creditXpPrivate(g, rankOf, lvP, xp, changedXp, xpState, today, spSet);
       if (xpId) creditCareerMatch(g, matchType, rankOf, xpState, careerTouched);   // 5.4a career: games + time, no W/L (user 09-05)
       console.log('  private settle ' + c.m + ': ' + g.length + ' writers, lv ' + lvP + (c.void ? ' (void majority -- XP by class only, nothing else to void)' : '')
         + (c.pvLone ? ' (one writer, the other seat(s) never wrote a result: base XP for him alone, Q316)' : '')
@@ -19248,4 +19251,4 @@ Object.assign(module.exports, { pwSealName, pwOpenName, pwMapNames, pwKeys });  
 Object.assign(module.exports, { GONE_RETRY_MS, goneHolds, PENDING_W_MAX_MS, PENDING_W_FIELDS });   // O775 waiting writes of accounts answered result 27 (test/pending-writes-gone.js)
 Object.assign(module.exports, { coopResumePerkLoose, PERK_SHAPE_WHY });   // O922 casual co-op resume tolerance (test/coop-resume-perk-loose.js)
 Object.assign(module.exports, { ratingBanFilter });   // O827 a fully banned account keeps no row on the endless points board (test/rating-ban-rows.js)
-Object.assign(module.exports, { PASS_ON, PASS_XP_FILE, PASS_APPID, PASS_DAY_CAP, PASS_GONE_RETRY_MS, passPlan, passBoardName, passSeatsOfRec, passSeatsOf, passLoneShape, passCredit, passCreditMatch, passPrivateOf, passCreditPrivate, loadPass, savePass });   // O1014 the friend's pass (test/pass-xp.js)
+Object.assign(module.exports, { PASS_ON, PASS_XP_FILE, PASS_APPID, PASS_DAY_CAP, PASS_GONE_RETRY_MS, passPlan, passBoardName, passSeatsOfRec, passSeatsOf, passLoneShape, passCredit, passCreditMatch, passPrivateOf, passCreditPrivate, creditXpPrivateWith, loadPass, savePass });   // O1014 the friend's pass (test/pass-xp.js)
