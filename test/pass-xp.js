@@ -16,7 +16,8 @@
 //   [7] on, a friends' room of one account and his friend (passLone): x0.6 each after pacing; off -> held (nothing); mutant
 //       (the lane taken out) -> nothing
 //   [8] on, a friends' room of two accounts and a friend: the transfer runs over the three, sums to zero, each credited
-//   [9] on, the daily cap (PASS_DAY_CAP_XP) and one match at a time (two overlapping tables naming him: the second nothing)
+//   [9] on, the daily cap (PASS_DAY_CAP_XP) is the hard limit; an overlap (two tables naming him, or an honest next match first
+//       seen late) is counted, never refused (mutant: refused -> the honest second match lost); APPLY_MMR=0 writes nothing
 //   [10] on, the promotion: a claim row + strict ownership -> his pass XP onto his XP row once (a second run adds nothing;
 //       mutant: mg not moved -> added again); not owned -> nothing
 //   [11] on, Steam answers 27 for his pass row: held a day (no write the next run), the XP kept
@@ -267,7 +268,21 @@ if (on(9)) {
   const t2 = quickTable(0x10221, [S2[0], S2[1], S2[2], F]);
   const both = run(SETTLE([t, t2]), PASS_ON);
   const one = run(SETTLE(t), PASS_ON);
-  T('[9] two overlapping tables naming him: the second credits nothing (one match at a time)', both.okAll && settled(both, t.key) && settled(both, t2.key) && (passOf(both, F) || {}).t === (passOf(one, F) || {}).t && /one match at a time, O1014/.test(both.out), J([passOf(both, F), passOf(one, F)]));
+  T('[9] two overlapping tables naming him: both credit (the cap is the hard limit), the overlap counted', both.okAll && settled(both, t.key) && settled(both, t2.key) && (passOf(both, F) || {}).t === 2 * (passOf(one, F) || {}).t && /counted only \(overlap, O1014\)/.test(both.out), J([passOf(both, F), passOf(one, F)]));
+  // the advisor's case: an honest next match whose start this job saw late -- run 0 sees only the first table's starts, the run
+  //   10 min on sees its results and the second table's starts together, both settle: the friend is credited for both
+  const S3 = SIDS(10225);
+  const u1 = quickTable(0x10226, [S3[0], S3[1], S3[2], F]), u2 = quickTable(0x10227, [S3[3], S3[4], S3[5], F]);
+  const seq = run([[0, u1.S], [10 * MIN, u1.all.concat(u2.S)], [5 * MIN, u1.all.concat(u2.all)], [GRACE, u1.all.concat(u2.all)], [6 * MIN, u1.all.concat(u2.all)]], PASS_ON);
+  const oneU = run(SETTLE(u1), PASS_ON);
+  T('[9] an honest next match first seen late: both credited', seq.okAll && settled(seq, u1.key) && settled(seq, u2.key) && (passOf(seq, F) || {}).t === 2 * (passOf(oneU, F) || {}).t, J([passOf(seq, F), passOf(oneU, F)]));
+  const mx = run(SETTLE([t, t2]), PASS_ON, null, vMut(["    console.log('  pass ' + plog(sid) + ' ' + kind + ' ' + m + ': began before the end of the last match he was credited for -- counted only (overlap, O1014)');\n  }", "    console.log('  pass ' + plog(sid) + ' ' + kind + ' ' + m + ': began before the end of the last match he was credited for -- counted only (overlap, O1014)');\n    return 0;\n  }"], '[9]'));
+  T('[9] mutant (the overlap refused, the code before) -> the second table credits nothing -- caught', mx.okAll && (passOf(mx, F) || {}).t === (passOf(one, F) || {}).t, J(passOf(mx, F)));
+  const seqX = run([[0, u1.S], [10 * MIN, u1.all.concat(u2.S)], [5 * MIN, u1.all.concat(u2.all)], [GRACE, u1.all.concat(u2.all)], [6 * MIN, u1.all.concat(u2.all)]], PASS_ON, null,
+    vMut(["    console.log('  pass ' + plog(sid) + ' ' + kind + ' ' + m + ': began before the end of the last match he was credited for -- counted only (overlap, O1014)');\n  }", "    console.log('  pass ' + plog(sid) + ' ' + kind + ' ' + m + ': began before the end of the last match he was credited for -- counted only (overlap, O1014)');\n    return 0;\n  }"], '[9]'));
+  T('[9] mutant (the overlap refused) on the honest late case -> his second match lost -- caught (the bug the advisor found, 12-01)', seqX.okAll && (passOf(seqX, F) || {}).t === (passOf(oneU, F) || {}).t, J(passOf(seqX, F)));
+  const dry = run(SETTLE(t), Object.assign({ APPLY_MMR: '0' }, PASS_ON));
+  T('[9] APPLY_MMR=0 (dry run): no pass state written, nothing written to the free app', dry.okAll && passState(dry) === null && passPosts(dry).length === 0);
 }
 
 // ---- [10] the promotion ----

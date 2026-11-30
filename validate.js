@@ -2639,16 +2639,18 @@ function savePass(s) {
   try { writeStateFile(PASS_XP_FILE, JSON.stringify(s, null, 0)); } catch (e) { ghWarn('write ' + PASS_XP_FILE + ' failed: ' + (e && e.message)); }
 }
 // credit one friend: gain = the match's XP for his seat (before the cap); t0 / end = the match's start and end (ms) -> credited.
-//   One match at a time: a match that began before the end of the last one he was credited for (an owner's parallel tables naming
-//   the same account) credits him nothing. The daily cap is every mode together (PASS_DAY_CAP).
+//   The daily cap is every mode together (PASS_DAY_CAP) and is the hard limit. A match that began before the end of the last one he
+//   was credited for (owners' parallel tables naming the same account -- or an honest next match, when this job first saw the
+//   earlier one late: t0 is this job's first sighting, minutes after the real start, and a friends' room without a start record
+//   takes the settle's own run) is only COUNTED (run.overlap, logged), never refused: the writers' own pacing (writerPaced) defers
+//   rather than drops for the same reason, and one voice must not cost an honest friend his match (architecture decision 10).
 function passCredit(ps, sid, gain, today, t0, end, m, kind, run) {
   const p = pid(sid);
   const st = ps[p] = ps[p] || { t: 0, w: 0 };
   if (!st.s) st.s = pwSealName(String(sid), pwKeys());
   if (Number(st.pe) > 0 && Number(t0) < Number(st.pe)) {
-    run.paced = (run.paced | 0) + 1;
-    console.log('  pass ' + plog(sid) + ' ' + kind + ' ' + m + ': began before the end of the last match he was credited for -- nothing (one match at a time, O1014)');
-    return 0;
+    run.overlap = (run.overlap | 0) + 1;
+    console.log('  pass ' + plog(sid) + ' ' + kind + ' ' + m + ': began before the end of the last match he was credited for -- counted only (overlap, O1014)');
   }
   const got = passPlan.capCredit(st, today, gain, PASS_DAY_CAP);
   st.t = (st.t | 0) + got;
