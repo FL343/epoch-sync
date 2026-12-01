@@ -694,6 +694,19 @@
         }
       }
     },
+    "2026120201": {
+      "pubs": [
+        "2bbebbde192d4a06de7cb8e6f6ee4178577918123eb23153779d8624744ee8dc"
+      ],
+      "sealed": true,
+      "at": "2026-12-01T17:23:36.253Z",
+      "pubInfo": {
+        "2bbebbde192d4a06de7cb8e6f6ee4178577918123eb23153779d8624744ee8dc": {
+          "ch": "ea",
+          "elp": 8
+        }
+      }
+    },
     "dev": {
       "pubs": [
         "f341d48777a90ad4ca0db15deb16824c7162c872fd48fa8c07b9b0458844d835"
