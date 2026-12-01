@@ -37,6 +37,10 @@
 //       the next run seeds and writes; mutant: no seed -> the row shrinks -- caught)
 //   [18] the settle's promotion takes a waiting XP write of his as his row (mutant: the board read instead -> the waiting XP lost)
 //   [19] he owned the game before his first pass match here: nothing added, marked, no more pass XP (mutant: merged anyway)
+//   [20] the cloud audit of segment 101 (W408): PASS_ON off in the playtest / demo job (a fresh load) / the lone lane needs one
+//       account (two accounts, one writer -> not it) / LONE_MULT == BOT_XP.loneMult / Q464 bought after: merged once, then nothing
+//       (mutants: !PT_MODE out / the one-account check out / LONE_MULT 1 / not marked after the merge); and the harness reads the
+//       run-end pulse's minute as one in every whole-run comparison (shape / coreShape: two runs straddling a minute were red)
 const fs = require('fs'), path = require('path');
 const { spawnSync } = require('child_process');
 const H = require('./lib/settle-stub.js');
@@ -111,8 +115,11 @@ const passState = (m) => m.last.state.PASS_XP_FILE || null;
 const passOf = (m, sid) => { const s = passState(m); return s ? (s[v.pid(sid)] || null) : null; };
 const passPosts = (m, sid) => [].concat(...m.rs.map((r) => r.posts.filter((p) => /SetLeaderboardScore/.test(p.url) && /(?:^|&)appid=5049460(&|$)/.test(p.body) && (!sid || new RegExp('steamid=' + sid + '(&|$)').test(p.body)))));
 const passScore = (m, sid) => { const w = passPosts(m, sid); return w.length ? Number(/score=(-?[0-9]+)/.exec(w[w.length - 1].body)[1]) : null; };
+// the run-end pulse (writePulse: score = the unix minute the run ended, details 0xCC): two runs compared here straddle a minute
+//   now and then (often on a loaded machine: the 12-01 full runs) -> its minute read as one, like the state's stamps
+const unpulse = (body) => String(body).replace(/(&score=)[0-9]+(&scoremethod=ForceUpdate&format=json&details=%cc%00%00%00)/i, '$1M$2');
 // the run's posts and state with the stamps read as one (the posts' details too)
-const shape = (m) => J({ posts: m.rs.map((r) => r.posts.map((p) => p.body)), state: H.rawUnclocked(m.last.raw) });
+const shape = (m) => J({ posts: m.rs.map((r) => r.posts.map((p) => unpulse(p.body))), state: H.rawUnclocked(m.last.raw) });
 // ---- mutants (copies beside the job, so their relative requires resolve) ----
 const tmpFiles = [];
 process.on('exit', () => { for (const f of tmpFiles) { try { fs.unlinkSync(f); } catch (e) {} } });
@@ -350,12 +357,12 @@ if (on(12)) {
 const passSets = (r) => r.posts.filter((p) => /SetLeaderboardScore/.test(p.url) && /(?:^|&)appid=5049460(&|$)/.test(p.body));
 // the run's core: every post but the free app's, every state file but the pass state (stamps read as one)
 const coreShape = (m) => J({
-  posts: m.rs.map((r) => r.posts.filter((p) => !/(?:^|&)appid=5049460(&|$)/.test(p.body)).map((p) => p.body)),
+  posts: m.rs.map((r) => r.posts.filter((p) => !/(?:^|&)appid=5049460(&|$)/.test(p.body)).map((p) => unpulse(p.body))),
   state: H.rawUnclocked(Object.fromEntries(Object.keys(m.last.raw).filter((k) => k !== 'PASS_XP_FILE').map((k) => [k, m.last.raw[k]]))),
 });
 // what differs between two runs' cores (the failure detail)
 const coreDiff = (a, b) => {
-  const out = [], core = (r) => ((r || {}).posts || []).filter((p) => !/(?:^|&)appid=5049460(&|$)/.test(p.body)).map((p) => p.body);
+  const out = [], core = (r) => ((r || {}).posts || []).filter((p) => !/(?:^|&)appid=5049460(&|$)/.test(p.body)).map((p) => unpulse(p.body));
   a.rs.forEach((r, i) => { const pa = core(r), pb = core(b.rs[i]); if (J(pa) !== J(pb)) out.push('run ' + i + ' posts: ' + J(pa.filter((x) => pb.indexOf(x) < 0)).slice(0, 300) + ' vs ' + J(pb.filter((x) => pa.indexOf(x) < 0)).slice(0, 300)); });
   for (const k of new Set(Object.keys(a.last.raw).concat(Object.keys(b.last.raw)))) {
     if (k === 'PASS_XP_FILE') continue;
@@ -440,7 +447,7 @@ if (on(15)) {
   const onX = run(SETTLE(t), Object.assign({}, own, THROW, PASS_ON), m0.last.state, null, { claims: [A] });
   T('[15] setup: A has pass XP from the earlier table', !!passOf(m0, A) && (passOf(m0, A).t | 0) > 0);
   T('[15] on, every pass call throwing: exit 0, settled, the core (posts and state) == the switch off', onX.okAll && settled(onX, t.key) && coreShape(onX) === coreShape(off),
-    onX.out.slice(-1500));
+    coreDiff(onX, off) + ' || ' + onX.out.slice(-600));
   T('[15] ... the failures warned (the promotion, the rows), A not promoted', /pass promote .* failed/.test(onX.out) && /pass rows failed|pass board .* not resolved/.test(onX.out) && !(passOf(onX, A) || {}).own);
   const ok = run(SETTLE(t), Object.assign({}, own, PASS_ON), m0.last.state, null, { claims: [A] });
   T('[15] control: nothing throwing -> A promoted (the core differs: that is what the fence kept out)', ok.okAll && !!(passOf(ok, A) || {}).own && coreShape(ok) !== coreShape(off));
@@ -454,7 +461,7 @@ if (on(15)) {
   const boom = ["  const got = passPlan.capCredit(st, today, gain, PASS_DAY_CAP);", "  const got = (() => { throw new Error('boom'); })();"];
   const mB = run(SETTLE(t), PASS_ON, null, vMut([boom], '[15]'));
   const offB = run(SETTLE(t));
-  T('[15] a fault in the friend\'s credit: fenced -> exit 0, the core == off', mB.okAll && settled(mB, t.key) && coreShape(mB) === coreShape(offB), mB.out.slice(-600));
+  T('[15] a fault in the friend\'s credit: fenced -> exit 0, the core == off', mB.okAll && settled(mB, t.key) && coreShape(mB) === coreShape(offB), coreDiff(mB, offB) + ' || ' + mB.out.slice(-300));
   const mBx = run(SETTLE(t), PASS_ON, null, vMut([boom, ["} catch (eP) { passRun.err = (passRun.err | 0) + 1; ghWarn('pass credit ' + c.m + ' failed (' + String((eP && eP.message) || eP).slice(0, 100) + ') -- the match settles without it (O1014)'); }", "} catch (eP) { throw eP; }"]], '[15]'));
   T('[15] mutant (the credit unfenced) -> the run dies -- caught', !mBx.okAll);
   // a quiet run (nothing to settle): A on the claim board, his row waiting (its write failed in the earlier run)
@@ -580,6 +587,54 @@ if (on(19)) {
   T('[19] mutant (the license time not looked at) -> ' + tF + ' merged -- caught', mx.okAll && xpOf(mx, F) === tF);
   const bought = run([[MIN, []]], Object.assign({}, env, { STUB_OWN: J({ [F]: new Date((passOf(m1, F) || {}).fc + 60000).toISOString() }) }), m1.last.state, null, { claims: [F] });
   T('[19] control: bought a minute after his first pass match -> ' + tF + ' merged, marked', bought.okAll && xpOf(bought, F) === tF && (passOf(bought, F) || {}).own === 1, J(passOf(bought, F)));
+}
+
+// ---- [20] the cloud audit of segment 101 (W408): three mutants nothing caught, and Q464 once more ----
+if (on(20)) {
+  const { spawnSync } = require('child_process');
+  // the playtest / demo job never runs the pass (PASS_ON = !PT_MODE && PASS_XP === '1'): read off a fresh load of the job
+  const passOnOf = (file, env) => {
+    const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(require(' + J(file) + ').PASS_ON))'],
+      { env: Object.assign({}, process.env, { STATE_SALT: 's', PT_MODE: '', PASS_XP: '' }, env), encoding: 'utf8' });
+    return String(r.stdout || '').trim() || ('ERR ' + String(r.stderr || '').slice(0, 300));
+  };
+  const pt = passOnOf(H.VALIDATE, { PT_MODE: '1', PASS_XP: '1' }), main = passOnOf(H.VALIDATE, { PASS_XP: '1' }), offD = passOnOf(H.VALIDATE, {});
+  T('[20] PASS_ON: the playtest / demo job with PASS_XP=1 -> false; the main job -> true; unset -> false', pt === 'false' && main === 'true' && offD === 'false', J([pt, main, offD]));
+  const mPt = vMut(['const PASS_ON = !PT_MODE && String', 'const PASS_ON = String'], '[20]');
+  const ptM = mPt ? passOnOf(mPt, { PT_MODE: '1', PASS_XP: '1' }) : 'no mutant';
+  T('[20] mutant (!PT_MODE taken out) -> the playtest job runs the pass -- caught', ptM === 'true', ptM);
+  // the harness: unpulse reads the pulse's minute as one and touches no other post (an XP row with the same score stays as it is)
+  const pb = 'key=k&appid=1&leaderboardid=9&steamid=1&score=29935001&scoremethod=ForceUpdate&format=json&details=%cc%00%00%00%03';
+  const xb = 'key=k&appid=1&leaderboardid=5&steamid=1&score=29935001&scoremethod=ForceUpdate&format=json&details=%ce%00%00%00';
+  T('[20] harness: the pulse\'s minute read as one, nothing else', unpulse(pb) !== pb && unpulse(pb.replace('29935001', '29935002')) === unpulse(pb) && unpulse(xb) === xb);
+  // the lone lane is one account and his friend alone: a room of two accounts where only one wrote is not it (Q316's one voice)
+  const [A, C, F] = SIDS(10400);
+  const t = match(10 | G(0b010), 0x10401, [A, Z, C], [0], { blkAll: PS.encode({ 1: F }, 3) });
+  const steps = SETTLE(t).concat([[45 * MIN, t.all], [MIN, t.all]]);   // C wrote a start: Q121 waits for his result until the match must be over
+  const m = run(steps, PASS_ON);
+  T('[20] two accounts, only A wrote, his block names F: not the lone lane -- F not credited, no x' + PS.LONE_MULT, m.okAll && passOf(m, F) === null && !/lone x/.test(m.out), J([xpOf(m, A), passOf(m, F)]) + m.out.slice(-800));
+  const mx = run(steps, PASS_ON, null, vMut(['  if (acc.length !== 1 || (acc[0] | 0) !== seat || String(ro[seat]) !== w) return false;', '  if ((acc[0] | 0) !== seat || String(ro[seat]) !== w) return false;'], '[20]'));
+  T('[20] mutant (the lone lane not checking one account) -> F credited at x' + PS.LONE_MULT + ' -- caught', mx.okAll && !!passOf(mx, F), J(passOf(mx, F)));
+  // the lone lane's discount is the bot matches' one (the user 11-30: x0.6 like a match against bots); [7] reads PS.LONE_MULT
+  //   for its want, so the number itself is pinned here
+  T('[20] pass-plan LONE_MULT == BOT_XP.loneMult (' + v.BOT_XP.loneMult + ')', PS.LONE_MULT === v.BOT_XP.loneMult && PS.LONE_MULT === 0.6, J([PS.LONE_MULT, v.BOT_XP.loneMult]));
+  const ps1 = psMut(['const LONE_MULT = 0.6;', 'const LONE_MULT = 1;'], '[20]');
+  T('[20] mutant (LONE_MULT 1) -> caught', !!ps1 && ps1.LONE_MULT !== v.BOT_XP.loneMult);
+  // Q464 (the audit's probe): bought after his first pass match -> merged once; named again later -> no more pass XP, nothing
+  //   more merged (the case owned before is [19])
+  const S = SIDS(10410), FF = S[3];
+  const m1 = run(SETTLE(quickTable(0x10411, S)), PASS_ON);
+  const tF = (passOf(m1, FF) || {}).t | 0;
+  const env = Object.assign({ PASS_CLAIM_LB: 'pass_claims', STUB_OWN: J({ [FF]: new Date((passOf(m1, FF) || {}).fc + 60000).toISOString() }) }, PASS_ON);
+  const b1 = run([[MIN, []]], env, m1.last.state, null, { claims: [FF] });
+  const t2 = quickTable(0x10412, SIDS(10415).slice(0, 3).concat([FF]));
+  const b2 = run(SETTLE(t2).concat([[24 * 60 * MIN, []]]), env, b1.last.state, null, { claims: [FF], xp0: { [FF]: xpOf(b1, FF) } });
+  T('[20] Q464: bought after -> ' + tF + ' merged once; a later table naming him -> no more pass XP, his XP row not moved again',
+    tF > 0 && xpOf(b1, FF) === tF && b2.okAll && settled(b2, t2.key) && (passOf(b2, FF) || {}).t === tF && xpPosts(b2, FF).length === 0, J([xpOf(b1, FF), passOf(b2, FF), xpPosts(b2, FF).length]));
+  const mq = vMut(['      st.mg = st.t | 0;\n      st.own = 1;\n      run.promoted', '      st.mg = st.t | 0;\n      run.promoted'], '[20]');
+  const q1 = run([[MIN, []]], env, m1.last.state, mq, { claims: [FF] });
+  const q2 = run(SETTLE(t2).concat([[24 * 60 * MIN, []]]), env, q1.last.state, mq, { claims: [FF], xp0: { [FF]: xpOf(q1, FF) } });
+  T('[20] mutant (not marked after the merge) -> the later table credits him again -- caught', q1.okAll && q2.okAll && (passOf(q2, FF) || {}).t > tF, J([passOf(q1, FF), passOf(q2, FF)]));
 }
 
 console.log(failN ? ('\npass-xp: FAIL x' + failN) : '\npass-xp: all ok');
