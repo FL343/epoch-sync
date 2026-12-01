@@ -232,6 +232,14 @@ jobs:
           #   test/channel-workflows.js allows it here only, as '1'; test/leave-ladder.js [W] pins the line, [4] runs this step's
           #   leaver lines with it through the real main().
           LEAVER_EASE: '1'
+          # O1014 the friend's pass (companion mvp/FRIEND_PASS_PLAN.md section 3.6; pass-plan.js): a record's remote guest block
+          #   names the friend at a guest seat -- his XP goes to pass-xp.json and his row on the free app's pass_xp board, a friends'
+          #   room counts the friends it names among its players, the promotion merges his pass XP once when he owns the game.
+          #   Main channel only (PASS_ON = !PT_MODE && PASS_XP === '1'). Pushed on its own (the companion's launch runbook S2),
+          #   before the client switch pass-online opens: with this line absent a friends' room with a guest seat is held.
+          #   Off = delete this line: every record settles as before O1014; pass-xp.json and the rows already written stay as
+          #   they are and are read again if it comes back on. test/channel-workflows.js allows it here only, as '1'.
+          PASS_XP: '1'
         run: node validate.js
       - name: persist
         id: persist

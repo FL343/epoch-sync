@@ -87,6 +87,13 @@ console.log('-- reconcile twins --');
       const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && d.files.indexOf(f) < 0 && re.test(read(f)));
       T('leaver knob ' + k + ' on no other workflow (allowed: ' + d.files.join(', ') + ')', elsewhere.length === 0, elsewhere.join(','));
     }
+    // O1014 PASS_XP (the friend's pass): main channel only -> validate.yml only, and only as '1' there (absent = off; PASS_ON
+    //   = !PT_MODE && PASS_XP === '1', so the twins could not turn it on anyway -- kept off them so nobody reads it as on)
+    if ('PASS_XP' in vRun) T("validate.yml: PASS_XP well-formed ('1')", vRun.PASS_XP === "'1'", vRun.PASS_XP);
+    {
+      const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && /\bPASS_XP\b/.test(read(f)));
+      T('PASS_XP on no other workflow (allowed: validate.yml)', elsewhere.length === 0, elsewhere.join(','));
+    }
     // O777: the launch week is one window -- the XP pin and the easy fine end at the same instant (both or neither)
     T('validate.yml: LEAVER_XP_RECORD_ONLY_UNTIL and LEAVER_LP_EASY_UNTIL name the same instant (both or neither)',
       vRun.LEAVER_XP_RECORD_ONLY_UNTIL === vRun.LEAVER_LP_EASY_UNTIL && (vRun.LEAVER_LP_EASY == null) === (vRun.LEAVER_LP_EASY_UNTIL == null),
