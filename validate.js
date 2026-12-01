@@ -2735,10 +2735,16 @@ function passCreditMatch(ps, g, c, matchType, scores, rankOf, today, progFrac, t
 }
 // a friends' room (PASS_ON): { guests: the guest seats whose main is at this settle, lone: the passLone lane } for creditXpPrivate,
 //   or null (off, no guest, or Q316's one-voice settle -- that one stays as it was: one voice cannot rank its table)
-function passPrivateOf(c, guests) {
+function passPrivateOf(c, guests, run) {
   if (!PASS_ON || !(c.passLone || ((guests || []).length && !c.pvLone))) return null;
   const named = passSeatsOf(c.g, !!c.passLone);   // only a guest seat the room names is a player of it (the review of 12-01)
-  return { guests: (guests || []).map((x) => x.seat | 0).filter((s) => named[s] != null), lone: !!c.passLone };
+  const seats = (guests || []).map((x) => x.seat | 0);
+  //   unnamed = a guest seat nobody names whose main wrote here: out of N, the room settles all the same (the ruling of 12-01 10:0x);
+  //   counted on run ('pass: unnamed N') with the room's line. One whose main wrote nothing is no player of the settle either way
+  //   (not counted). Called once per settled room (the settle's private branch).
+  const unnamed = seats.filter((s) => named[s] == null && (c.g || []).some((r) => (r.d[5] | 0) === s - 1));
+  if (run && unnamed.length) { run.unnamed = (run.unnamed | 0) + unnamed.length; console.log('  pass ' + c.m + ': guest seat ' + unnamed.join(',') + ' named by nobody (its main wrote here) -- out of N, the room settles (O1014)'); }
+  return { guests: seats.filter((s) => named[s] != null), lone: !!c.passLone, unnamed };
 }
 // the pass friends of a settled friends' room: gRaw = creditXpPrivate's raw gains of the guest seats; each friend the writers' vote
 //   names (the passLone lane: its one writer) gets raw x his own level boost (passCredit)
@@ -3775,22 +3781,12 @@ function sanityFlags(g) {
       }
       if (off) { out.push('guest-pair'); break; }
     }
-    // O1014 (the coordinator's review of 12-01): in a friends' room a guest seat is a player of the room (N and the places run
-    //   over it, creditXpPrivateWith), so it must be a friend the room names (passSeatsOf: the writers' vote and his main's own
-    //   record) -- else two colluding writers could seat a ghost guest last and share its place's XP. A room of two writers or
-    //   more (or the passLone lane) with a guest seat nobody named is held like any friends' room with a guest seat before
-    //   O1014 ('guest-mask': the host's header, nobody flagged). One writer alone off the passLone lane (Q316's one voice) puts no
-    //   guest in N: not judged here.
-    if (pvGuests && !out.includes('guest-mask') && !out.includes('guest-range') && !out.includes('guest-pair')) {
-      const lone = new Set(g.map((r) => String(r.steamID))).size < 2;
-      if (!lone || passLoneShape(g)) {
-        const named = passSeatsOf(g, lone);
-        //   only a guest seat whose main wrote here (a record from the seat before it): one whose main did not is no player of this
-        //   settle (creditXpPrivateWith leaves it out of N), and holding the room for it would hold its writers for good (the
-        //   advisor's review of 12-01: a friends' room has no maturity void)
-        for (let s = 1; s < pc; s++) if (((guestMask >> s) & 1) && named[s] == null && g.some((r) => (r.d[5] | 0) === s - 1)) { out.push('guest-mask'); break; }
-      }
-    }
+    // O1014: a friends' room with a guest seat nobody names (passSeatsOf: the writers' vote and his main's own record) is not held
+    //   here -- the seat is no player of the room (passPrivateOf leaves it out of N and the places; counted, 'pass: unnamed N')
+    //   and the room settles (the coordinator's ruling of 12-01 10:0x, decision 10: its main's cold rejoin lost the pass field, or
+    //   the host dropped a bad pass seat [the game's passDropBad] -- honest writers, and a friends' room has no maturity void).
+    //   Zero-sum all the same: colluding writers can only keep a guest out of N, never mint XP. With the switch off such a room is
+    //   held as ever ('guest-mask' above: code 10 carries no guest seat).
   }
   let scoreCap = SANITY.SCORE_CAP, scoreFloor = SANITY.SCORE_FLOOR;
   if (isTeamMt(base)) {
@@ -17750,7 +17746,7 @@ async function main() {
       }
       if (writerPaced(c.m, writerSids, pendP.t0, reqMsP)) continue;   // one match at a time per account
       countDay();
-      const pvG = passPrivateOf(c, guests);   // O1014 (PASS_ON): the guest seats in the room's vote / the passLone lane; null = as ever
+      const pvG = passPrivateOf(c, guests, passRun);   // O1014 (PASS_ON): the guest seats in the room's vote / the passLone lane; null = as ever
       if (xpId && pvG) { const gRaw = creditXpPrivateWith(g, rankOf, lvP, xp, changedXp, xpState, today, spSet, pvG); try { passCreditPrivate(passState, g, c, gRaw, today, pendP.t0 || nowMs, lvP, passRun); } catch (eP) { passRun.err = (passRun.err | 0) + 1; ghWarn('pass credit ' + c.m + ' failed (' + String((eP && eP.message) || eP).slice(0, 100) + ') -- the room settles without it (O1014)'); } }
       else if (xpId) creditXpPrivate(g, rankOf, lvP, xp, changedXp, xpState, today, spSet);
       if (xpId) creditCareerMatch(g, matchType, rankOf, xpState, careerTouched);   // 5.4a career: games + time, no W/L (user 09-05)

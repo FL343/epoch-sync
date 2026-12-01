@@ -25,8 +25,10 @@
 // The coordinator's review of 12-01:
 //   [13] the guest's main must name the friend himself: the two others naming him while the main abstains (or names another) ->
 //       nothing (mutant: the main's check taken out -> credited)
-//   [14] a friends' room: only a named guest seat plays -- one with an unnamed guest seat is held (on == off, posts and state); a
-//       room of two accounts and no guest: on == off (mutant: the hold taken out -> the ghost guest's room settles)
+//   [14] a friends' room: only a named guest seat plays -- one with an unnamed guest seat settles without it (the ruling of 12-01
+//       10:0x): out of N, its writers get what a room without that seat gives (the ghost seated last pays nobody), counted
+//       'pass: unnamed N'; with the switch off the same room is held as ever (on != off there, by design); a room of two accounts
+//       and no guest: on == off (mutants: the unnamed seat in N / every guest room held / not counted)
 //   [15] every network call of the pass throws (ownership, the claim board, the free app's board): the run ends 0 and every core
 //       write and state file is the run without the pass; a quiet run too (mutants: a fence taken out -> the run dies)
 //   [16] the rows: at most PASS_WRITES_PER_RUN a run (the rest next run), a failed write waits (10 min, doubling), a row failing
@@ -389,19 +391,32 @@ if (on(14)) {
   const two = match(10, 0x10271, [A, C], [0, 1]);
   const offT = run(SETTLE(two)), onT = run(SETTLE(two), PASS_ON);
   T('[14] two accounts, no guest: settles, on == off (posts and state)', offT.okAll && settled(offT, two.key) && onT.okAll && shape(onT) === shape(offT));
-  const ghost = match(10 | G(0b010), 0x10272, [A, Z, C], [0, 2], { blkAll: [] });
-  const offG = run(SETTLE(ghost)), onG = run(SETTLE(ghost), PASS_ON);
-  T('[14] two accounts + a guest seat nobody names: held, on == off (posts and state)', onG.okAll && offG.okAll && !settled(onG, ghost.key) && xpOf(onG, A) == null && shape(onG) === shape(offG),
-    onG.out.slice(-800));
-  const half = match(10 | G(0b010), 0x10273, [A, Z, C], [0, 2], { blkAll: null, blk: { 2: PS.encode({ 1: F }, 3) } });
+  // the ghost guest seated last (the collusion case: a bigger N would pay the writers its place); the room without that seat = the
+  //   yardstick (A first, C second in both)
+  const ghost = match(10 | G(0b010), 0x10272, [A, Z, C], [0, 2], { blkAll: [], sc: [6000, 1000, 4000] });
+  const bare = match(10, 0x10276, [A, C], [0, 1], { sc: [6000, 4000] });
+  const offG = run(SETTLE(ghost)), onG = run(SETTLE(ghost), PASS_ON), onB = run(SETTLE(bare), PASS_ON);
+  const sumOf = (m) => (xpOf(m, A) | 0) + (xpOf(m, C) | 0);
+  T('[14] switch off: two accounts + a guest seat -> held as ever (as live)', offG.okAll && !settled(offG, ghost.key) && xpOf(offG, A) == null && xpOf(offG, C) == null, offG.out.slice(-600));
+  T('[14] switch on: a guest seat nobody names -> the room settles, the seat out of N: A / C get what the room without it gives, nobody else',
+    onG.okAll && settled(onG, ghost.key) && onB.okAll && settled(onB, bare.key) && xpOf(onG, A) > 0 && xpOf(onG, A) === xpOf(onB, A) && xpOf(onG, C) === xpOf(onB, C)
+      && sumOf(onG) === sumOf(onB) && passState(onG) === null && passPosts(onG).length === 0,
+    J([xpOf(onG, A), xpOf(onG, C), xpOf(onB, A), xpOf(onB, C)]) + onG.out.slice(-800));
+  T('[14] counted: \'pass: unnamed 1\' and the room\'s line', /pass: .*unnamed 1/.test(onG.out) && /guest seat 1 named by nobody/.test(onG.out), onG.out.slice(-600));
+  const half = match(10 | G(0b010), 0x10273, [A, Z, C], [0, 2], { blkAll: null, blk: { 2: PS.encode({ 1: F }, 3) }, sc: [6000, 1000, 4000] });
   const onH = run(SETTLE(half), PASS_ON);
-  T('[14] the guest named by C only (not his main A): held, nobody credited', onH.okAll && !settled(onH, half.key) && xpOf(onH, A) == null && passState(onH) === null);
+  T('[14] the guest named by C only (not his main A): settles without the seat, F not credited',
+    onH.okAll && settled(onH, half.key) && xpOf(onH, A) === xpOf(onB, A) && xpOf(onH, C) === xpOf(onB, C) && passOf(onH, F) === null && /unnamed 1/.test(onH.out), J([xpOf(onH, A), xpOf(onH, C)]));
   const named = match(10 | G(0b010), 0x10274, [A, Z, C], [0, 2], { blkAll: PS.encode({ 1: F }, 3) });
   const onN = run(SETTLE(named), PASS_ON);
-  T('[14] control: named by both writers and his main -> settles, the friend credited', onN.okAll && settled(onN, named.key) && !!passOf(onN, F));
-  const HOLD = "        for (let s = 1; s < pc; s++) if (((guestMask >> s) & 1) && named[s] == null && g.some((r) => (r.d[5] | 0) === s - 1)) { out.push('guest-mask'); break; }\n";
-  const mx = run(SETTLE(ghost), PASS_ON, null, vMut([HOLD, ''], '[14]'));
-  T('[14] mutant (the hold taken out) -> the ghost guest\'s room settles -- caught', mx.okAll && settled(mx, ghost.key), mx.out.slice(-600));
+  T('[14] control: named by both writers and his main -> settles, the friend credited, nothing counted', onN.okAll && settled(onN, named.key) && !!passOf(onN, F) && !/unnamed/.test(onN.out));
+  const IN_N = "  return { guests: seats.filter((s) => named[s] != null), lone: !!c.passLone, unnamed };\n";
+  const mx = run(SETTLE(ghost), PASS_ON, null, vMut([IN_N, "  return { guests: seats, lone: !!c.passLone, unnamed };\n"], '[14]'));
+  T('[14] mutant (the unnamed seat in N) -> the writers take the ghost\'s place -- caught', mx.okAll && settled(mx, ghost.key) && sumOf(mx) > sumOf(onB), J([xpOf(mx, A), xpOf(mx, C)]));
+  const mh = run(SETTLE(ghost), PASS_ON, null, vMut(['    const pvGuests = PASS_ON && base === PRIVATE_XP.MT;\n', '    const pvGuests = false;\n'], '[14]'));
+  T('[14] mutant (every friends\' room with a guest held, as off) -> caught', mh.okAll && !settled(mh, ghost.key));
+  const mc = run(SETTLE(ghost), PASS_ON, null, vMut(["  if (run && unnamed.length) { run.unnamed = (run.unnamed | 0) + unnamed.length;", "  if (false) { run.unnamed = (run.unnamed | 0) + unnamed.length;"], '[14]'));
+  T('[14] mutant (not counted) -> caught', mc.okAll && !/unnamed 1/.test(mc.out));
   // the advisor's case (12-01): the guest's main never wrote a result -- the guest is no player of the settle, the room's two writers
   //   settle as before (holding it would hold them for good: a friends' room has no maturity void)
   const [D] = SIDS(10275);
@@ -410,8 +425,7 @@ if (on(14)) {
   const onA = run(awaySteps, PASS_ON);
   T('[14] the guest\'s main wrote no result: C and D settle (the guest out of N), the friend not credited', onA.okAll && settled(onA, away.key) && xpOf(onA, C) > 0 && xpOf(onA, D) > 0 && xpOf(onA, A) == null && passOf(onA, F) === null,
     onA.out.slice(-800));
-  const mA = run(awaySteps, PASS_ON, null, vMut([HOLD, "        for (let s = 1; s < pc; s++) if (((guestMask >> s) & 1) && named[s] == null) { out.push('guest-mask'); break; }\n"], '[14]'));
-  T('[14] mutant (held whoever wrote) -> C and D held for good -- caught', mA.okAll && !settled(mA, away.key));
+  T('[14] the guest\'s main wrote no result: not counted as unnamed', !/unnamed/.test(onA.out));
 }
 
 // ---- [15] every network call of the pass throws: the core of the run as without the pass ----
