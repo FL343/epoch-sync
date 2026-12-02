@@ -144,14 +144,30 @@ const F = V.SEASON_FINAL, KR = '1234_5678_2', KQ = '1234_5679_1';   // a ranked 
     ['an unsettled ranked key at the 4 h cap', fin(C1 + F.CAP_MS, { ['~' + KR]: note(C1 - 10 * MIN) }), true],
     ['next season open', fin(O1, {}), false],
   ];
+  // the competitive endless runs (the chain memory's hist: [runId, depth, firstSeen, settled, d, T, lastSeen, fl, seed])
+  const run = (first, last, settled) => [0xE1152, 30, first, settled ? 2 : 0, 0, 0, last, 0, 7];
+  const finE = (now, hist) => V.seasonFinalAt(now, {}, () => false, TAB, hist);
+  const casesE = [
+    ['an unsettled competitive endless run of season 0 begun before the close, last segment after it', finE(at, { 'p|solo|0': { runs: [run(C1 - 30 * MIN, C1 + 20 * MIN, false)] } }), false],
+    ['... settled', finE(at, { 'p|solo|0': { runs: [run(C1 - 30 * MIN, C1 + 20 * MIN, true)] } }), true],
+    ['... a run of another season', finE(at, { 'p|solo|1': { runs: [run(C1 - 30 * MIN, C1 + 20 * MIN, false)] } }), true],
+    ['... first seen past the grace', finE(at, { 'p|solo|0': { runs: [run(C1 + 61 * MIN, C1 + 70 * MIN, false)] } }), true],
+    ['... last seen before the look-back (an old idle run)', finE(at, { 'p|duo|0': { runs: [run(C1 - 200 * MIN, C1 - 100 * MIN, false)] } }), true],
+    ['... at the 4 h cap', finE(C1 + F.CAP_MS, { 'p|solo|0': { runs: [run(C1 - 30 * MIN, C1 + 20 * MIN, false)] } }), true],
+  ];
+  cases.push(...casesE);
   const wrong = cases.filter(([, r, want]) => r.final !== want).map(([n, r]) => n + ' ' + J(r));
   T('[8] seasonFinalAt: ' + cases.map((c) => c[0] + ' -> ' + c[2]).join(' / '), !wrong.length, wrong.join(' | '));
   T('[8] the tail carries it only in the break (an open season never reads final)', V.seasonPulseTail(at, 1000, TAB, true)[8] === 1 && V.seasonPulseTail(C1 - 1, 1000, TAB, true)[8] === 0 && V.seasonPulseTail(at, 1000, TAB, false)[8] === 0);
   const runF = (files, script) => H.runCron(H.shardBoards([], base()), files, { LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 150 * MIN) }, script, 'season-clock');
   const held = runF({ STARTS_FILE: { ['~' + KR]: note(C1 - 10 * MIN) } }), done = runF({ STARTS_FILE: { ['~' + KR]: note(C1 - 10 * MIN) }, PROCESSED_FILE: [KR] });
   T('[8] the real main() 2.5 h after the close: an unsettled ranked key first seen before the close holds the standings (final 0, the log names it); settled, final 1',
-    held.code === 0 && done.code === 0 && tailOf(pulseOf(held))[8] === 0 && /season close: 1 ranked versus match\(es\) first seen before the close still unsettled -- standings not final yet: 1234_5678_2/.test(held.out)
+    held.code === 0 && done.code === 0 && tailOf(pulseOf(held))[8] === 0 && /season close: 1 ranked versus match\(es\) \/ competitive endless run\(s\) begun before the close still unsettled -- standings not final yet: 1234_5678_2/.test(held.out)
     && tailOf(pulseOf(done))[8] === 1 && /, season 0 closed, final \(close /.test(done.out), J([tailOf(pulseOf(held)), tailOf(pulseOf(done))]) + ' / ' + held.out.slice(-300));
+  // an unsettled competitive endless run in the chain memory the run carries (SOLO_FILE): it holds the standings too
+  const heldE = runF({ SOLO_FILE: { runs: {}, wait: {}, ms: {}, held: {}, hist: { 'p0|solo|0': { best: [0, 0], runs: [run(C1 - 30 * MIN, C1 + 20 * MIN, false)], old: [], t: C1 + 20 * MIN } } } });
+  T('[8] ... a competitive endless run of season 0 begun before the close, not settled, in the chain memory: final 0, the log names it (e + its id)',
+    heldE.code === 0 && tailOf(pulseOf(heldE))[8] === 0 && /begun before the close still unsettled -- standings not final yet: [^\n]*\be(e1152)\b/.test(heldE.out), J(tailOf(pulseOf(heldE))) + ' / ' + heldE.out.slice(-300));
 }
 // ---- [7] mutations ----
 const ROOT = H.ROOT.replace(/\\/g, '/');
@@ -183,6 +199,10 @@ caught('the final not waiting for the unsettled keys', '    if (!settled(m)) wai
   (mu) => mu.mod().seasonFinalAt(C1 + F.AFTER_MS, { ['~' + KR]: { t0: C1 - 10 * MIN } }, () => false, TAB).final === true);
 caught('no cap (a key whose results never come holds the standings for good)', 'return { final: !waiting.length || nowMs >= p.close + SEASON_FINAL.CAP_MS, waiting };', 'return { final: !waiting.length, waiting };',
   (mu) => mu.mod().seasonFinalAt(C1 + F.CAP_MS, { ['~' + KR]: { t0: C1 - 10 * MIN } }, () => false, TAB).final === false);
+caught('the final not waiting for the competitive endless runs', "if (Number(r[2]) < p.close + SEASON_FINAL.GRACE_MS && Number(r[6]) >= p.close - SEASON_FINAL.LOOK_MS) waiting.push('e' + ((r[0] >>> 0).toString(16)));", '',
+  (mu) => mu.mod().seasonFinalAt(C1 + F.AFTER_MS, {}, () => false, TAB, { 'p|solo|0': { runs: [[1, 30, C1 - 30 * MIN, 0, 0, 0, C1 + 20 * MIN, 0, 7]] } }).final === true);
+caught('the endless runs read from the chain memory nowhere (the pulse passes none)', '(() => { try { return loadSolo().hist || {}; } catch (e) { return {}; } })()', '{}',
+  (mu) => { const r = H.runCron(H.shardBoards([], base()), { SOLO_FILE: { runs: {}, wait: {}, ms: {}, held: {}, hist: { 'p0|solo|0': { best: [0, 0], runs: [[0xE1152, 30, C1 - 30 * MIN, 0, 0, 0, C1 + 20 * MIN, 0, 7]], old: [], t: C1 + 20 * MIN } } } }, { LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 150 * MIN) }, mu.path, 'season-clock'); return tailOf(pulseOf(r))[8] === 1; });
 
 console.log(failN ? ('season-clock: ' + failN + ' FAIL') : 'season-clock: all ok');
 process.exit(failN ? 1 : 0);

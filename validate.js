@@ -6269,7 +6269,12 @@ function seasonCloseNear(nowMs, rows) { return (Array.isArray(rows) ? rows : SEA
 // the quick code of a ranked one: base 2 / 4 / 6 / 9 -> 1 / 3 / 5 / 8, the ranked-seat mask (bits 11-16) cleared; the party and
 //   guest bits stay (a quick code keeps its own)
 function quickOfMt(mt) { const q = { 2: 1, 4: 3, 6: 5, 9: 8 }[baseMt(mt)]; return ((q != null ? (((mt | 0) & ~0xF) | q) : (mt | 0)) & ~(0x3F << 11)); }
-function seasonFinalAt(nowMs, notes, settled, rows) {
+// elpHist (optional): the endless chain memory's hist (endless-solo.json, 'pid|fam|season' -> { runs: [[runId, depth, firstSeenMs,
+//   settled, .., lastSeenMs, ..]] }) -- a competitive endless run of the closed season first seen before the close + grace, its last
+//   segment after close - LOOK, not yet settled, holds the standings too ('e' + runId); the coordinator 12-02 16:5x: the final waits
+//   for both boards, the 4 h cap holds for both, a run settling after the final still settles (the rewards read the boards as they
+//   stand when the next season opens).
+function seasonFinalAt(nowMs, notes, settled, rows, elpHist) {
   const p = seasonPhaseAt(nowMs, rows);
   if (p.open || p.close == null || nowMs < p.close + SEASON_FINAL.AFTER_MS) return { final: false, waiting: [] };
   const waiting = [];
@@ -6278,6 +6283,14 @@ function seasonFinalAt(nowMs, notes, settled, rows) {
     const m = k.slice(1), t0 = Number(notes[k] && notes[k].t0);
     if (!anyAppliesLp(String(m).split('_')[2] | 0) || !(t0 >= p.close - SEASON_FINAL.LOOK_MS && t0 < p.close + SEASON_FINAL.GRACE_MS)) continue;
     if (!settled(m)) waiting.push(m);
+  }
+  for (const k of Object.keys(elpHist || {})) {
+    if ((Number(String(k).slice(String(k).lastIndexOf('|') + 1)) | 0) !== p.id) continue;
+    const runs = (elpHist[k] && Array.isArray(elpHist[k].runs)) ? elpHist[k].runs : [];
+    for (const r of runs) {
+      if (!Array.isArray(r) || r[3]) continue;
+      if (Number(r[2]) < p.close + SEASON_FINAL.GRACE_MS && Number(r[6]) >= p.close - SEASON_FINAL.LOOK_MS) waiting.push('e' + ((r[0] >>> 0).toString(16)));
+    }
   }
   return { final: !waiting.length || nowMs >= p.close + SEASON_FINAL.CAP_MS, waiting };
 }
@@ -13826,8 +13839,9 @@ async function main() {
     if (!id) { ghWarn('cron pulse: board ' + name + ' unresolved -- not written'); RUN.pulse = 'no board'; return; }
     const minute = Math.floor(Date.now() / 60000);
     // O1152: the closed season's standings final? (seasonFinalAt: the ranked versus keys first seen before the close, settled)
-    const sFin = PT_MODE ? { final: false, waiting: [] } : seasonFinalAt(seasonNowMs(), startsPending, (m) => processed.has(m));
-    if (sFin.waiting.length) console.log('season close: ' + sFin.waiting.length + ' ranked versus match(es) first seen before the close still unsettled' + (sFin.final ? ' -- final anyway (the cap)' : ' -- standings not final yet') + ': ' + sFin.waiting.slice(0, 8).join(' ') + ' (O1152)');
+    //   (+ the competitive endless runs of the closed season, off the chain memory as this run saved it)
+    const sFin = PT_MODE ? { final: false, waiting: [] } : seasonFinalAt(seasonNowMs(), startsPending, (m) => processed.has(m), null, (() => { try { return loadSolo().hist || {}; } catch (e) { return {}; } })());
+    if (sFin.waiting.length) console.log('season close: ' + sFin.waiting.length + ' ranked versus match(es) / competitive endless run(s) begun before the close still unsettled' + (sFin.final ? ' -- final anyway (the cap)' : ' -- standings not final yet') + ': ' + sFin.waiting.slice(0, 8).join(' ') + ' (O1152)');
     const r = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: id, steamid: carrier, score: minute, scoremethod: 'ForceUpdate', format: 'json' }, pulseDetails((RULES_CFG.bad || PT_MODE) ? null : RULES_CFG).concat(PT_MODE ? [] : seasonPulseTail(seasonNowMs(), 1000, null, sFin.final)));   // O989: + the rules-cfg in force (none while the file is unusable: couch matches wait; none on the playtest / demo job: no build of theirs seats a guest)
     const ok = r.ok && !(r.json && r.json.result && r.json.result.result && r.json.result.result !== 1);
     if (ok) { RUN.pulse = String(minute); console.log('cron pulse: ' + name + ' = minute ' + minute + ', rules ' + RULES_VER + ((!RULES_CFG.bad && RULES_CFG.rev) ? ', rules-cfg rev ' + RULES_CFG.rev : '') + (PT_MODE ? '' : (() => { const p = seasonPhaseAt(seasonNowMs()); return ', season ' + p.id + (p.open ? '' : ' closed') + (sFin.final ? ', final' : '') + (p.close != null ? ' (close ' + new Date(p.close).toISOString() + ')' : ''); })())); }
