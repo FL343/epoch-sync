@@ -6187,14 +6187,69 @@ const LP_LB = process.env.LP_LB;
 //   a real instant here AND in the client table (lockstep-pinned), shipped with a version gate (the old package's table still
 //   holds the old instant).
 const SEASON_UNSCHEDULED = Date.UTC(2099, 0, 1);
+// O1152 (companion KNIFE_O1152_SEASON_PLAN sections 3.1 / 3.11 / 4.1; the user, 2026-12-01: "stop the ranked settles at noon,
+//   no ranked after the close, the new season opens in the evening"): every row is one season turn -- start = season `id`
+//   opens, prevClose = season `id - 1` closes. From prevClose to start the season before is CLOSED (the break): the season id
+//   stays `id - 1` (its boards, its rules) until start, the matches begun before the close still settle into it. So season 0
+//   needs no row of its own (its close rides row 1), and a season without a next row (or whose next row is not scheduled) has
+//   no close. A row is scheduled as a pair: both instants under SEASON_UNSCHEDULED or neither (seasonTableOk).
+//   The client mirrors the rows (ranked-config SEASONS.TABLE: startUtc / closePrevUtc, lockstep-pinned) and follows the
+//   job's own reading on its pulse row (seasonPulseTail below), the package table only as its fallback.
 const SEASONS = [
-  { id: 1, start: SEASON_UNSCHEDULED },      // season 1: not scheduled (was 2026-12-01)
-  { id: 2, start: Date.UTC(2099, 3, 1) },    // quarterly boundaries from there on
+  { id: 1, start: SEASON_UNSCHEDULED, prevClose: SEASON_UNSCHEDULED },      // season 1: not scheduled (was 2026-12-01)
+  { id: 2, start: Date.UTC(2099, 3, 1), prevClose: Date.UTC(2099, 3, 1) },  // quarterly boundaries from there on
 ];
+// a usable season table: ids 1, 2, .. in order; every row's prevClose <= start, both scheduled or both not; a season opens
+//   before it closes (row k's start < row k+1's prevClose); a scheduled row never follows an unscheduled one
+function seasonTableOk(rows) {
+  if (!Array.isArray(rows) || !rows.length) return false;
+  let prev = null;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r.id !== i + 1 || !Number.isFinite(r.start) || !Number.isFinite(r.prevClose) || r.prevClose > r.start) return false;
+    if ((r.start >= SEASON_UNSCHEDULED) !== (r.prevClose >= SEASON_UNSCHEDULED)) return false;
+    if (prev && prev.start >= SEASON_UNSCHEDULED && r.start < SEASON_UNSCHEDULED) return false;
+    if (prev && r.start < SEASON_UNSCHEDULED && !(prev.start < r.prevClose)) return false;
+    prev = r;
+  }
+  return true;
+}
+// SEASON_TABLE (O1152 drill, section 5 step 5 of the plan): a JSON table [{ id, start, prevClose }] (ISO instants) that replaces
+//   SEASONS -- read only by a sandbox run (a test shard prefix: the _test boards, cron_pulse_test), never by the live job; an
+//   unusable table warns and the built-in one stays.
+(function seasonTableEnv() {
+  const raw = process.env.SEASON_TABLE;
+  if (!raw) return;
+  if (!sandboxOn()) { ghWarn('SEASON_TABLE ignored: only a sandbox run (test shard prefix) reads it'); return; }
+  let rows = null;
+  try { rows = JSON.parse(raw).map((r) => ({ id: r.id, start: Date.parse(r.start), prevClose: Date.parse(r.prevClose) })); } catch (e) { rows = null; }
+  if (!seasonTableOk(rows)) { ghWarn('SEASON_TABLE unusable (ids 1.. in order, prevClose <= start, a season opens before it closes) -- the built-in table stays'); return; }
+  SEASONS.splice(0, SEASONS.length, ...rows);
+  console.log('season table (sandbox SEASON_TABLE): ' + rows.map((r) => r.id + ' close ' + new Date(r.prevClose).toISOString() + ' open ' + new Date(r.start).toISOString()).join(' | '));
+})();
 // SEASON_NOW: ISO override of "now" for the season clock (synthetic e2e only; production unset).
 const SEASON_NOW_MS = process.env.SEASON_NOW ? Date.parse(process.env.SEASON_NOW) : null;
 function seasonNowMs() { return (SEASON_NOW_MS != null && isFinite(SEASON_NOW_MS)) ? SEASON_NOW_MS : Date.now(); }
-function seasonAt(nowMs) { let id = 0; for (const s of SEASONS) if (nowMs >= s.start) id = s.id; return id; }
+function seasonAt(nowMs, rows) { let id = 0; for (const s of (rows || SEASONS)) if (nowMs >= s.start) id = s.id; return id; }
+// O1152: the season clock's reading at nowMs -- { id, open, close, nextId, nextOpen }: id = seasonAt; close = the instant the
+//   season `id` closes (null = not scheduled); open = false from that instant on (the break; the id stays until the next start);
+//   nextId / nextOpen = the next season and the instant it opens (0 / null = not scheduled)
+function seasonPhaseAt(nowMs, rows) {
+  const t = rows || SEASONS, id = seasonAt(nowMs, t), n = t.find((s) => s.id === id + 1) || null;
+  const next = (n && n.start < SEASON_UNSCHEDULED && n.prevClose < SEASON_UNSCHEDULED) ? n : null;
+  const close = next ? next.prevClose : null;
+  return { id, open: !(close != null && nowMs >= close), close, nextId: next ? next.id : 0, nextOpen: next ? next.start : null };
+}
+// O1152: the season part of the pulse row (writePulse): [PULSE_SEASON, 1, id, open (1 / 0), close (unix minute, 0 = none),
+//   nextId, nextOpen (unix minute, 0 = none), rush (the points multiplier in force x 1000; 1000 = none)]. PULSE_SEASON is over
+//   1000 on purpose: every number of the rules-cfg part before it is a per mille, a revision (<= 127) or PULSE_CFG, so a reader
+//   finds the part by the first number equal to it from index 2 on -- whatever the rules-cfg part holds or whether it is there.
+//   A build before O1152 reads the first two numbers (and the cfg of indexes 2..7) only: the part is past them.
+const PULSE_SEASON = 0x5EA5, PULSE_SEASON_VER = 1;
+function seasonPulseTail(nowMs, rushPm, rows) {
+  const p = seasonPhaseAt(nowMs, rows), min = (ms) => (ms == null ? 0 : Math.floor(ms / 60000));
+  return [PULSE_SEASON, PULSE_SEASON_VER, p.id, p.open ? 1 : 0, min(p.close), p.nextId, min(p.nextOpen), Math.max(1000, Math.min(2000, Math.round(Number(rushPm) || 1000)))];
+}
 function seasonBoardName(base, id) { return (id | 0) >= 1 ? base + '_s' + (id | 0) : String(base); }
 // Find-or-create a trusted-writes board by name. Idempotent (same name always returns the same
 // id) and immune to the listing-generation lag that can hide a fresh board from
@@ -13696,6 +13751,8 @@ async function main() {
   //   One row on its own board per channel app id (a sandbox run: cron_pulse_test): score = the unix minute this run reached its
   //   end -- every successful exit writes it, a run that fails before writes nothing -- and details [0xCC, RULES_VER] (O989: + the
   //   rules-cfg tail on the main job, points-plan.js pulseDetails)
+  //   O1152: + the season part last on the main job (seasonPulseTail: the season, open or in the break, the close, the next
+  //   season and its opening, the points multiplier in force) -- what a client of the season package follows over its own table
   //   (points-plan.js pulseDetails). The client reads it on idle screens: a pulse a few ticks old = the job is behind (points stay
   //   "to be confirmed"), a RULES_VER other than its own = the rules moved since its build (the same). Carrier account: the
   //   tier-cut rule -- TIERCUT_CARRIER_SID, else the account already on the row, else the one carrying this app's version_gate
@@ -13726,9 +13783,9 @@ async function main() {
     if (!id) { try { id = await findOrCreateBoard(name, true); } catch (e) { id = null; } }
     if (!id) { ghWarn('cron pulse: board ' + name + ' unresolved -- not written'); RUN.pulse = 'no board'; return; }
     const minute = Math.floor(Date.now() / 60000);
-    const r = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: id, steamid: carrier, score: minute, scoremethod: 'ForceUpdate', format: 'json' }, pulseDetails((RULES_CFG.bad || PT_MODE) ? null : RULES_CFG));   // O989: + the rules-cfg in force (none while the file is unusable: couch matches wait; none on the playtest / demo job: no build of theirs seats a guest)
+    const r = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: id, steamid: carrier, score: minute, scoremethod: 'ForceUpdate', format: 'json' }, pulseDetails((RULES_CFG.bad || PT_MODE) ? null : RULES_CFG).concat(PT_MODE ? [] : seasonPulseTail(seasonNowMs(), 1000)));   // O989: + the rules-cfg in force (none while the file is unusable: couch matches wait; none on the playtest / demo job: no build of theirs seats a guest)
     const ok = r.ok && !(r.json && r.json.result && r.json.result.result && r.json.result.result !== 1);
-    if (ok) { RUN.pulse = String(minute); console.log('cron pulse: ' + name + ' = minute ' + minute + ', rules ' + RULES_VER + ((!RULES_CFG.bad && RULES_CFG.rev) ? ', rules-cfg rev ' + RULES_CFG.rev : '')); }
+    if (ok) { RUN.pulse = String(minute); console.log('cron pulse: ' + name + ' = minute ' + minute + ', rules ' + RULES_VER + ((!RULES_CFG.bad && RULES_CFG.rev) ? ', rules-cfg rev ' + RULES_CFG.rev : '') + (PT_MODE ? '' : (() => { const p = seasonPhaseAt(seasonNowMs()); return ', season ' + p.id + (p.open ? '' : ' closed') + (p.close != null ? ' (close ' + new Date(p.close).toISOString() + ')' : ''); })())); }
     else { RUN.pulse = 'write failed'; ghWarn('cron pulse: write failed HTTP ' + r.status + ' ' + String(r.text).slice(0, 140)); }
   };
   const ALLOW_TEST = process.env.ALLOW_TEST === '1';
@@ -19350,7 +19407,7 @@ async function main() {
 if (require.main === module) {
   main().catch(e => { ghErr('run failed: ' + (e && e.stack || e)); process.exit(1); });
 }
-module.exports = { ED_MAGIC, ED_VER, ED_LEN, EAC_EXCUSE, EAC_NOTE_DISP, MIG_NOTE_DISP, migHostLeft, eacDropMaskOf, eacDropSeats, eacExcusePlan, eacExcuseUsed, noteEacExcuse, earlyEndVerdict, earlySeatOf, SUPPORTER: supporters.SUPPORTER, SUPPORTERS_FILE, CLASSIC_OWNERS: classicOwners.CLASSIC, CLASSIC_FILE, CHAT_MUTE: chatMute.CHAT_MUTE, CHAT_MUTE_FILE, CHAT_MUTE_LB, CHAT_REPORT_LB, isVoidDisp, voidByConsensus, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, RS_SOLO_VS_TRIO, RS_TRIO_WIN, lpDelta, lpSeg, eloDeltas, decodeDetails, encodeDetails, dispName, decodeSid, decodeRoster, detectLeavers, appliesLp, isTeamMt, isSubScoreMt, team2WinTeamOf, team2RankOf, TEAM2, baseMt, premadeMaskOf, teamRankOf, leaverLpPenalty, dispClassOf, effectiveLeaverFactor, computeXpGain, creditXp, xpProgressFrac, matchProgressOf, careerWon, xpLevelCost, xpLevelOf, xpBoostMult, CAREER_MAGIC, CAREER_VER, pid, XP_CFG, LEAVER_XP, LP_SEG, LP_SEED, seedLp, reducedStakesPlan, teamLpPlan, RS_MAGIC, readBoardAll, readUserEntry, PAGE_SIZE, PAGE_CAP, boundaryOf, crosslineDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, reconcileStarts, START_MAGIC, STARTS_MATURITY_MS, CONSOLATION_XP, DISPUTE_FLOOR, disputeFloorOf, disputeFloorAdmit, disputeFloorXp, CONSOLE_OWED, owedTag, owedItem, owedItemXp, owedRefund, owedUnsent, consoleOwedTake, consoleOwedPlan, consoleOwedRebase, CONFESS_MAGIC, NOTE_MAGIC, NOTE_DISP, reconcileConfessions, SANITY, sanityFlags, sanitySplit, recordSanityFlags, SANITY_RECORD_SLUGS, SANITY_ROSTER_SLUGS, sidPlausible, pacingDefer, recordFlag, recordMatchSignals, sigDay, sigPlayer, pruneSignals, pairKey, harvestReports, rekeyReports, repKeysReady, REP_KEYS, REP_KEYS_VER, CHAT_KEYS, REPORT_MAGIC, REPORT_DAILY_CAP, trustTierOf, trustPlan, verifiedUniqueReporters, trustIndex, TRUST_T, TRUST_LB, TRUST_REJ_BIT, SHADOW_POOL, getJson, BASE, REPORT_LB, ENDLESS, isEndlessMt, endlessTail, endlessAbstention, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, CP_LB, ENDLESS_LB, ENDLESS_LB_TRIO, groupDecayPlan, GROUP_DECAY, SEASONS, seasonAt, seasonBoardName, SOFT_RESET, softResetLp, seasonSeedLp, seasonNowMs, resolveSeasonBoard, REDEEM_LB, GRANT_LB, REDEEM_MAGIC, GRANT_MAGIC, GRANT_WORDS, REDEEM_CATALOG, decodeRedeemWant, decodeGrantMask, grantBit, setGrantBit, popcountWords, redeemPlan, postForm, postFormDetails, findOrCreateBoard, isTestBoardName, sandboxOn, ghWarn, ghErr, PT_MODE, PT_MT_ALLOWED, PT_SEED_CP, PT_SHARD_COUNT, PT_MIRROR_LB, ACTIVE_MATCH_LB, seedStarterCp, ptBoardPlan, PRIVATE_XP, isPrivateMt, privateProgressOf, creditXpPrivate, BOT_XP, isBotMt, botTierOf, botTierMult, botSeatSplit, botRanksOf, botRankEffOf, botXpGain, botProgressOf, creditXpBot, DEMO_APPID, ENDLESS_XP, computeXpEndless, creditXpEndless, CAMPAIGN_LB, SEEDCAP_REJECT_LADDER_MIN, seedcapRejectWindowMin, seedcapRejectUntilMin, seedcapRejectActive, seedcapNEff,
+module.exports = { ED_MAGIC, ED_VER, ED_LEN, EAC_EXCUSE, EAC_NOTE_DISP, MIG_NOTE_DISP, migHostLeft, eacDropMaskOf, eacDropSeats, eacExcusePlan, eacExcuseUsed, noteEacExcuse, earlyEndVerdict, earlySeatOf, SUPPORTER: supporters.SUPPORTER, SUPPORTERS_FILE, CLASSIC_OWNERS: classicOwners.CLASSIC, CLASSIC_FILE, CHAT_MUTE: chatMute.CHAT_MUTE, CHAT_MUTE_FILE, CHAT_MUTE_LB, CHAT_REPORT_LB, isVoidDisp, voidByConsensus, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, RS_SOLO_VS_TRIO, RS_TRIO_WIN, lpDelta, lpSeg, eloDeltas, decodeDetails, encodeDetails, dispName, decodeSid, decodeRoster, detectLeavers, appliesLp, isTeamMt, isSubScoreMt, team2WinTeamOf, team2RankOf, TEAM2, baseMt, premadeMaskOf, teamRankOf, leaverLpPenalty, dispClassOf, effectiveLeaverFactor, computeXpGain, creditXp, xpProgressFrac, matchProgressOf, careerWon, xpLevelCost, xpLevelOf, xpBoostMult, CAREER_MAGIC, CAREER_VER, pid, XP_CFG, LEAVER_XP, LP_SEG, LP_SEED, seedLp, reducedStakesPlan, teamLpPlan, RS_MAGIC, readBoardAll, readUserEntry, PAGE_SIZE, PAGE_CAP, boundaryOf, crosslineDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, reconcileStarts, START_MAGIC, STARTS_MATURITY_MS, CONSOLATION_XP, DISPUTE_FLOOR, disputeFloorOf, disputeFloorAdmit, disputeFloorXp, CONSOLE_OWED, owedTag, owedItem, owedItemXp, owedRefund, owedUnsent, consoleOwedTake, consoleOwedPlan, consoleOwedRebase, CONFESS_MAGIC, NOTE_MAGIC, NOTE_DISP, reconcileConfessions, SANITY, sanityFlags, sanitySplit, recordSanityFlags, SANITY_RECORD_SLUGS, SANITY_ROSTER_SLUGS, sidPlausible, pacingDefer, recordFlag, recordMatchSignals, sigDay, sigPlayer, pruneSignals, pairKey, harvestReports, rekeyReports, repKeysReady, REP_KEYS, REP_KEYS_VER, CHAT_KEYS, REPORT_MAGIC, REPORT_DAILY_CAP, trustTierOf, trustPlan, verifiedUniqueReporters, trustIndex, TRUST_T, TRUST_LB, TRUST_REJ_BIT, SHADOW_POOL, getJson, BASE, REPORT_LB, ENDLESS, isEndlessMt, endlessTail, endlessAbstention, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, CP_LB, ENDLESS_LB, ENDLESS_LB_TRIO, groupDecayPlan, GROUP_DECAY, SEASONS, seasonAt, seasonBoardName, seasonTableOk, seasonPhaseAt, seasonPulseTail, PULSE_SEASON, PULSE_SEASON_VER, SOFT_RESET, softResetLp, seasonSeedLp, seasonNowMs, resolveSeasonBoard, REDEEM_LB, GRANT_LB, REDEEM_MAGIC, GRANT_MAGIC, GRANT_WORDS, REDEEM_CATALOG, decodeRedeemWant, decodeGrantMask, grantBit, setGrantBit, popcountWords, redeemPlan, postForm, postFormDetails, findOrCreateBoard, isTestBoardName, sandboxOn, ghWarn, ghErr, PT_MODE, PT_MT_ALLOWED, PT_SEED_CP, PT_SHARD_COUNT, PT_MIRROR_LB, ACTIVE_MATCH_LB, seedStarterCp, ptBoardPlan, PRIVATE_XP, isPrivateMt, privateProgressOf, creditXpPrivate, BOT_XP, isBotMt, botTierOf, botTierMult, botSeatSplit, botRanksOf, botRankEffOf, botXpGain, botProgressOf, creditXpBot, DEMO_APPID, ENDLESS_XP, computeXpEndless, creditXpEndless, CAMPAIGN_LB, SEEDCAP_REJECT_LADDER_MIN, seedcapRejectWindowMin, seedcapRejectUntilMin, seedcapRejectActive, seedcapNEff,
   ENDLESS_COMP_LB, SAVE_BOX_LB, SOLO_FILE, COMP, soloSanity, soloChainPlan, rerollChain, soloMilestones, soloAdvance, soloRunKey, soloRunKind, soloRunKept, soloRunSeason, seasonEndMs, pruneSolo, soloStartAttested, loadSolo, saveSolo, segOrderOf, segStartOf, freshOrder, freshOrderPaced, freshSeqPlan, seqStartMs, seqKeptLag, seqKeep, seqAddKept, SEQ_KEPT_MAX, writerReadyAt, writerClaim,
   ENDLESS_COMP_LB_DUO, ENDLESS_COMP_LB_TRIO, SAVE_BOX_LB_DUO, SAVE_BOX_LB_TRIO, teamRunKey, soloMsSlot, groupRecords, nosumVerdict, DISP_NOSUMMARY, isFinishDisp,
   ENDLESS_COMP_LB_QUAD, SAVE_BOX_LB_QUAD, ENDLESS_LB_QUAD, ENDLESS_MAX_PC, compFamKeyOf,   // client knife 3.7a (O178 four seats)

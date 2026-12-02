@@ -1,0 +1,148 @@
+'use strict';
+// O1152 (companion KNIFE_O1152_SEASON_PLAN sections 3.1 / 3.11 / 4.1): the season clock with a close, and its part on the pulse row.
+//   Every SEASONS row is one season turn: start = season id opens, prevClose = season id - 1 closes; between the two the season
+//   before is closed (the break) and its id stays. The job writes its reading last on the main pulse row (seasonPulseTail), and a
+//   client of the season package follows it over its own table.
+//   [1] the built-in table is usable and reads season 0, open, no close (nothing scheduled yet)
+//   [2] seasonPhaseAt on a scheduled table, at each instant and 1 ms either side: the close, the break, the next opening
+//   [3] seasonTableOk refuses: ids out of order, a close after its own opening, a half-scheduled row, a season that closes
+//       before it opens, a scheduled row after an unscheduled one
+//   [4] seasonPulseTail: the numbers, unix minutes, the multiplier held to 1000..2000; the tag over every rules-cfg number
+//   [5] the decoders of the builds before O1152 (this repo's points-plan.js pulseOf, the one the live packages carry) read the
+//       minute, the rules version and the rules-cfg of a row with the season part exactly as without it; an unusable cfg the same
+//   [6] the real main(): a sandbox run with SEASON_TABLE in the break writes the drill's reading on cron_pulse_test; the live job
+//       ignores SEASON_TABLE (warns, the built-in table stays); an unusable SEASON_TABLE warns, the built-in table stays
+//   [7] mutations: the break not read / the tail's tag a per-mille-sized number / SEASON_TABLE read by the live job -> red
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const H = require('./lib/settle-stub.js');
+for (const k of H.SCRUB) delete process.env[k];
+delete process.env.SEASON_TABLE;
+process.env.STATE_SALT = 's';
+const V = require(path.join(H.ROOT, 'validate.js'));
+const PP = require(path.join(H.ROOT, 'points-plan.js'));
+
+let failN = 0;
+const ok = (m) => console.log('  ok    ' + m);
+const bad = (m) => { failN++; console.log('  FAIL  ' + m); };
+const T = (label, cond, detail) => { if (cond) ok(label); else bad(label + (detail ? ' -- ' + detail : '')); };
+const J = JSON.stringify;
+const U = V.SEASON_UNSCHEDULED, MIN = 60000;
+const iso = (ms) => new Date(ms).toISOString();
+
+console.log('=== the season clock with a close (O1152) ===');
+// ---- [1] the built-in table ----
+{
+  const p = V.seasonPhaseAt(Date.parse('2026-12-02T06:00:00Z'));
+  T('[1] the built-in table is usable (ids from 1, every row with a prevClose)', V.seasonTableOk(V.SEASONS) && V.SEASONS.every((r) => Number.isFinite(r.prevClose)), J(V.SEASONS));
+  T('[1] ... and reads season 0, open, no close, no next season (no season scheduled)', J(p) === J({ id: 0, open: true, close: null, nextId: 0, nextOpen: null }), J(p));
+}
+// ---- [2] a scheduled table (the plan's dates) ----
+const C1 = Date.parse('2026-12-31T04:00:00Z'), O1 = Date.parse('2026-12-31T12:00:00Z'), C2 = Date.parse('2027-02-02T04:00:00Z'), O2 = Date.parse('2027-02-02T12:00:00Z');
+const TAB = [{ id: 1, start: O1, prevClose: C1 }, { id: 2, start: O2, prevClose: C2 }, { id: 3, start: U, prevClose: U }];
+{
+  const at = (t) => V.seasonPhaseAt(t, TAB);
+  T('[2] the plan\'s table is usable', V.seasonTableOk(TAB));
+  const want = [
+    [C1 - 1, { id: 0, open: true, close: C1, nextId: 1, nextOpen: O1 }],
+    [C1, { id: 0, open: false, close: C1, nextId: 1, nextOpen: O1 }],
+    [C1 + 1, { id: 0, open: false, close: C1, nextId: 1, nextOpen: O1 }],
+    [O1 - 1, { id: 0, open: false, close: C1, nextId: 1, nextOpen: O1 }],
+    [O1, { id: 1, open: true, close: C2, nextId: 2, nextOpen: O2 }],
+    [O1 + 1, { id: 1, open: true, close: C2, nextId: 2, nextOpen: O2 }],
+    [C2 - 1, { id: 1, open: true, close: C2, nextId: 2, nextOpen: O2 }],
+    [C2, { id: 1, open: false, close: C2, nextId: 2, nextOpen: O2 }],
+    [O2 - 1, { id: 1, open: false, close: C2, nextId: 2, nextOpen: O2 }],
+    [O2, { id: 2, open: true, close: null, nextId: 0, nextOpen: null }],
+    [Date.parse('2098-12-31T23:59:59Z'), { id: 2, open: true, close: null, nextId: 0, nextOpen: null }],
+  ];
+  const miss = want.filter(([t, w]) => J(at(t)) !== J(w)).map(([t, w]) => iso(t) + ' ' + J(at(t)) + ' want ' + J(w));
+  T('[2] seasonPhaseAt at each close / opening and 1 ms either side: the break from the close on (the id stays), the next season from its opening on; season 2 has no close (season 3 not scheduled)', !miss.length, miss.join(' | '));
+  T('[2] seasonAt reads the same id as before O1152 (the opening only: the break keeps the season before)', V.seasonAt(C1 + 1, TAB) === 0 && V.seasonAt(O1, TAB) === 1 && V.seasonAt(C2, TAB) === 1 && V.seasonAt(O2, TAB) === 2);
+}
+// ---- [3] tables refused ----
+{
+  const bads = {
+    'ids out of order': [{ id: 2, start: O1, prevClose: C1 }],
+    'a close after its own opening': [{ id: 1, start: C1, prevClose: O1 }],
+    'a half-scheduled row (the close only)': [{ id: 1, start: U, prevClose: C1 }],
+    'a half-scheduled row (the opening only)': [{ id: 1, start: O1, prevClose: U }],
+    'a season that closes before it opens': [{ id: 1, start: O1, prevClose: C1 }, { id: 2, start: O1 + MIN, prevClose: O1 }],
+    'a scheduled row after an unscheduled one': [{ id: 1, start: U, prevClose: U }, { id: 2, start: O2, prevClose: C2 }],
+    'an empty table': [],
+    'a non-number instant': [{ id: 1, start: NaN, prevClose: C1 }],
+  };
+  const wrong = Object.keys(bads).filter((k) => V.seasonTableOk(bads[k]));
+  T('[3] seasonTableOk refuses: ' + Object.keys(bads).join(' / '), !wrong.length, wrong.join(', '));
+  T('[3] ... and takes a close equal to its own opening (no break) and a closing season with no next row', V.seasonTableOk([{ id: 1, start: O1, prevClose: O1 }]) && V.seasonTableOk([{ id: 1, start: O1, prevClose: C1 }]));
+}
+// ---- [4] the tail ----
+{
+  const t = V.seasonPulseTail(C1 + 30 * MIN, 2000, TAB);
+  T('[4] seasonPulseTail in the break: [0x5EA5, 1, season 0, closed, the close minute, season 1, its opening minute, x2]', J(t) === J([0x5EA5, 1, 0, 0, C1 / MIN, 1, O1 / MIN, 2000]), J(t));
+  T('[4] in season 2 (nothing after it): no close, no next', J(V.seasonPulseTail(O2, 1000, TAB)) === J([0x5EA5, 1, 2, 1, 0, 0, 0, 1000]));
+  T('[4] the multiplier is held to 1000..2000 (a missing one reads 1000)', V.seasonPulseTail(0, 2500, TAB)[7] === 2000 && V.seasonPulseTail(0, 500, TAB)[7] === 1000 && V.seasonPulseTail(0, undefined, TAB)[7] === 1000);
+  T('[4] the tag is over every number a rules-cfg part can hold (per mille <= 1000, rev <= 127, PULSE_CFG) and over int16 nothing (an int32 row)', V.PULSE_SEASON > 1000 && V.PULSE_SEASON !== PP.PULSE_CFG && V.PULSE_SEASON < 0x7fffffff && V.PULSE_SEASON_VER === 1);
+}
+// ---- [5] the decoders of the live builds ----
+{
+  const dflt = { rev: 0, vals: { COUCH_SOLO_LOSS: 0.8, COUCH_PAIR_WIN: 0.85, COUCH_DUO_MULT: 1, COUCH_LP_MULT: 1 } };
+  const moved = { rev: 9, vals: { COUCH_SOLO_LOSS: 0.5, COUCH_PAIR_WIN: 1, COUCH_DUO_MULT: 0, COUCH_LP_MULT: 0.25 } };
+  const tail = V.seasonPulseTail(C1 + 30 * MIN, 2000, TAB);
+  const rows = [PP.pulseDetails(), PP.pulseDetails(dflt), PP.pulseDetails(moved)];
+  const same = rows.every((r) => J(PP.pulseOf(29900000, r)) === J(PP.pulseOf(29900000, r.concat(tail))));
+  T('[5] this repo\'s pulseOf (the decoder of the live packages) reads every row with the season part as without it: minute, rules version, the cfg (none / defaults / moved)', same && J(PP.pulseOf(1, rows[2].concat(tail)).cfg) === J(moved), J(rows.map((r) => PP.pulseOf(1, r.concat(tail)))));
+  const badCfg = [0xCC, PP.RULES_VER].concat(tail);   // the job's row while its rules-cfg file is unusable
+  T('[5] a row without the cfg part (unusable file) but with the season part: no cfg, as today; the rules version read', PP.pulseOf(5, badCfg).cfg === undefined && PP.pulseOf(5, badCfg).rulesVer === PP.RULES_VER && PP.pulseOf(5, badCfg).minute === 5);
+  T('[5] a full row stays under the 64 numbers of a board row', rows[2].concat(tail).length <= 64 && rows[2].concat(tail).length === 16);
+}
+// ---- [6] the real main() ----
+const VG = { id: 61, name: 'version_gate', entries: [{ steamID: H.SID(4890), score: 1 }] };
+const base = () => [{ id: 5, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] }, { id: 7, name: 'points', entries: [] }, { id: 8, name: 'cp_bank', entries: [] }, VG];
+const pulseOf = (r) => { const p = r.posts.find((x) => /SetLeaderboardScore/.test(x.url) && H.postDetails(x.body) && H.postDetails(x.body)[0] === 0xCC); return p ? H.postDetails(p.body) : null; };
+const tailOf = (d) => { const i = d ? d.indexOf(0x5EA5, 2) : -1; return i >= 2 ? d.slice(i) : null; };
+const DRILL = J(TAB.slice(0, 2).map((r) => ({ id: r.id, start: iso(r.start), prevClose: iso(r.prevClose) })));
+const run = (env, script) => H.runCron(H.shardBoards([], base()), null, env, script, 'season-clock');
+{
+  const sb = run({ LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 30 * MIN) });
+  T('[6] a sandbox run with SEASON_TABLE (in the break): cron_pulse_test carries the drill\'s reading [season 0, closed, the close, season 1 and its opening, x1]', sb.code === 0 && J(tailOf(pulseOf(sb))) === J([0x5EA5, 1, 0, 0, C1 / MIN, 1, O1 / MIN, 1000])
+    && /season table \(sandbox SEASON_TABLE\): 1 close 2026-12-31T04:00:00\.000Z open 2026-12-31T12:00:00\.000Z/.test(sb.out) && /cron pulse: cron_pulse_test = minute [0-9]+, rules [0-9]+[^\n]*, season 0 closed \(close 2026-12-31T04:00:00\.000Z\)/.test(sb.out), J(pulseOf(sb)) + ' / ' + sb.out.slice(-400));
+  const live = run({ SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 30 * MIN) });
+  T('[6] the live job ignores SEASON_TABLE (warns): the built-in table, season 0 open, no close', live.code === 0 && J(tailOf(pulseOf(live))) === J([0x5EA5, 1, 0, 1, 0, 0, 0, 1000]) && /::warning::SEASON_TABLE ignored: only a sandbox run/.test(live.out), J(pulseOf(live)));
+  const junk = run({ LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: J([{ id: 1, start: iso(C1), prevClose: iso(O1) }]), SEASON_NOW: iso(C1 + 30 * MIN) });
+  T('[6] an unusable SEASON_TABLE (a close after its opening) in a sandbox run: warned, the built-in table stays', junk.code === 0 && J(tailOf(pulseOf(junk))) === J([0x5EA5, 1, 0, 1, 0, 0, 0, 1000]) && /::warning::SEASON_TABLE unusable/.test(junk.out), J(pulseOf(junk)));
+  const notJson = run({ LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: '{nope', SEASON_NOW: iso(C1 + 30 * MIN) });
+  T('[6] SEASON_TABLE that is not JSON: warned, the built-in table stays, the run succeeds', notJson.code === 0 && /::warning::SEASON_TABLE unusable/.test(notJson.out));
+  const open1 = run({ LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: DRILL, SEASON_NOW: iso(O1 + 5 * MIN) });
+  T('[6] ... and at the opening of season 1: [season 1, open, its close, season 2 and its opening]', open1.code === 0 && J(tailOf(pulseOf(open1))) === J([0x5EA5, 1, 1, 1, C2 / MIN, 2, O2 / MIN, 1000]), J(pulseOf(open1)));
+}
+// ---- [7] mutations ----
+const ROOT = H.ROOT.replace(/\\/g, '/');
+function mutant(good, badS) {
+  let m = fs.readFileSync(path.join(H.ROOT, 'validate.js'), 'utf8');
+  if (m.indexOf(good) < 0) throw new Error('mutation anchor missing: ' + good.slice(0, 80));
+  m = m.split(good).join(badS).replace(/require\('\.\//g, "require('" + ROOT + '/').replace(/__dirname/g, JSON.stringify(ROOT));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'season-clock-mut-'));
+  const p = path.join(dir, 'validate.js'); fs.writeFileSync(p, m);
+  return { path: p, mod: () => { delete require.cache[p]; return require(p); }, done: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} } };
+}
+const caught = (label, good, badS, redFn) => {
+  let mu = null, red = false, why = '';
+  try { mu = mutant(good, badS); red = !!redFn(mu); } catch (e) { why = String(e && e.message); }
+  finally { if (mu) mu.done(); }
+  T('[7] mutation caught: ' + label, red, why);
+};
+caught('the break not read (open stays 1 after the close)', 'return { id, open: !(close != null && nowMs >= close), close,', 'return { id, open: true, close,',
+  (mu) => J(mu.mod().seasonPhaseAt(C1, TAB)) === J({ id: 0, open: false, close: C1, nextId: 1, nextOpen: O1 }) ? false : true);
+caught('the tag a per-mille-sized number (it could stand inside the rules-cfg part)', 'const PULSE_SEASON = 0x5EA5,', 'const PULSE_SEASON = 900,',
+  (mu) => !(mu.mod().PULSE_SEASON > 1000));
+caught('SEASON_TABLE read by the live job too', "if (!sandboxOn()) { ghWarn('SEASON_TABLE ignored", "if (false) { ghWarn('SEASON_TABLE ignored",
+  (mu) => { const r = run({ SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 30 * MIN) }, mu.path); return J(tailOf(pulseOf(r))) !== J([0x5EA5, 1, 0, 1, 0, 0, 0, 1000]); });
+caught('a season that closes before it opens taken', 'if (prev && r.start < SEASON_UNSCHEDULED && !(prev.start < r.prevClose)) return false;', '',
+  (mu) => mu.mod().seasonTableOk([{ id: 1, start: O1, prevClose: C1 }, { id: 2, start: O1 + MIN, prevClose: O1 }]));
+caught('the season part dropped from the pulse', '.concat(PT_MODE ? [] : seasonPulseTail(seasonNowMs(), 1000))', '',
+  (mu) => { const r = run({}, mu.path); return tailOf(pulseOf(r)) === null; });
+
+console.log(failN ? ('season-clock: ' + failN + ' FAIL') : 'season-clock: all ok');
+process.exit(failN ? 1 : 0);

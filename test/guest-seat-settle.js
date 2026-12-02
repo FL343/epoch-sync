@@ -100,7 +100,9 @@ const leavesOf = (m, sid) => (((m.last.state.LEAVERS_FILE || {})[v.pid(sid)]) ||
 const xpOf = (m, sid) => { const w = lastOf(m, XPB, sid); return w ? w.score : null; };
 const xpLine = (m, sid) => (m.out.split('\n').filter((l) => l.indexOf('  xp ' + v.pid(sid).slice(0, 8) + ' ') === 0)[0] || '');
 const mu2 = (sk) => (sk ? [sk.mu, sk.sigma] : null);
-const pulseOfRun = (r) => r.posts.filter((p) => /SetLeaderboardScore/.test(p.url) && H.postDetails(p.body) && H.postDetails(p.body)[0] === PP.PULSE_MAGIC).map((p) => H.postDetails(p.body))[0] || null;
+// the pulse row a run wrote, up to its season part (O1152, test/season-clock.js: [0x5EA5, ..] last on the main job; this file reads
+//   the rules version and the rules-cfg part only)
+const pulseOfRun = (r) => r.posts.filter((p) => /SetLeaderboardScore/.test(p.url) && H.postDetails(p.body) && H.postDetails(p.body)[0] === PP.PULSE_MAGIC).map((p) => { const d = H.postDetails(p.body), i = d.indexOf(0x5EA5, 2); return i >= 2 ? d.slice(0, i) : d; })[0] || null;
 const DFLT = { rev: 0, vals: {} }; for (const k of PP.CFG_KEYS) DFLT.vals[k] = PP.DEFAULTS[k];
 const cfgOf = (rev, over) => ({ rev, vals: Object.assign({}, DFLT.vals, over || {}) });
 // ---- mutants (copies of the job beside it, so their relative requires resolve) ----
