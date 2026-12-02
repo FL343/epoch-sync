@@ -13007,6 +13007,9 @@ function groupRecords(recs, opts) {
 }
 
 async function main() {
+  // O1152: a synthetic season clock or a drill table is a test / drill / replay setting, never the live job's (test/season-clock.js
+  //   [9]: no workflow sets either) -- said loudly at the top of the log whenever one is set
+  if (process.env.SEASON_NOW || process.env.SEASON_TABLE) console.log('!!! season clock overridden: ' + (process.env.SEASON_NOW ? 'SEASON_NOW=' + process.env.SEASON_NOW + ' ' : '') + (process.env.SEASON_TABLE ? 'SEASON_TABLE ' + ((sandboxOn() || process.env.SEASON_NOW) ? 'read' : 'ignored (neither a sandbox run nor a synthetic clock)') + ' ' : '') + '-- a test / drill / replay setting, never the live job (O1152)');
   const missing = [];
   if (!KEY) missing.push('STEAM_PUBLISHER_KEY');
   if (!APPID) missing.push('APPID');

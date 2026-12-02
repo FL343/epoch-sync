@@ -17,6 +17,8 @@
 //       first seen before the close + 1 h still unsettled; a quick key, a key seen before the look-back or after the grace does
 //       not hold it; at the 4 h cap it is final anyway; open = never; the real main(): an unsettled ranked note in the break holds it
 //       (0, the log names the key), a settled one does not (1)
+//   [9] the drill settings never reach the live job: no .github/workflows file names SEASON_NOW / SEASON_TABLE (the scan proven on a
+//       synthetic one); a run with either prints "!!! season clock overridden" (read or ignored), a run with neither nothing
 //   [7] mutations: the break not read / the tail's tag a per-mille-sized number / SEASON_TABLE read by the live job / a season
 //       that closes before it opens / the part dropped / the final not waiting for the unsettled keys / the cap -> red
 const fs = require('fs');
@@ -168,6 +170,19 @@ const F = V.SEASON_FINAL, KR = '1234_5678_2', KQ = '1234_5679_1';   // a ranked 
   const heldE = runF({ SOLO_FILE: { runs: {}, wait: {}, ms: {}, held: {}, hist: { 'p0|solo|0': { best: [0, 0], runs: [run(C1 - 30 * MIN, C1 + 20 * MIN, false)], old: [], t: C1 + 20 * MIN } } } });
   T('[8] ... a competitive endless run of season 0 begun before the close, not settled, in the chain memory: final 0, the log names it (e + its id)',
     heldE.code === 0 && tailOf(pulseOf(heldE))[8] === 0 && /begun before the close still unsettled -- standings not final yet: [^\n]*\be(e1152)\b/.test(heldE.out), J(tailOf(pulseOf(heldE))) + ' / ' + heldE.out.slice(-300));
+}
+// ---- [9] the drill settings never reach the live job (the coordinator 12-02 14:5x): no workflow names SEASON_NOW or SEASON_TABLE, and a run
+//   with either says so loudly at the top of its log ----
+const wfDir = path.join(H.ROOT, '.github', 'workflows');
+const wfHits = (files) => files.filter(([, text]) => /\bSEASON_(NOW|TABLE)\b/.test(text)).map(([n]) => n);
+{
+  const wfs = fs.readdirSync(wfDir).filter((n) => /\.ya?ml$/.test(n)).map((n) => [n, fs.readFileSync(path.join(wfDir, n), 'utf8')]);
+  T('[9] no workflow of the job sets SEASON_NOW or SEASON_TABLE (' + wfs.length + ' files read)', wfs.length >= 5 && !wfHits(wfs).length, wfHits(wfs).join(', '));
+  T('[9] ... the scan sees one that does (a workflow line SEASON_NOW / SEASON_TABLE)', J(wfHits([['a.yml', "env:\n  SEASON_NOW: '2026-12-31T05:00:00Z'\n"], ['b.yml', 'SEASON_TABLE: x'], ['c.yml', 'SEASON_NOWX: 1']])) === J(['a.yml', 'b.yml']));
+  const loud = run({ SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 30 * MIN) }), quiet = run({ SEASON_NOW: '' }), ign = run({ SEASON_TABLE: DRILL, SEASON_NOW: '' });
+  T('[9] a run with SEASON_NOW / SEASON_TABLE prints "!!! season clock overridden" (read / ignored named); a run with neither prints nothing of it',
+    /!!! season clock overridden: SEASON_NOW=2026-12-31T04:30:00\.000Z SEASON_TABLE read -- a test \/ drill \/ replay setting, never the live job/.test(loud.out)
+    && /!!! season clock overridden: SEASON_TABLE ignored \(neither a sandbox run nor a synthetic clock\)/.test(ign.out) && !/season clock overridden/.test(quiet.out), (loud.out.match(/!!![^\n]*/) || [''])[0]);
 }
 // ---- [7] mutations ----
 const ROOT = H.ROOT.replace(/\\/g, '/');
