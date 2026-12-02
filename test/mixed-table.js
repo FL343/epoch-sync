@@ -166,9 +166,10 @@ T('[1] the three tables settle', Q.m.okAll && R.m.okAll && X.m.okAll && settled(
     && low(ringOf(m, Ss)[0]) === F.LEAVE, J(posts(m, POINTS, Ss)) + m.out.slice(-600));
   T('[4] a quick seat\'s confession: the exit rate only (no points write, logged non-ranked)', posts(m, POINTS, Qq).length === 0 && /confess [^\n]*exit-rate only \(non-ranked\)/.test(m.out)
     && (((m.last.state.LEAVERS_FILE || {})[v.pid(Qq)] || {}).leaves | 0) === 1, m.out.slice(-600));
-  T('[4] the confession record carries its seat to the fine (wiring pin)', /mt: d\[2\] \| 0, seat: d\[5\] \| 0, dispCode \}/.test(H.SRC) && /appliesLpFn: seatAppliesLp,/.test(H.SRC)
-    && /opts\.appliesLpFn\(c\.mt \| 0, confSeatOf\(c\)\)/.test(H.SRC));
-  withMutant('      appliesLpFn: seatAppliesLp,', '      appliesLpFn: (mt) => anyAppliesLp(mt),', '[4]', (f) => {
+  //   (O1152: the lane also passes the key -- a match begun in a season's break fines nobody: test/post-close.js)
+  T('[4] the confession record carries its seat to the fine (wiring pin)', /mt: d\[2\] \| 0, seat: d\[5\] \| 0, dispCode \}/.test(H.SRC) && /appliesLpFn: \(mt, seat, m\) => !\(m && postCloseNote\(startsPending\['~' \+ m\]\)\) && seatAppliesLp\(mt, seat\),/.test(H.SRC)
+    && /opts\.appliesLpFn\(c\.mt \| 0, confSeatOf\(c\), c\.m\)/.test(H.SRC));
+  withMutant("      appliesLpFn: (mt, seat, m) => !(m && postCloseNote(startsPending['~' + m])) && seatAppliesLp(mt, seat),", '      appliesLpFn: (mt) => anyAppliesLp(mt),', '[4]', (f) => {
     const mx = run(steps, pts, null, f);
     T('[4] mutant (the fine on the table\'s rule): the quick quitter fined -- caught', mx.okAll && posts(mx, POINTS, Qq).length === 1, J(posts(mx, POINTS, Qq)));
   });
