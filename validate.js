@@ -6234,12 +6234,12 @@ function seasonTableOk(rows) {
 // SEASON_NOW: ISO override of "now" for the season clock (synthetic e2e only; production unset).
 const SEASON_NOW_MS = process.env.SEASON_NOW ? Date.parse(process.env.SEASON_NOW) : null;
 function seasonNowMs() { return (SEASON_NOW_MS != null && isFinite(SEASON_NOW_MS)) ? SEASON_NOW_MS : Date.now(); }
-function seasonAt(nowMs, rows) { let id = 0; for (const s of (rows || SEASONS)) if (nowMs >= s.start) id = s.id; return id; }
+function seasonAt(nowMs, rows) { let id = 0; for (const s of (Array.isArray(rows) ? rows : SEASONS)) if (nowMs >= s.start) id = s.id; return id; }
 // O1152: the season clock's reading at nowMs -- { id, open, close, nextId, nextOpen }: id = seasonAt; close = the instant the
 //   season `id` closes (null = not scheduled); open = false from that instant on (the break; the id stays until the next start);
 //   nextId / nextOpen = the next season and the instant it opens (0 / null = not scheduled)
 function seasonPhaseAt(nowMs, rows) {
-  const t = rows || SEASONS, id = seasonAt(nowMs, t), n = t.find((s) => s.id === id + 1) || null;
+  const t = Array.isArray(rows) ? rows : SEASONS, id = seasonAt(nowMs, t), n = t.find((s) => s.id === id + 1) || null;
   const next = (n && n.start < SEASON_UNSCHEDULED && n.prevClose < SEASON_UNSCHEDULED) ? n : null;
   const close = next ? next.prevClose : null;
   return { id, open: !(close != null && nowMs >= close), close, nextId: next ? next.id : 0, nextOpen: next ? next.start : null };
@@ -6262,10 +6262,10 @@ const SEASON_FINAL = Object.freeze({ GRACE_MS: 60 * 60000, AFTER_MS: 120 * 60000
 function postCloseNote(note, rows) {
   const pv = note ? Number(note.pv) : NaN, t0 = note ? Number(note.t0) : NaN;
   if (!(pv > 0) || !Number.isFinite(t0)) return false;
-  return (rows || SEASONS).some((r) => r.start < SEASON_UNSCHEDULED && pv >= r.prevClose + SEASON_FINAL.GRACE_MS && t0 < r.start);
+  return (Array.isArray(rows) ? rows : SEASONS).some((r) => r.start < SEASON_UNSCHEDULED && pv >= r.prevClose + SEASON_FINAL.GRACE_MS && t0 < r.start);
 }
 // a scheduled close within a day of nowMs, or a break around it (when a note keeps pv)
-function seasonCloseNear(nowMs, rows) { return (rows || SEASONS).some((r) => r.start < SEASON_UNSCHEDULED && nowMs >= r.prevClose - 86400000 && nowMs < r.start + 86400000); }
+function seasonCloseNear(nowMs, rows) { return (Array.isArray(rows) ? rows : SEASONS).some((r) => r.start < SEASON_UNSCHEDULED && nowMs >= r.prevClose - 86400000 && nowMs < r.start + 86400000); }
 // the quick code of a ranked one: base 2 / 4 / 6 / 9 -> 1 / 3 / 5 / 8, the ranked-seat mask (bits 11-16) cleared; the party and
 //   guest bits stay (a quick code keeps its own)
 function quickOfMt(mt) { const q = { 2: 1, 4: 3, 6: 5, 9: 8 }[baseMt(mt)]; return ((q != null ? (((mt | 0) & ~0xF) | q) : (mt | 0)) & ~(0x3F << 11)); }

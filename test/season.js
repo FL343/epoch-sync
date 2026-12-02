@@ -32,13 +32,13 @@ t('O844: every row of the table is unscheduled (a row with a real date must come
 {
   // mutation: season 1 back on its old date -> the two O844 checks above turn red (a copy of validate.js, loaded in-process)
   const fs = require('fs'), path = require('path'), os = require('os');
-  const ROOT = path.join(__dirname, '..').replace(/\\/g, '/'), GOOD = '{ id: 1, start: SEASON_UNSCHEDULED },';
+  const ROOT = path.join(__dirname, '..').replace(/\\/g, '/'), GOOD = '{ id: 1, start: SEASON_UNSCHEDULED, prevClose: SEASON_UNSCHEDULED },';   // (O1152: + the close of the season before)
   const src = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
   let red = false;
   if (src.indexOf(GOOD) < 0) bad('O844 mutation anchor missing: ' + GOOD);
   else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'season-o844-')), p = path.join(dir, 'validate.js');
-    fs.writeFileSync(p, src.split(GOOD).join('{ id: 1, start: Date.UTC(2026, 11, 1) },').replace(/require\('\.\//g, "require('" + ROOT + '/').replace(/__dirname/g, JSON.stringify(ROOT)));
+    fs.writeFileSync(p, src.split(GOOD).join('{ id: 1, start: Date.UTC(2026, 11, 1), prevClose: Date.UTC(2026, 11, 1) },').replace(/require\('\.\//g, "require('" + ROOT + '/').replace(/__dirname/g, JSON.stringify(ROOT)));
     try { const m = require(p); red = m.seasonAt(Date.UTC(2026, 11, 2)) === 1 && !m.SEASONS.every((s) => s.start >= m.SEASON_UNSCHEDULED); }
     finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} }
   }
