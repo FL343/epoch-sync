@@ -311,7 +311,7 @@ console.log('-- [10] run summary --');
 console.log('-- [11] mutation self-check --');
 {
   T('[11] wiring: the split right after the match type (the reroll bitmap vote may sit between), once',
-    /const matchType = g\[0\]\.d\[2\] \| 0;[^\n]*\n(\s*\/\/[^\n]*\n)*\s*let endDrop = null;\n(?:[^\n]*\n){0,8}?\s*const es = endlessRecordSplit\(g, seatGateRoster\(startsPending\[c\.m\]\)\);/.test(SRC)
+    /const matchType = postClose \? quickOfMt\(g\[0\]\.d\[2\] \| 0\) : \(g\[0\]\.d\[2\] \| 0\);[^\n]*\n(\s*if \(postClose\)[^\n]*\n)?(\s*\/\/[^\n]*\n)*\s*let endDrop = null;\n(?:[^\n]*\n){0,8}?\s*const es = endlessRecordSplit\(g, seatGateRoster\(startsPending\[c\.m\]\)\);/.test(SRC)
     && SRC.split('endlessRecordSplit(g, seatGateRoster').length === 2);
   T('[11] wiring: the absent-seat exclusion sits right after the absent list', /const absentE = absentRosterSeats\(g\)\.filter\([^\n]*\n\s*if \(endDrop\) for \([^\n]*endDropped\(absentE\[i\]\.steamID\)\) absentE\.splice\(i, 1\);/.test(SRC));
   const mutants = [
