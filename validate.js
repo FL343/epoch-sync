@@ -6215,12 +6215,13 @@ function seasonTableOk(rows) {
   return true;
 }
 // SEASON_TABLE (O1152 drill, section 5 step 5 of the plan): a JSON table [{ id, start, prevClose }] (ISO instants) that replaces
-//   SEASONS -- read only by a sandbox run (a test shard prefix: the _test boards, cron_pulse_test), never by the live job; an
-//   unusable table warns and the built-in one stays.
+//   SEASONS -- read only by a sandbox run (a test shard prefix: the _test boards, cron_pulse_test) or a run on a synthetic clock
+//   (SEASON_NOW: the tests, the replay tool), never by the live job (it sets neither); an unusable table warns and the built-in
+//   one stays.
 (function seasonTableEnv() {
   const raw = process.env.SEASON_TABLE;
   if (!raw) return;
-  if (!sandboxOn()) { ghWarn('SEASON_TABLE ignored: only a sandbox run (test shard prefix) reads it'); return; }
+  if (!sandboxOn() && !process.env.SEASON_NOW) { ghWarn('SEASON_TABLE ignored: only a sandbox run (test shard prefix) or a synthetic clock (SEASON_NOW) reads it'); return; }
   let rows = null;
   try { rows = JSON.parse(raw).map((r) => ({ id: r.id, start: Date.parse(r.start), prevClose: Date.parse(r.prevClose) })); } catch (e) { rows = null; }
   if (!seasonTableOk(rows)) { ghWarn('SEASON_TABLE unusable (ids 1.. in order, prevClose <= start, a season opens before it closes) -- the built-in table stays'); return; }

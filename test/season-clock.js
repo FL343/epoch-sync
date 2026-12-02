@@ -10,8 +10,9 @@
 //   [4] seasonPulseTail: the numbers, unix minutes, the multiplier held to 1000..2000; the tag over every rules-cfg number
 //   [5] the decoders of the builds before O1152 (this repo's points-plan.js pulseOf, the one the live packages carry) read the
 //       minute, the rules version and the rules-cfg of a row with the season part exactly as without it; an unusable cfg the same
-//   [6] the real main(): a sandbox run with SEASON_TABLE in the break writes the drill's reading on cron_pulse_test; the live job
-//       ignores SEASON_TABLE (warns, the built-in table stays); an unusable SEASON_TABLE warns, the built-in table stays
+//   [6] the real main(): a sandbox run with SEASON_TABLE in the break writes the drill's reading on cron_pulse_test; so does a run
+//       on a synthetic clock (SEASON_NOW: the tests, the replay tool); the live job (neither) ignores SEASON_TABLE (warns, the
+//       built-in table stays); an unusable SEASON_TABLE warns, the built-in table stays
 //   [7] mutations: the break not read / the tail's tag a per-mille-sized number / SEASON_TABLE read by the live job -> red
 const fs = require('fs');
 const os = require('os');
@@ -108,8 +109,10 @@ const run = (env, script) => H.runCron(H.shardBoards([], base()), null, env, scr
   const sb = run({ LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 30 * MIN) });
   T('[6] a sandbox run with SEASON_TABLE (in the break): cron_pulse_test carries the drill\'s reading [season 0, closed, the close, season 1 and its opening, x1]', sb.code === 0 && J(tailOf(pulseOf(sb))) === J([0x5EA5, 1, 0, 0, C1 / MIN, 1, O1 / MIN, 1000])
     && /season table \(sandbox SEASON_TABLE\): 1 close 2026-12-31T04:00:00\.000Z open 2026-12-31T12:00:00\.000Z/.test(sb.out) && /cron pulse: cron_pulse_test = minute [0-9]+, rules [0-9]+[^\n]*, season 0 closed \(close 2026-12-31T04:00:00\.000Z\)/.test(sb.out), J(pulseOf(sb)) + ' / ' + sb.out.slice(-400));
-  const live = run({ SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 30 * MIN) });
-  T('[6] the live job ignores SEASON_TABLE (warns): the built-in table, season 0 open, no close', live.code === 0 && J(tailOf(pulseOf(live))) === J([0x5EA5, 1, 0, 1, 0, 0, 0, 1000]) && /::warning::SEASON_TABLE ignored: only a sandbox run/.test(live.out), J(pulseOf(live)));
+  const syn = run({ SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 30 * MIN) });
+  T('[6] a run on a synthetic clock (SEASON_NOW, not a sandbox) reads SEASON_TABLE too: the drill\'s reading on cron_pulse', syn.code === 0 && J(tailOf(pulseOf(syn))) === J([0x5EA5, 1, 0, 0, C1 / MIN, 1, O1 / MIN, 1000]), J(pulseOf(syn)));
+  const live = run({ SEASON_TABLE: DRILL, SEASON_NOW: '' });
+  T('[6] the live job (no sandbox, no SEASON_NOW) ignores SEASON_TABLE (warns): the built-in table, season 0 open, no close', live.code === 0 && J(tailOf(pulseOf(live))) === J([0x5EA5, 1, 0, 1, 0, 0, 0, 1000]) && /::warning::SEASON_TABLE ignored: only a sandbox run/.test(live.out), J(pulseOf(live)));
   const junk = run({ LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: J([{ id: 1, start: iso(C1), prevClose: iso(O1) }]), SEASON_NOW: iso(C1 + 30 * MIN) });
   T('[6] an unusable SEASON_TABLE (a close after its opening) in a sandbox run: warned, the built-in table stays', junk.code === 0 && J(tailOf(pulseOf(junk))) === J([0x5EA5, 1, 0, 1, 0, 0, 0, 1000]) && /::warning::SEASON_TABLE unusable/.test(junk.out), J(pulseOf(junk)));
   const notJson = run({ LB_PREFIX: 'shard_test_', ALLOW_TEST: '1', SEASON_TABLE: '{nope', SEASON_NOW: iso(C1 + 30 * MIN) });
@@ -137,8 +140,8 @@ caught('the break not read (open stays 1 after the close)', 'return { id, open: 
   (mu) => J(mu.mod().seasonPhaseAt(C1, TAB)) === J({ id: 0, open: false, close: C1, nextId: 1, nextOpen: O1 }) ? false : true);
 caught('the tag a per-mille-sized number (it could stand inside the rules-cfg part)', 'const PULSE_SEASON = 0x5EA5,', 'const PULSE_SEASON = 900,',
   (mu) => !(mu.mod().PULSE_SEASON > 1000));
-caught('SEASON_TABLE read by the live job too', "if (!sandboxOn()) { ghWarn('SEASON_TABLE ignored", "if (false) { ghWarn('SEASON_TABLE ignored",
-  (mu) => { const r = run({ SEASON_TABLE: DRILL, SEASON_NOW: iso(C1 + 30 * MIN) }, mu.path); return J(tailOf(pulseOf(r))) !== J([0x5EA5, 1, 0, 1, 0, 0, 0, 1000]); });
+caught('SEASON_TABLE read by the live job too', "if (!sandboxOn() && !process.env.SEASON_NOW) { ghWarn('SEASON_TABLE ignored", "if (false) { ghWarn('SEASON_TABLE ignored",
+  (mu) => { const r = run({ SEASON_TABLE: DRILL, SEASON_NOW: '' }, mu.path); return J(tailOf(pulseOf(r))) !== J([0x5EA5, 1, 0, 1, 0, 0, 0, 1000]); });
 caught('a season that closes before it opens taken', 'if (prev && r.start < SEASON_UNSCHEDULED && !(prev.start < r.prevClose)) return false;', '',
   (mu) => mu.mod().seasonTableOk([{ id: 1, start: O1, prevClose: C1 }, { id: 2, start: O1 + MIN, prevClose: O1 }]));
 caught('the season part dropped from the pulse', '.concat(PT_MODE ? [] : seasonPulseTail(seasonNowMs(), 1000))', '',
