@@ -1525,7 +1525,10 @@ function outvotedStarts(att, t, disputed) {
 // match is decided, and a held match he would have won is lost to him too. Friends' rooms, bot matches and endless runs
 // keep their own rules.
 const SEEN_KEEP_MS = 24 * 3600 * 1000;
-function seenNote(pending, m, now) { const k = '~' + m; return pending[k] || (pending[k] = { t0: now, s: [], r: 0, c: 0 }); }
+// O1152: pv = the end of the run before the one that wrote the note (the pulse row's minute, ms), kept only near a season's close
+//   (main sets SEEN_PV; seasonCloseNear) -- postCloseNote reads it. Everywhere else a note is what it was.
+let SEEN_PV = null;
+function seenNote(pending, m, now) { const k = '~' + m; return pending[k] || (pending[k] = SEEN_PV != null ? { t0: now, s: [], r: 0, c: 0, pv: SEEN_PV } : { t0: now, s: [], r: 0, c: 0 }); }
 function markContest(pending, m, now) { if (pending && isMatchmadeMt(String(m).split('_')[2] | 0)) seenNote(pending, m, now).c = 1; }
 // ---- whose records contested a matchmade key (cloud audit Q143) ----
 // Since the note is sticky, one record read once holds a key until it voids: an outside account copies the key off a
@@ -5833,7 +5836,7 @@ async function reconcileConfessions(confs, groups, processed, confState, leavers
     // O181: a confessed quit breaks the streak (his own result, if he comes back and finishes, replaces it at that settle);
     //   ordered by the match's start when its entry is still pending (opts.startOf), else by this sighting
     res.skEv.push({ p: c.p, mh: mhOfKey(c.m), t0: (opts.startOf && opts.startOf(c.m)) || now, kind: 'break' });
-    if (opts.appliesLpFn(c.mt | 0, confSeatOf(c)) && opts.readLp) {   // O716: a mixed table fines a ranked seat only (D9)
+    if (opts.appliesLpFn(c.mt | 0, confSeatOf(c), c.m) && opts.readLp) {   // O716: a mixed table fines a ranked seat only (D9); O1152: + the key (a match begun in a season's break fines nobody)
       const e = await opts.readLp(String(c.steamID));
       const base = e ? (e.score | 0) : (opts.seedFor ? opts.seedFor(String(c.steamID)) : 0);
       const lvl = ladderLevelOf(leavers[c.p]), fine = ladderFine(leavers[c.p], base, opts.penalty);   // O778: the step of his ladder, capped by the fine of the day
@@ -6248,6 +6251,24 @@ function seasonPhaseAt(nowMs, rows) {
 //   whatever still waits (a key whose results never come -- a void, a made-up key -- holds it that long at most; logged).
 //   The numbers are the plan's (sections 3.11 / 4.3): the grace is the one of a post-close match (CLOSE_GRACE_MIN, the same 60).
 const SEASON_FINAL = Object.freeze({ GRACE_MS: 60 * 60000, AFTER_MS: 120 * 60000, LOOK_MS: 90 * 60000, CAP_MS: 240 * 60000 });
+// O1152 (the plan, section 3.11; the user, 2026-12-01: "no ranked after the close"): a ranked versus match BEGUN in a season's break
+//   settles as a quick one (its ranked seats move no points, take no fine, count no placement or ranked career match). The client
+//   locks the ranked entries at the close; this holds for an old or a modified client too (architecture decision 8). A versus
+//   record carries no trusted time, so the job reads its own: the key's note keeps pv, the end of the run before the one that first
+//   saw it. That run ended CLOSE_GRACE (SEASON_FINAL.GRACE_MS, 1 h) or more after a close, and the key was first seen before the
+//   next season opened (t0) -> every record of it was written after that run had read the shards: begun in the break. A stall
+//   across the close (the run before ended earlier), a note with no pv (written far from a close, or before O1152) -> it settles
+//   in its season (architecture decision 10: a match that may have begun in the season counts in it; the hour of grace on top).
+function postCloseNote(note, rows) {
+  const pv = note ? Number(note.pv) : NaN, t0 = note ? Number(note.t0) : NaN;
+  if (!(pv > 0) || !Number.isFinite(t0)) return false;
+  return (rows || SEASONS).some((r) => r.start < SEASON_UNSCHEDULED && pv >= r.prevClose + SEASON_FINAL.GRACE_MS && t0 < r.start);
+}
+// a scheduled close within a day of nowMs, or a break around it (when a note keeps pv)
+function seasonCloseNear(nowMs, rows) { return (rows || SEASONS).some((r) => r.start < SEASON_UNSCHEDULED && nowMs >= r.prevClose - 86400000 && nowMs < r.start + 86400000); }
+// the quick code of a ranked one: base 2 / 4 / 6 / 9 -> 1 / 3 / 5 / 8, the ranked-seat mask (bits 11-16) cleared; the party and
+//   guest bits stay (a quick code keeps its own)
+function quickOfMt(mt) { const q = { 2: 1, 4: 3, 6: 5, 9: 8 }[baseMt(mt)]; return ((q != null ? (((mt | 0) & ~0xF) | q) : (mt | 0)) & ~(0x3F << 11)); }
 function seasonFinalAt(nowMs, notes, settled, rows) {
   const p = seasonPhaseAt(nowMs, rows);
   if (p.open || p.close == null || nowMs < p.close + SEASON_FINAL.AFTER_MS) return { final: false, waiting: [] };
@@ -13950,6 +13971,11 @@ async function main() {
   //   in RUN.seatlessBot)
   RUN.seatless = dropSeatlessPrivate(recs, starts, processed).n;
   RUN.guestStarts = dropGuestSeatStarts(starts, processed).n;   // O989: a start from (or naming an account on) a couch pair's guest seat counts nowhere
+  // O1152: the minute the last run reached its end (the pulse row; read once here, the stall check below reads the same) -- near a
+  //   season's close a matchmade key first seen in this run keeps it on its note (seenNote: pv), which tells a match begun in the
+  //   break (postCloseNote). Unreadable = none (the match settles in the season, as before).
+  const pulsePrevMin = await readPulseMinute();
+  SEEN_PV = (pulsePrevMin != null && seasonCloseNear(seasonNowMs())) ? pulsePrevMin * 60000 : null;
   // O462: a proven matchmade key's records from accounts its committed table does not seat count nowhere -- ahead of every step that
   //   reads starts or the note (the late screen, Q254's lo, Q261, the Q208 cap, registration, the seat gate). Observe-only until START_PROOF_GATE=1.
   applyStartProof(starts, recs, startsPending, processed, Date.now());
@@ -13994,7 +14020,7 @@ async function main() {
   //   Pulse unreadable / absent = no mark (as before).
   {
     const stallMs = Math.max(6 * 60000, Number(process.env.CRON_STALL_MS || 12 * 60000));
-    const pm = await readPulseMinute();
+    const pm = pulsePrevMin;   // (read once above, O1152)
     const tNow = Date.now();
     if (pm != null && tNow - pm * 60000 > stallMs) {
       signals.stall = { from: pm * 60000, at: tNow };
@@ -14373,7 +14399,7 @@ async function main() {
     confRes = await reconcileConfessions(confessions, groups, processed, confState, leavers, nowMs, {
       penalty: LEAVER_LP_FINE, lpMax: LP_MAX, maturityMs: STARTS_MATURITY_MS,   // O777: the launch week's easy fine while it is on
       lateMs: LATE_RESULT_MS, vecTag, lpBoard: lpId0,   // Q228: a conviction's entry (cv)
-      appliesLpFn: seatAppliesLp,   // O716: (mt, seat) -- a ranked seat of a mixed table; every seat of an old ranked code
+      appliesLpFn: (mt, seat, m) => !(m && postCloseNote(startsPending['~' + m])) && seatAppliesLp(mt, seat),   // O716: (mt, seat) -- a ranked seat of a mixed table; every seat of an old ranked code. O1152: not of a match begun in a season's break
       consistentKeys,   // absolution probe only trusts consistent settle groups (a lone/divergent 0xB1 cancels nothing)
       startOf: (m) => (startsPending[m] && startsPending[m].t0) || 0,   // O181: a confession's streak break sorts at the match's start
       checkpoint: () => saveEarlyMarks(true),   // R1-B2-03: after every points write (fine or refund), before the next exit can happen
@@ -16903,7 +16929,11 @@ async function main() {
     }
     if (c.signedPair) console.log('  msig-pair settle ' + c.m + ': the signed table of ' + plog(c.signedPair.a) + ', ' + plog(c.signedPair.o) + ' (' + c.signedPair.why + ') settled at it (MSIG_PAIR=enforce)');
     let g = c.g;
-    const matchType = g[0].d[2] | 0;   // 2=ranked; visible LP only moves for ranked (quick = MMR only)
+    // O1152: a ranked table begun in a season's break (postCloseNote) settles as a quick one: every read of matchType below (the
+    //   points, the fines, the placement, the ranked rating, the career cells) sees the quick code
+    const postClose = anyAppliesLp(g[0].d[2] | 0) && postCloseNote(startsPending['~' + c.m]);
+    const matchType = postClose ? quickOfMt(g[0].d[2] | 0) : (g[0].d[2] | 0);   // 2=ranked; visible LP only moves for ranked (quick = MMR only)
+    if (postClose) { RUN.postClose = (RUN.postClose | 0) + 1; console.log('  post-close ' + c.m + ': begun after the season closed (first seen in the break) -- its ranked seats settle as quick seats (O1152)'); }
     // Q306: in an endless co-op group, a reason on one record's own fields drops that record (endlessRecordSplit) and flags
     //   its writer only when an honest client cannot have written it; the rest settles when it stands on its own, else it is
     //   held. The reroll bitmap every settle read takes from g[0] is first the one the writers' votes name (endlessRerollCanon).
@@ -19431,7 +19461,7 @@ async function main() {
 if (require.main === module) {
   main().catch(e => { ghErr('run failed: ' + (e && e.stack || e)); process.exit(1); });
 }
-module.exports = { ED_MAGIC, ED_VER, ED_LEN, EAC_EXCUSE, EAC_NOTE_DISP, MIG_NOTE_DISP, migHostLeft, eacDropMaskOf, eacDropSeats, eacExcusePlan, eacExcuseUsed, noteEacExcuse, earlyEndVerdict, earlySeatOf, SUPPORTER: supporters.SUPPORTER, SUPPORTERS_FILE, CLASSIC_OWNERS: classicOwners.CLASSIC, CLASSIC_FILE, CHAT_MUTE: chatMute.CHAT_MUTE, CHAT_MUTE_FILE, CHAT_MUTE_LB, CHAT_REPORT_LB, isVoidDisp, voidByConsensus, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, RS_SOLO_VS_TRIO, RS_TRIO_WIN, lpDelta, lpSeg, eloDeltas, decodeDetails, encodeDetails, dispName, decodeSid, decodeRoster, detectLeavers, appliesLp, isTeamMt, isSubScoreMt, team2WinTeamOf, team2RankOf, TEAM2, baseMt, premadeMaskOf, teamRankOf, leaverLpPenalty, dispClassOf, effectiveLeaverFactor, computeXpGain, creditXp, xpProgressFrac, matchProgressOf, careerWon, xpLevelCost, xpLevelOf, xpBoostMult, CAREER_MAGIC, CAREER_VER, pid, XP_CFG, LEAVER_XP, LP_SEG, LP_SEED, seedLp, reducedStakesPlan, teamLpPlan, RS_MAGIC, readBoardAll, readUserEntry, PAGE_SIZE, PAGE_CAP, boundaryOf, crosslineDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, reconcileStarts, START_MAGIC, STARTS_MATURITY_MS, CONSOLATION_XP, DISPUTE_FLOOR, disputeFloorOf, disputeFloorAdmit, disputeFloorXp, CONSOLE_OWED, owedTag, owedItem, owedItemXp, owedRefund, owedUnsent, consoleOwedTake, consoleOwedPlan, consoleOwedRebase, CONFESS_MAGIC, NOTE_MAGIC, NOTE_DISP, reconcileConfessions, SANITY, sanityFlags, sanitySplit, recordSanityFlags, SANITY_RECORD_SLUGS, SANITY_ROSTER_SLUGS, sidPlausible, pacingDefer, recordFlag, recordMatchSignals, sigDay, sigPlayer, pruneSignals, pairKey, harvestReports, rekeyReports, repKeysReady, REP_KEYS, REP_KEYS_VER, CHAT_KEYS, REPORT_MAGIC, REPORT_DAILY_CAP, trustTierOf, trustPlan, verifiedUniqueReporters, trustIndex, TRUST_T, TRUST_LB, TRUST_REJ_BIT, SHADOW_POOL, getJson, BASE, REPORT_LB, ENDLESS, isEndlessMt, endlessTail, endlessAbstention, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, CP_LB, ENDLESS_LB, ENDLESS_LB_TRIO, groupDecayPlan, GROUP_DECAY, SEASONS, seasonAt, seasonBoardName, seasonTableOk, seasonPhaseAt, seasonPulseTail, PULSE_SEASON, PULSE_SEASON_VER, SEASON_FINAL, seasonFinalAt, SOFT_RESET, softResetLp, seasonSeedLp, seasonNowMs, resolveSeasonBoard, REDEEM_LB, GRANT_LB, REDEEM_MAGIC, GRANT_MAGIC, GRANT_WORDS, REDEEM_CATALOG, decodeRedeemWant, decodeGrantMask, grantBit, setGrantBit, popcountWords, redeemPlan, postForm, postFormDetails, findOrCreateBoard, isTestBoardName, sandboxOn, ghWarn, ghErr, PT_MODE, PT_MT_ALLOWED, PT_SEED_CP, PT_SHARD_COUNT, PT_MIRROR_LB, ACTIVE_MATCH_LB, seedStarterCp, ptBoardPlan, PRIVATE_XP, isPrivateMt, privateProgressOf, creditXpPrivate, BOT_XP, isBotMt, botTierOf, botTierMult, botSeatSplit, botRanksOf, botRankEffOf, botXpGain, botProgressOf, creditXpBot, DEMO_APPID, ENDLESS_XP, computeXpEndless, creditXpEndless, CAMPAIGN_LB, SEEDCAP_REJECT_LADDER_MIN, seedcapRejectWindowMin, seedcapRejectUntilMin, seedcapRejectActive, seedcapNEff,
+module.exports = { ED_MAGIC, ED_VER, ED_LEN, EAC_EXCUSE, EAC_NOTE_DISP, MIG_NOTE_DISP, migHostLeft, eacDropMaskOf, eacDropSeats, eacExcusePlan, eacExcuseUsed, noteEacExcuse, earlyEndVerdict, earlySeatOf, SUPPORTER: supporters.SUPPORTER, SUPPORTERS_FILE, CLASSIC_OWNERS: classicOwners.CLASSIC, CLASSIC_FILE, CHAT_MUTE: chatMute.CHAT_MUTE, CHAT_MUTE_FILE, CHAT_MUTE_LB, CHAT_REPORT_LB, isVoidDisp, voidByConsensus, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, RS_SOLO_VS_TRIO, RS_TRIO_WIN, lpDelta, lpSeg, eloDeltas, decodeDetails, encodeDetails, dispName, decodeSid, decodeRoster, detectLeavers, appliesLp, isTeamMt, isSubScoreMt, team2WinTeamOf, team2RankOf, TEAM2, baseMt, premadeMaskOf, teamRankOf, leaverLpPenalty, dispClassOf, effectiveLeaverFactor, computeXpGain, creditXp, xpProgressFrac, matchProgressOf, careerWon, xpLevelCost, xpLevelOf, xpBoostMult, CAREER_MAGIC, CAREER_VER, pid, XP_CFG, LEAVER_XP, LP_SEG, LP_SEED, seedLp, reducedStakesPlan, teamLpPlan, RS_MAGIC, readBoardAll, readUserEntry, PAGE_SIZE, PAGE_CAP, boundaryOf, crosslineDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, reconcileStarts, START_MAGIC, STARTS_MATURITY_MS, CONSOLATION_XP, DISPUTE_FLOOR, disputeFloorOf, disputeFloorAdmit, disputeFloorXp, CONSOLE_OWED, owedTag, owedItem, owedItemXp, owedRefund, owedUnsent, consoleOwedTake, consoleOwedPlan, consoleOwedRebase, CONFESS_MAGIC, NOTE_MAGIC, NOTE_DISP, reconcileConfessions, SANITY, sanityFlags, sanitySplit, recordSanityFlags, SANITY_RECORD_SLUGS, SANITY_ROSTER_SLUGS, sidPlausible, pacingDefer, recordFlag, recordMatchSignals, sigDay, sigPlayer, pruneSignals, pairKey, harvestReports, rekeyReports, repKeysReady, REP_KEYS, REP_KEYS_VER, CHAT_KEYS, REPORT_MAGIC, REPORT_DAILY_CAP, trustTierOf, trustPlan, verifiedUniqueReporters, trustIndex, TRUST_T, TRUST_LB, TRUST_REJ_BIT, SHADOW_POOL, getJson, BASE, REPORT_LB, ENDLESS, isEndlessMt, endlessTail, endlessAbstention, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, CP_LB, ENDLESS_LB, ENDLESS_LB_TRIO, groupDecayPlan, GROUP_DECAY, SEASONS, seasonAt, seasonBoardName, seasonTableOk, seasonPhaseAt, seasonPulseTail, PULSE_SEASON, PULSE_SEASON_VER, SEASON_FINAL, seasonFinalAt, postCloseNote, seasonCloseNear, quickOfMt, SOFT_RESET, softResetLp, seasonSeedLp, seasonNowMs, resolveSeasonBoard, REDEEM_LB, GRANT_LB, REDEEM_MAGIC, GRANT_MAGIC, GRANT_WORDS, REDEEM_CATALOG, decodeRedeemWant, decodeGrantMask, grantBit, setGrantBit, popcountWords, redeemPlan, postForm, postFormDetails, findOrCreateBoard, isTestBoardName, sandboxOn, ghWarn, ghErr, PT_MODE, PT_MT_ALLOWED, PT_SEED_CP, PT_SHARD_COUNT, PT_MIRROR_LB, ACTIVE_MATCH_LB, seedStarterCp, ptBoardPlan, PRIVATE_XP, isPrivateMt, privateProgressOf, creditXpPrivate, BOT_XP, isBotMt, botTierOf, botTierMult, botSeatSplit, botRanksOf, botRankEffOf, botXpGain, botProgressOf, creditXpBot, DEMO_APPID, ENDLESS_XP, computeXpEndless, creditXpEndless, CAMPAIGN_LB, SEEDCAP_REJECT_LADDER_MIN, seedcapRejectWindowMin, seedcapRejectUntilMin, seedcapRejectActive, seedcapNEff,
   ENDLESS_COMP_LB, SAVE_BOX_LB, SOLO_FILE, COMP, soloSanity, soloChainPlan, rerollChain, soloMilestones, soloAdvance, soloRunKey, soloRunKind, soloRunKept, soloRunSeason, seasonEndMs, pruneSolo, soloStartAttested, loadSolo, saveSolo, segOrderOf, segStartOf, freshOrder, freshOrderPaced, freshSeqPlan, seqStartMs, seqKeptLag, seqKeep, seqAddKept, SEQ_KEPT_MAX, writerReadyAt, writerClaim,
   ENDLESS_COMP_LB_DUO, ENDLESS_COMP_LB_TRIO, SAVE_BOX_LB_DUO, SAVE_BOX_LB_TRIO, teamRunKey, soloMsSlot, groupRecords, nosumVerdict, DISP_NOSUMMARY, isFinishDisp,
   ENDLESS_COMP_LB_QUAD, SAVE_BOX_LB_QUAD, ENDLESS_LB_QUAD, ENDLESS_MAX_PC, compFamKeyOf,   // client knife 3.7a (O178 four seats)
