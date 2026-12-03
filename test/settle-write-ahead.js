@@ -424,7 +424,8 @@ withMutant('noFuseFold', '[8]', (m) => {
     "  for (const sid of Object.keys(changedXp)) rowLayAhead('xw', sid, changedXp[sid] | 0);", "  for (const sid of Object.keys(changedCp)) rowLayAhead('cw', sid, cpClamp(changedCp[sid]));",
     '  for (const d of ebBoards) for (const sid of Object.keys(d.pool || {})) ebLayAhead(d.name, sid, d.pool[sid]);'];
   T('[9] every write pool of the settle is laid ahead before the state goes to disk', lays.every((s) => { const i = SRC.indexOf(s); return i > iDry && i < iSettle; }), lays.filter((s) => !(SRC.indexOf(s) > iDry && SRC.indexOf(s) < iSettle)).join(' | '));
-  T('[9] the rating rows and the trust board run right after it (their touched sets live in this run only)', /\n  saveSettled\(true\);\n  await maintainRating\(soloState, ratingTouched\);[^\n]*\n  await maintainTrust\(\);/.test(SRC));
+  // O1115: the event pass's count line (no board write, its own state file only) may sit right after saveSettled(true); nothing else may
+  T('[9] the rating rows and the trust board run right after it (their touched sets live in this run only)', /\n  saveSettled\(true\);\n(?:  if \(EVT_ON\) \{ try \{ eventPass\.count\([^\n]*\n)?  await maintainRating\(soloState, ratingTouched\);[^\n]*\n  await maintainTrust\(\);/.test(SRC));
   T('[9] every request carries the time limit (getJson, postForm, postFormDetails)', (SRC.match(/signal: reqSignal\(\)/g) || []).length >= 3
     && /const REQUEST_TIMEOUT_MS = Math\.max\(1000, Number\(process\.env\.REQUEST_TIMEOUT_MS \|\| 30000\)\);/.test(SRC));
   const folds = ["if (pw && changedLp[sid] == null && !pastFuse('points', sid, pw)) changedLp[sid] = pw.v | 0;", "if (w && changedXp[sid] == null && !pastFuse('xp', sid, w)) changedXp[sid] = xp[sid] | 0;",

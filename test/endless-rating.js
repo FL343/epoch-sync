@@ -345,8 +345,9 @@ const SRC = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
     /ratingHistRemove\(soloState, pid\(sidC\), famR, tC\.seasonId, ratingRunId\(keyR \|\| soloRunKey\(pid\(sidC\), tC\.seasonId, cg\[0\]\.d\[4\] \| 0\)\)\)/.test(SRC) && /teamRunKey\(Object\.values\(rosterC\)\.map\(String\), tC\.seasonId, cg\[0\]\.d\[4\] \| 0\)/.test(SRC) && /couchCor \? couchRatingFam\(\)/.test(SRC));
   T('[7] every exit path: the upkeep (settle + table) before the projection; the settle-free returns save when it changed',
     (SRC.match(/const st0 = loadSolo\(\); const elpCh = await elpUpkeep\(st0\); await maintainRating\(st0, new Set\(\)\); if \(\(await maintainCup\(st0, null\) \|\| elpCh\) && APPLY_MMR\) saveSolo\(st0, nowMs\);/g) || []).length === 2);
+  // O1115: the event pass's count line (no board write, its own state file only) may sit right after saveSettled(true); nothing else may
   T('[7] main path: upkeep, then prune, then the state save, then the projection beside trust',
-    /\n  await elpUpkeep\(soloState\);[^\n]*\n  \{ const nPr = pruneRatingHist\(soloState, seasonId\);[^\n]*\n[^\n]*\n  saveSettled\(true\);\n  await maintainRating\(soloState, ratingTouched\);[^\n]*\n  await maintainTrust\(\);/.test(SRC));
+    /\n  await elpUpkeep\(soloState\);[^\n]*\n  \{ const nPr = pruneRatingHist\(soloState, seasonId\);[^\n]*\n[^\n]*\n  saveSettled\(true\);\n(?:  if \(EVT_ON\) \{ try \{ eventPass\.count\([^\n]*\n)?  await maintainRating\(soloState, ratingTouched\);[^\n]*\n  await maintainTrust\(\);/.test(SRC));
   const up = SRC.slice(SRC.indexOf('const elpUpkeep = async (st) => {'), SRC.indexOf('const maintainRating = async (st, touched) => {'));
   T('[7] upkeep: EA only; settles the current season; records the table when due, with the bans', /if \(PT_MODE \|\| !st\) return false;/.test(up) && /elpSettleAll\(st, seasonId, nowMs\)/.test(up) && /if \(tiercutDue\(st, seasonId, day\)\) \{/.test(up) && /await banSetOnce\(\)/.test(up) && /elpTabRecord\(st, seasonId, day, nowMs, byFam\)/.test(up));
   const laneSrc = SRC.slice(SRC.indexOf('const maintainRating = async (st, touched) => {'), SRC.indexOf('const persistStartsSide = () => {'));

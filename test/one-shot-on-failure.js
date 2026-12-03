@@ -285,7 +285,8 @@ console.log('-- [6] checkpoint contract --');
   pin('checkpoint after the refund write', /st\.refunded = 1;\s*\n\s*if \(wrote && opts\.checkpoint\) opts\.checkpoint\(\);/);
   // Q334: the settle's state goes to disk before the board writes (saveSettled(true)), the trust upkeep right after it, and again
   //   after the writes, ahead of the redeems
-  pin('main-path tail save stays ahead of the trust / redeem upkeep (persist then keeps it on their exits)', /const saveSettled = \(checkpoint\) => \{[^\n]*\n[^\n]*\n    saveProcessed\(processed\);\s*\n\s*saveSkill\(skill\);/.test(SRC) ? /\n  saveSettled\(true\);\s*\n  await maintainRating\(soloState, ratingTouched\);[^\n]*\n  await maintainTrust\(\);\s*\n[\s\S]*?\n  saveSettled\(false\);[^\n]*\n[\s\S]{0,700}?await processRedeems\(cp\);/ : /^$/);
+  // O1115: the event pass's count line (no board write, its own state file only) may sit right after saveSettled(true); nothing else may
+  pin('main-path tail save stays ahead of the trust / redeem upkeep (persist then keeps it on their exits)', /const saveSettled = \(checkpoint\) => \{[^\n]*\n[^\n]*\n    saveProcessed\(processed\);\s*\n\s*saveSkill\(skill\);/.test(SRC) ? /\n  saveSettled\(true\);\s*\n(?:  if \(EVT_ON\) \{ try \{ eventPass\.count\([^\n]*\n)?  await maintainRating\(soloState, ratingTouched\);[^\n]*\n  await maintainTrust\(\);\s*\n[\s\S]*?\n  saveSettled\(false\);[^\n]*\n[\s\S]{0,700}?await processRedeems\(cp\);/ : /^$/);
 
   // ---- [8] workflow pins ----
   console.log('-- [8] workflow pins --');
