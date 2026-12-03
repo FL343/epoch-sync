@@ -251,12 +251,15 @@ jobs:
           #   test/channel-workflows.js allows these keys here only.
           EVT_PASS: '1'
           #   EVT_OFF: the stop with NO code push (FU6 2026-12-04; for a day no code may be pushed, 12-31): a repository SECRET
-          #   (gh secret set EVT_OFF, value 1) -> no units counted, no event row or carrier written, the event file untouched, until
-          #   it is deleted (the rows then catch up; play in between earns nothing). Unset = '' = on. A secret, not a variable, as
-          #   SEASON_GRANTS / SEASON_OPEN_HOLD: the backup layers take an unset one as a warning and the default (the companion's
-          #   infra/vault/cloud/run-env.js; its test/vault-settle.js lists EVT_OFF as optional) -- set there too if it must follow.
-          #   The GitLab layer's weekly drill wants a CI variable for every secret here: EVT_OFF there = 0 (on), set before this
-          #   line lands, or the drill goes red (FALLBACK ENV DRIFT; its --optional is the mail pair only).
+          #   (gh secret set EVT_OFF; trimmed, case folded -- event-pass.js offMode):
+          #     hold = the units are counted and kept, no board written ("event pass: writes held" each run); deleted -> the rows
+          #            catch up, nothing lost. The first choice when the writes are the trouble.
+          #     1    = the lane stands still: nothing counted or written, the event file untouched; deleted -> the waiting rows
+          #            catch up, play in between earns nothing. Only when the counting itself is the trouble.
+          #   Unset = '' = on; another value = on, said in the log. The run's env listing shows "EVT_OFF: ***" while it is set.
+          #   A secret, not a variable, as SEASON_GRANTS / SEASON_OPEN_HOLD: the backup layers take an unset one as the default
+          #   (the companion's infra/vault/cloud/run-env.js; its test/vault-settle.js 3k lists EVT_OFF optional, and the GitLab
+          #   layer's --optional names it, epoch-ops) -- set there too (CI variable / tier3-env) only if the fallback must follow.
           EVT_OFF: ${{ secrets.EVT_OFF }}
         run: node validate.js
       - name: persist

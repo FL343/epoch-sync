@@ -65,7 +65,7 @@ const CATCH_UP_ON = String(process.env.CATCH_UP || '').toLowerCase() !== 'off';
 const gapShadow = require('./gap-shadow.js');
 const GAP_SHADOW_ON = String(process.env.GAP_SHADOW || '').toLowerCase() !== 'off';
 const eventPass = require('./event-pass.js');   // O1115 the event pass (event-pass.js header: the hooks below, the switch, the knobs; event-plan.js: the rules, shared with the client)
-const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && process.env.EVT_OFF !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';   // main job only; EVT_PASS '1' on (the workflow's line), EVT_OFF '1' the stop (a repository variable)
+const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && eventPass.offMode() !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';   // main job only; EVT_PASS '1' on (the workflow's line), EVT_OFF '1' the stop (a repository variable)
 // a skill entry's deserved points (0 = none)
 function cuOf(sk) { return (CATCH_UP_ON && sk && Number.isFinite(sk.cu) && sk.cu > 0) ? (sk.cu | 0) : 0; }
 // the mode of a versus points line: the soft top tier of points-plan.js (O1093: every versus settleLine call passes it --

@@ -13,7 +13,8 @@
 //       taken back (a tier line tuned up); a bad tune -> the shipped numbers + one warning; a failed write waits (and is
 //       written by the next run even outside the window); 27 -> a day's wait; dry run -> nothing saved or written; the row cap
 //       and the time box leave rows for the next run; an account sealed under another salt is dropped; a throwing board call
-//       never leaves run()
+//       never leaves run(); EVT_OFF 'hold' (spaces / newline / capitals as pasted) -> counted and saved, no board touched, one
+//       line, the rows written by the next run once lifted; an EVT_OFF it does not know -> on, said once
 //   [3] wiring (static): four note() calls, one in each XP credit function, each behind EVT_ON and a positive credit and
 //       handing locals only; one run(), fenced, behind EVT_ON, right before the pulse; the switch is opt-in (EVT_PASS '1') and
 //       off on the playtest / demo job; the credit functions keep their signatures; note()'s body is one try / catch
@@ -24,11 +25,13 @@
 //         event line in the log
 //       - in window, on, dry run: no event write, no event file
 //       - in window, on, EVT_OFF '1' (the repository secret, the stop with no code push): the run of the switch off, byte for
-//         byte; EVT_OFF '' (the secret unset): the run of the switch on
+//         byte; EVT_OFF '' (the secret unset): the run of the switch on; '1\n' (a pasted newline): the stop all the same;
+//         'hold': no event write, every other write and state file as off, every row counted and waiting
 //       - in window, on, the process cut right after the first event row lands: the next run writes the same absolute rows
 //   [M] mutations: note() throwing inside its fence -> the settle the same as off (that is the point of the fence); the fence
 //       removed -> the settle differs (caught); run() throwing -> warned, the settle the same as off; the EVT_ON guards
-//       dropped -> the switch-off run writes the event board (caught); EVT_OFF not read -> the stopped run writes it (caught)
+//       dropped -> the switch-off run writes the event board (caught); EVT_OFF not read -> the stopped run writes it (caught);
+//       the value not trimmed -> '1\n' writes it (caught); the hold not read -> the held run writes it (caught)
 const fs = require('fs'), os = require('os'), path = require('path');
 const H = require('./lib/settle-stub.js');
 for (const k of H.SCRUB.concat(['TIERCUT_CARRIER_SID'])) delete process.env[k];
@@ -196,6 +199,26 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
     T('[2] ... the next run reads it and writes 1060', !r3.err && rowPosts(r3).length === 1 && rowPosts(r3)[0][3] === 1060, J(rowPosts(r3).map((c) => c[3])));
   }
   {
+    // the hold (EVT_OFF 'hold', as a web paste may leave it: spaces, a newline, capitals): counted and saved as ever, no board
+    //   touched, one line; lifted -> the next run writes every row (nothing a player earned is lost). A value it does not know -> on, said
+    const keep = process.env.EVT_OFF;
+    try {
+      process.env.EVT_OFF = ' Hold\n';
+      const h = await runJob({ now: IN, RUN: notesOf([['mm', A, 'k1', { pf: 1 }], ['room', B, 'k2', { lv: 3 }]]) });
+      T('[2] EVT_OFF hold: the units counted and saved (60 / 18), every row waiting, no board read or write, one line',
+        !h.err && h.st && J(Object.values(h.st.ev['0']).map((e) => e.u).sort((a, b) => a - b)) === '[18,60]' && Object.values(h.st.ev['0']).every((e) => e.w === 1)
+        && h.calls.every((c) => c[0] === 'save') && h.logs.filter((l) => /^event pass: writes held \(EVT_OFF hold\)/.test(l)).length === 1, J([h.calls, h.logs]));
+      delete process.env.EVT_OFF;
+      const l = await runJob({ now: IN + MIN, text: h.text, RUN: {} });
+      T('[2] ... the hold lifted: the next run writes both rows as counted, nothing waits',
+        !l.err && rowPosts(l).length === 2 && J(rowPosts(l).map((c) => c[3]).sort((a, b) => a - b)) === '[18,60]' && Object.values(l.st.ev['0']).every((e) => !e.w), J(rowPosts(l)));
+      process.env.EVT_OFF = 'hodl';
+      const u = await runJob({ now: IN, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+      T('[2] EVT_OFF of a value it does not know ("hodl"): on (the row written), said once', !u.err && rowPosts(u).length === 1 && u.calls.filter((c) => c[0] === 'warn' && /EVT_OFF "hodl" not understood/.test(c[1])).length === 1, J(u.calls.map((c) => c[0])));
+      T('[2] offMode: trimmed and case folded', ['1', ' 1\n', 'HOLD', ' hold ', '', undefined].map((v) => { if (v === undefined) delete process.env.EVT_OFF; else process.env.EVT_OFF = v; return EV.offMode(); }).join('|') === '1|1|hold|hold||');
+    } finally { if (keep === undefined) delete process.env.EVT_OFF; else process.env.EVT_OFF = keep; }
+  }
+  {
     const r = await runJob({ now: IN + HOUR, text: st1, RUN: notesOf([['mm', A, 'k1', { pf: 1 }], ['mm', A, 'k4', { pf: 1 }]]) });
     const eA = r.st && Object.values(r.st.ev['0']).find((e) => e.u >= 60 && e.u !== 18);
     T('[2] a replayed credit (same key) adds nothing; a new one adds', !r.err && eA && eA.u === 120 && r.R.dup === 1 && r.R.credited === 1, J([r.R, eA]));
@@ -297,7 +320,7 @@ function stage3() {
   T('[3] ... fenced, behind EVT_ON, right before the pulse (which stays the run\'s last write)',
     /\n  if \(EVT_ON\) \{ try \{ await eventPass\.run\(\{[^\n]*\} catch \(eE\) \{ ghWarn\([^\n]*\} \}\n  await writePulse\(\);   \/\/ O480: the run reached its end\n  writeRunSummary\(\);\n\}/.test(VSRC));
   T('[3] the switch is opt-in (EVT_PASS \'1\'), off on the playtest / demo job, EVT_OFF the stop',
-    VSRC.indexOf("const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && process.env.EVT_OFF !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';") >= 0);
+    VSRC.indexOf("const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && eventPass.offMode() !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';") >= 0);
   const counts = VSRC.match(/eventPass\.count\(/g) || [];
   const cAt = VSRC.indexOf('\n  saveSettled(true);\n  if (EVT_ON) { try { eventPass.count({');
   T('[3] one count() call, fenced, behind EVT_ON, on the line right after saveSettled(true) (the settle\'s marks), before any write of the run',
@@ -307,7 +330,7 @@ function stage3() {
   const late = callAt.filter((i) => i > cAt);
   T('[3] every credit call (' + callAt.length + ') is before the count line -- a credit after it would be counted only by run()\'s fallback', callAt.length >= 8 && late.length === 0, String(late.length));
   T('[3] ... and the count line after the last saveSettled(true) and before maintainRating (the first write after the marks)', cAt < VSRC.indexOf('await maintainRating(soloState, ratingTouched);') && cAt > VSRC.lastIndexOf('function creditXpBot('));
-  T('[3] nothing else of validate.js names the lane', (VSRC.match(/eventPass\b/g) || []).length === 7 && (VSRC.match(/\bEVT_ON\b/g) || []).length === 7);
+  T('[3] nothing else of validate.js names the lane (eventPass: the require, the stop check in the switch line, four notes, count, run)', (VSRC.match(/eventPass\b/g) || []).length === 8 && (VSRC.match(/\bEVT_ON\b/g) || []).length === 7);
   const nb = fnBody(PSRC, 'function note(RUN, lane, sid, g, info) {');
   T('[3] note()\'s whole body is one try / catch (its catch fenced again)', !!nb && /^\{\n  try \{[\s\S]*\n  \} catch \(e\) \{\n    try \{[\s\S]*\} catch \(e2\) \{[^}]*\}\n  \}\n\}$/.test(nb));
 }
@@ -383,6 +406,15 @@ function stage4() {
     && !stop.last.raw.EVENT_PASS_FILE && !/event.pass/i.test(stop.out));
   T('[4] in window, on, EVT_OFF \'\' (the secret unset): the run of the switch on -- the same event rows, the same other writes',
     settled(blank) && evWrites(blank, 70).length > 0 && J(evWrites(blank, 70)) === J(evWrites(on, 70)) && J(evWrites(blank, 71)) === J(evWrites(on, 71)) && writes(blank) === writes(on) && rawBut(blank) === rawBut(on));
+  // the same secret pasted with a newline still stops; 'hold' counts and keeps, writes nothing, every other write as off
+  const stopNl = play(IN, { EVT_PASS: '1', EVT_OFF: '1\n' }), hold = play(IN, { EVT_PASS: '1', EVT_OFF: 'hold' });
+  T('[4] in window, on, EVT_OFF \'1\\n\' (a pasted newline): the stop all the same -- the run of the switch off, no event file',
+    settled(stopNl) && writes(stopNl) === writes(off) && evWrites(stopNl, 70).length + evWrites(stopNl, 71).length === 0 && H.rawUnclocked(stopNl.last.raw, IN) === H.rawUnclocked(off.last.raw, IN) && !stopNl.last.raw.EVENT_PASS_FILE);
+  const heldRows = (p) => { try { return Object.values(JSON.parse(p.last.raw.EVENT_PASS_FILE).ev['0'] || {}); } catch (e) { return []; } };
+  T('[4] in window, on, EVT_OFF \'hold\': no event write, every other board write and state file as off; the event file there, every row counted and waiting; the held line logged',
+    settled(hold) && evWrites(hold, 70).length + evWrites(hold, 71).length === 0 && writes(hold) === writes(off) && rawBut(hold) === rawBut(off)
+    && heldRows(hold).length > 0 && heldRows(hold).length === heldRows(on).length && heldRows(hold).every((e) => e.w === 1)
+    && J(heldRows(hold).map((e) => e.u).sort((a, b) => a - b)) === J(heldRows(on).map((e) => e.u).sort((a, b) => a - b)) && /event pass: writes held \(EVT_OFF hold\)/.test(hold.out));
   // cut right after the first event row lands: the run that settled dies there; the next run writes the rows again, the same
   {
     // the rows wait for the next SETTLING run (the quiet exits carry no event hook): a second quick match of four others
@@ -482,10 +514,24 @@ function stage4() {
     } finally { mu.done(); }
   }
   {
-    const mu = mutant('validate.js', [['validate.js', " && process.env.EVT_OFF !== '1', EVENT_PASS_FILE", ', EVENT_PASS_FILE']]);
+    const mu = mutant('validate.js', [['validate.js', " && eventPass.offMode() !== '1', EVENT_PASS_FILE", ', EVENT_PASS_FILE']]);
     try {
       const p = play(IN, { EVT_PASS: '1', EVT_OFF: '1' }, mu.path);
       T('[M] the stop not read (EVT_OFF dropped from EVT_ON): the stopped run writes the event board -- caught', evWrites(p, 70).length > 0);
+    } finally { mu.done(); }
+  }
+  {
+    const mu = mutant('event-pass.js', [['event-pass.js', '.trim().toLowerCase(); }', '; }']]);
+    try {
+      const p = play(IN, { EVT_PASS: '1', EVT_OFF: '1\n' }, mu.path);
+      T('[M] the value not trimmed: a pasted newline no longer stops -- the event board written, caught', evWrites(p, 70).length > 0);
+    } finally { mu.done(); }
+  }
+  {
+    const mu = mutant('event-pass.js', [['event-pass.js', "if (om === 'hold') {", 'if (false) {']]);
+    try {
+      const p = play(IN, { EVT_PASS: '1', EVT_OFF: 'hold' }, mu.path);
+      T('[M] the hold not read: the held run writes the event board -- caught', evWrites(p, 70).length > 0);
     } finally { mu.done(); }
   }
 }

@@ -21,10 +21,14 @@
 //   Outside every window with nothing left to write both return at once: no board read, no file written, no log line -- the
 //     job's output is the job's of before O1115 byte for byte (test/event-pass.js).
 // Switch: validate.js EVT_ON = not the playtest / demo job (PT_MODE) and EVT_PASS === '1' (the main workflow's line; absent =
-//   off, the switch of PASS_XP / LEAVER_EASE) and EVT_OFF !== '1' (the stop with no code push: the repository SECRET EVT_OFF on
-//   the main workflow, FU6 2026-12-04 -- set to 1, the lane stands still, no note, no count, no write; deleted, the rows catch
-//   up; play in between earns nothing. A secret because the disaster-recovery layers refuse a `${{ vars.X }}` and take an unset
-//   secret as the default).
+//   off, the switch of PASS_XP / LEAVER_EASE) and offMode() !== '1'. EVT_OFF is the stop with no code push: the repository SECRET
+//   on the main workflow (FU6 2026-12-04; trimmed and case folded, offMode()):
+//     hold  -> the units are counted and kept as ever, no board is called (run() returns with one log line); lifted, the rows
+//              catch up and nothing a player earned is lost -- the first choice when the writes are the trouble (decision 10)
+//     1     -> the lane stands still: no note, no count, no write, the event file untouched; lifted, the waiting rows catch up,
+//              but play in between earns nothing -- only when the counting itself is the trouble
+//     unset / 0 -> on; anything else -> on, said once a run (a typo never silently stops or holds anything)
+//   A secret because the disaster-recovery layers refuse a `${{ vars.X }}` and take an unset secret as the default.
 //   Knobs (environment; literal lines of the main workflow's run step -- the disaster-recovery layers replay that step and
 //   refuse a variable expression there, so a knob moves by a push of the workflow file, not by a repository variable):
 //     EVT_TUNE         a tune of the numbers of the event in window (event-plan.js tuneParse; a bad tune is refused whole, warned in window)
@@ -117,6 +121,9 @@ function loadState(ctx) {
   } catch (e) { return { st: null, bad: true }; }
 }
 const badLine = (ctx) => 'event pass: ' + ctx.file + ' is there but unreadable (or of a version this job does not know) -- the event lane stands still this run, nothing counted or written; restore the file from the repo history (the matches settle as ever; O1115)';
+// EVT_OFF as the operator set it (a repository secret: a web paste or a pipe can leave a newline or spaces -- trimmed, case
+//   folded): '1' = the stop (validate.js EVT_ON false, nothing of this lane runs), 'hold' = count, hold the writes; else on
+function offMode() { return String(process.env.EVT_OFF == null ? '' : process.env.EVT_OFF).trim().toLowerCase(); }
 // a row due now: not on the board yet, and not waiting out a day after Steam answered 27
 function rowDue(e, now) { return !!(e && e.w) && !(Number(e.g) > 0 && now - Number(e.g) < GONE_RETRY_MS); }
 function pendingRows(st, now) {
@@ -205,6 +212,12 @@ async function run(ctx) {
   const st = L.st;
   // nothing to do: no event in window and no row waiting -> silent (the job's output of before O1115, byte for byte)
   if (!live && !pendingRows(st, now)) return R;
+  // the hold (EVT_OFF 'hold', the repository secret; FU6 2026-12-04): the units were counted and saved by count() as ever, no board
+  //   is called this run; lifted, the rows catch up -- nothing a player earned is lost (architecture decision 10). A value it does
+  //   not know is said once and read as on (a typo must not silently stop or hold anything)
+  const om = offMode();
+  if (om === 'hold') { console.log('event pass: writes held (EVT_OFF hold) -- the units are counted and kept, the rows wait for the hold to lift'); R.held = true; return R; }
+  if (om && om !== '0') (ctx.warn || console.log)('event pass: EVT_OFF "' + om.slice(0, 20) + '" not understood (1 = stop, hold = hold the writes) -- running as on');
   if (!ctx.apply) return R;   // dry run: the count step logged what it counted, nothing is written
   const warn = ctx.warn, log = (m) => console.log(m);
   const kOf = (sid) => ctx.pid(DOMAIN + '|' + sid);
@@ -313,4 +326,4 @@ async function run(ctx) {
   return R;
 }
 
-module.exports = { note, count, run, tally, liveEvent, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, DOMAIN };
+module.exports = { note, count, run, tally, liveEvent, offMode, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, DOMAIN };
