@@ -312,6 +312,39 @@ function world0() {
   const nb = await sweeps(gNoBudget, 'daily', 1, 0);
   assert('mutant (no budget check) is caught by the budget-0 check', nb[0].st.looked === POP);
 
+  // ---- [10] O1115 the event keepsake (EVENT_ITEMS: a topped event_box cell; GRANTS_EVENT '1' only) ----
+  console.log('=== grants [10] O1115 the event keepsake ===');
+  {
+    const EP = require('../event-plan.js');
+    const ITEM = g.GRANTS.EVENT_ITEMS[0][1];
+    const evRow = (sid, units, tier, done) => ({ steamID: sid, score: units, detailData: v.encodeDetails(EP.rowEncode([EP.cellPack(units, tier, done)], 29500000)) });
+    // S1 topped the track, S3 is at tier 7 (not topped), S2 topped but already holds the keepsake
+    const withEvent = () => { const w = world0(); w.boards.event_box = [evRow(S1, 1680, 8, true), evRow(S3, 1500, 7, false), evRow(S2, 1700, 8, true)]; w.inv[S2] = (w.inv[S2] || []).concat([ITEM]); return w; };
+    const runIn = async (gm, world, env, mode) => { const fk = fakeSteam(world); const logs = []; const st = await gm.run({ v, env: Object.assign({}, ENV, env), nowMs: NOW, mode, fetch: fk.fetch, log: (m) => logs.push(m) }); return { st, fk, logs }; };
+    const runOn = (gm, env, mode) => runIn(gm, withEvent(), env, mode);
+    const noListing = (r) => JSON.stringify([r.st, r.logs, r.fk.calls.filter((c) => !/GetLeaderboardsForGame/.test(c.path)).map((c) => [c.path, c.q, c.input])]);
+    // off: the same run as a world without the event board at all (no read of it, nothing new), daily and fast
+    for (const mode of ['daily', 'fast']) {
+      const off = await runOn(g, {}, mode);
+      const bare = await runIn(g, world0(), {}, mode);
+      const evId = String(1000 + Object.keys(withEvent().boards).indexOf('event_box'));
+      assert('off (' + mode + '): the event board is never read and nobody gets the keepsake', !off.fk.calls.some((c) => c.q && c.q.leaderboardid === evId) && !off.fk.calls.some((c) => c.input && (c.input.itemdefid || []).indexOf(ITEM) >= 0));
+      assert('off (' + mode + '): stat, log and every call the same as a run with no event board at all (but the board listing)', noListing(off) === noListing(bare));
+    }
+    const on = await runOn(g, { GRANTS_EVENT: '1' }, 'fast');
+    const got = (r, sid) => r.fk.calls.filter((c) => c.input && c.input.steamid === sid && (c.input.itemdefid || []).indexOf(ITEM) >= 0).length;
+    assert('on: the topped account gets the keepsake once (' + ITEM + '), the tier-7 one does not, the holder is not sent it again (' + [got(on, S1), got(on, S3), got(on, S2)] + ')', got(on, S1) === 1 && got(on, S3) === 0 && got(on, S2) === 0);
+    const on2 = await runOn(g, { GRANTS_EVENT: '1', GRANTS_DRY: '1' }, 'fast');
+    assert('on, dry: planned, not sent', on2.st.wouldGrant[ITEM] === 1 && got(on2, S1) === 0);
+    eq('eventItems: topped / not topped / another magic / no cell', [g.eventItems(EP.rowEncode([EP.cellPack(1680, 8, true)], 1)), g.eventItems(EP.rowEncode([EP.cellPack(1500, 7, false)], 1)), g.eventItems([0xCF | 256, 1, 1, 0]), g.eventItems(EP.rowEncode([], 1))], [[ITEM], [], [], []]);
+    // mutation: the switch dropped -> the off run reads the event board and grants the keepsake
+    const gNoSwitch = mutant('noevtswitch', "const evRows = env.GRANTS_EVENT === '1' ?", 'const evRows = true ?');
+    assert('mutant (the GRANTS_EVENT switch dropped) grants the keepsake with the switch off -- caught', got(await runOn(gNoSwitch, {}, 'fast'), S1) === 1);
+    // mutation: the topped bit ignored -> the tier-7 account gets it
+    const gAnyCell = mutant('anycell', 'return !!(c && c.done);', 'return !!c;');
+    assert('mutant (any cell earns it) gives it to the tier-7 account -- caught', got(await runOn(gAnyCell, { GRANTS_EVENT: '1' }, 'fast'), S3) === 1);
+  }
+
   if (failN) { console.log('\n' + failN + ' FAIL'); process.exit(1); }
   console.log('\nALL PASS');
 })().catch((e) => { console.log('  FAIL  threw ' + (e && e.stack)); process.exit(1); });

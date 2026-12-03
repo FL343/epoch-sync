@@ -38,6 +38,7 @@
 //   GRANTS_EA_END         end of early access, ISO (unset = still early access: the veteran badge is open)
 //   GRANTS_LIVE           '1' = every candidate now (manual override); otherwise only the GRANTS_ALLOW list until GRANTS_LAUNCH_AT
 //   GRANTS_DRY            '1' = plan and log, never write
+//   GRANTS_EVENT          '1' = the event keepsakes (EVENT_ITEMS: a topped event_box cell, O1115); unset = off (no event board read)
 //   GRANTS_SIDS           comma-separated account ids to look at INSTEAD of the mirror board (smoke tests / a manual
 //                         backfill); the GRANTS_LIVE / GRANTS_ALLOW gate still applies
 // Logs carry counts and HMAC pseudonyms only (pid), never a raw account id.
@@ -55,6 +56,10 @@ const GRANTS = Object.freeze({
   RANK_VERSUS_BASE: 401,      // 401..404 = ranked platinum..grandmaster
   RANK_ENDLESS_BASE: 405,     // 405..408 = competitive endless platinum..grandmaster
   LEVEL_ITEMS: [[411, 50], [412, 100], [413, 200]],
+  // O1115 the event pass: [event id, item] -- the keepsake of a topped track (the topped bit of his event_box cell, written by the
+  //   reconcile job's event lane, event-pass.js); off unless GRANTS_EVENT === '1' (a repository variable of grants.yml: switched
+  //   on once the item definition is published on Steam -- off, this run reads no event board and grants nothing new)
+  EVENT_ITEMS: [[0, 211]],
   PURCHASE_WAIT_MS: 14 * 24 * 3600 * 1000,      // the refund window: a purchase item waits until it is over
   FIRST_WEEKS_MS: 14 * 24 * 3600 * 1000,        // the first-weeks badge covers licenses granted before launch + 14 days
   MIRROR_LB: 'mirror_box',
@@ -104,6 +109,11 @@ function bestTier(tiers) {
   return best;
 }
 function levelItems(level) { return GRANTS.LEVEL_ITEMS.filter(([, lv]) => (level | 0) >= lv).map(([id]) => id); }
+// O1115: the event keepsakes of an event_box row's details (event-plan.js cellOf: the topped bit, written by the reconcile job)
+function eventItems(det) {
+  const EP = require('./event-plan.js');
+  return GRANTS.EVENT_ITEMS.filter(([k]) => { const c = EP.cellOf(det, k); return !!(c && c.done); }).map(([, id]) => id);
+}
 
 // CheckAppOwnership (v4) -> the license start (ms) when the player bought it himself and kept it; else null.
 //   Not his own (family sharing: ownersteamid is the lender), not permanent (free weekend, family share, site
@@ -290,6 +300,8 @@ async function run(opts) {
   const lpRows = []; for (const id of lpIds) lpRows.push(await rowsOf(id));
   const xpRows = await rowsOf(xpId);
   const famRows = []; for (const [fam, id] of famIds) famRows.push([fam, await rowsOf(id)]);
+  // O1115: the event board, only when switched on (off = no read, nothing new: the run of before O1115)
+  const evRows = env.GRANTS_EVENT === '1' ? await rowsOf(idOf(require('./event-plan.js').BOX)) : null;
 
   const one = async (sid) => {
     try {
@@ -309,6 +321,8 @@ async function run(opts) {
       // level
       const xe = xpRows.get(sid);
       if (xe) earned.push(...levelItems(v.xpLevelOf(xe.score | 0)));
+      // O1115: the event keepsakes (switched on only)
+      if (evRows) { const ee = evRows.get(sid); if (ee) earned.push(...eventItems(v.decodeDetails(ee.detailData))); }
       // the daily runs: Steam's own promo sweep (playtime lamps) + purchase items
       if (mode !== 'fast') {
         if (!dry) {
@@ -346,7 +360,7 @@ async function run(opts) {
   return stat;
 }
 
-module.exports = { GRANTS, ENDLESS_TIER_ORDER, lpPeakOf, versusRankItems, endlessRankItems, endlessTierOf, bestTier, levelItems, ownLicenseMs,
+module.exports = { GRANTS, ENDLESS_TIER_ORDER, lpPeakOf, versusRankItems, endlessRankItems, endlessTierOf, bestTier, levelItems, eventItems, ownLicenseMs,
   purchaseItems, requestIdOf, candidatesOf, ringPos, ringOrder, ringStepOf, modeOf, missingItems, api, run };
 
 if (require.main === module) {

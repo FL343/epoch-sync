@@ -55,5 +55,8 @@ jobs:
           GRANTS_ALLOW: ${{ secrets.GRANTS_ALLOW }}
           GRANTS_LIVE: ${{ vars.GRANTS_LIVE }}
           GRANTS_DRY: ${{ vars.GRANTS_DRY }}
+          # O1115: the event keepsake (grants.js EVENT_ITEMS; a topped event_box cell). Unset = off; set the repository variable
+          #   to '1' once its item definition is published on Steam (until then an AddItem of it would fail every run)
+          GRANTS_EVENT: ${{ vars.GRANTS_EVENT }}
           GRANTS_MODE: ${{ inputs.mode }}
         run: node grants.js
