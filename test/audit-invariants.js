@@ -137,4 +137,43 @@ ok(r.violations.length === 1 && r.violations[0].indexOf('like count') === 0, 'a 
   }
 }
 
+// 8) O1115 the event pass: event_box and event_cfg are audited against the event lane's own state (audit.js EVENT_BOARDS)
+{
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const AU = require('../audit.js');
+  const EP = require('../event-plan.js');
+  const auSrc = fs.readFileSync(path.join(__dirname, '..', 'audit.js'), 'utf8');
+  const st = { v: 1, ev: { 0: { [pid(A)]: { u: 60 }, [pid(B)]: { u: 36 } } }, cp: pid(C) };
+  ok(AU.auditEventBoards([A, B], [C], st).length === 0, 'O1115 event box rows of credited accounts + the carrier row: clean');
+  ok(AU.auditEventBoards([A, X], [C], st).some((v) => /event box entry/.test(v)), 'O1115 an event box row of an account the lane never credited: violation');
+  ok(AU.auditEventBoards([D], [], st, { xp: { [pid(D)]: 1 } }).length === 1, 'O1115 ... even when another lane knows him (the closure is the event state alone)');
+  ok(AU.auditEventBoards([], [X], st).length === 1 && AU.auditEventBoards([], [C, A], st).length >= 1, 'O1115 event cfg: a row off the carrier / a second row: violation');
+  ok(AU.auditEventBoards([A], [], {}).length === 1, 'O1115 lost event state: the rows are foreign (as every lane)');
+  // class tripwire: every board the event lane writes is audited (inventory + closure), by the rules module's names
+  const pSrc = fs.readFileSync(path.join(__dirname, '..', 'event-pass.js'), 'utf8');
+  const writes = (pSrc.match(/SetLeaderboardScore/g) || []).length;
+  ok(writes === 2 && /function boxName\(sandbox\) \{ return process\.env\.EVT_BOX_LB \|\| \(sandbox \? EP\.BOX \+ '_test' : EP\.BOX\); \}/.test(pSrc)
+    && /function cfgName\(sandbox\) \{ return process\.env\.EVT_CFG_LB \|\| \(sandbox \? EP\.CFG \+ '_test' : EP\.CFG\); \}/.test(pSrc),
+    'O1115 the event lane writes two boards (' + writes + ' write sites), named by event-plan.js -- a new one goes into audit.js EVENT_BOARDS');
+  ok(AU.EVENT_BOARDS.map((x) => x[0]).sort().join() === [EP.BOX, EP.CFG].sort().join(), 'O1115 both are in EVENT_BOARDS');
+  ok(/for \(const w of EVENT_BOARDS\) want\.push\(w\);/.test(auSrc) && /auditEventBoards\(evRows\['event box'\], evRows\['event cfg'\], loadJson\(/.test(auSrc), 'O1115 audit main wires the inventory and the closure check');
+  const ROOT = path.join(__dirname, '..').replace(/\\/g, '/');
+  const mutant = (good, bad) => {
+    if (auSrc.indexOf(good) < 0) throw new Error('mutation anchor missing: ' + good.slice(0, 80));
+    const m = auSrc.split(good).join(bad).replace(/require\('\.\//g, "require('" + ROOT + '/');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-o1115-mut-'));
+    const p = path.join(dir, 'audit.js'); fs.writeFileSync(p, m);
+    try { return require(p); } finally { delete require.cache[p]; try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} }
+  };
+  for (const [name, good, bad, isRed] of [
+    ['the box closure takes every account', "if (!own.has(h)) out.push('event box entry '", "if (false) out.push('event box entry '", (M) => M.auditEventBoards([X], [C], st).length === 0],
+    ['the carrier check dropped', 'if (h !== st.cp) out.push(', 'if (false) out.push(', (M) => M.auditEventBoards([], [X], st).length === 0],
+    ['event_cfg dropped from the list', "const EVENT_BOARDS = [[EP.BOX, 'event box'], [EP.CFG, 'event cfg']];", "const EVENT_BOARDS = [[EP.BOX, 'event box']];", (M) => M.EVENT_BOARDS.length !== 2],
+  ]) {
+    let red = false;
+    try { red = !!isRed(mutant(good, bad)); } catch (e) { red = true; }
+    ok(red, 'O1115 mutation "' + name + '" is caught');
+  }
+}
+
 console.log('audit-invariants: all ' + n + ' assertions passed');

@@ -57,6 +57,23 @@ function grantClosureExtra(sup, classic, campaignRows, explains) {
 //   (validate.js processLikes `known`; xp.json is never pruned), so a row for anybody else is a foreign write.
 const LIKE_BOARDS = [[LIKE_BOX_LB, 'like box'], [LIKE_COUNT_LB, 'like count']];
 const LIKE_TRUSTED = [[LIKE_COUNT_LB, 'like count']];
+// O1115 the event pass (event-pass.js; rules event-plan.js): two trusted boards, ONE writer lane each, both inventory (provisioned
+//   ahead of the job's push -- a new board can stay out of the listing for an hour). event_box: one row per account, written only
+//   for an account the lane credited -- its closure is the lane's own state alone (event-pass.json ev.<event>.<pid>), not the
+//   union of the other lanes' state: a row of a player the others know but the event lane never credited is still foreign.
+//   event_cfg: one carrier row, on the account the lane last wrote it from (the state's cp). Not exempt from the trusted check
+//   (O1175's rule: every trusted board the job writes is audited or exempt with a reason; these two are audited).
+const EP = require('./event-plan.js');
+const EVENT_BOARDS = [[EP.BOX, 'event box'], [EP.CFG, 'event cfg']];
+function auditEventBoards(boxSids, cfgSids, evState) {
+  const st = evState || {}, own = new Set(), out = [];
+  for (const id of Object.keys(st.ev || {})) for (const p of Object.keys(st.ev[id] || {})) own.add(p);
+  for (const sid of boxSids || []) { const h = pid(String(sid)); if (!own.has(h)) out.push('event box entry ' + h.slice(0, 8) + ' outside the event lane state (foreign writer / lost state)'); }
+  const cfg = cfgSids || [];
+  if (cfg.length > 1) out.push('event cfg holds ' + cfg.length + ' rows (one carrier row expected)');
+  for (const sid of cfg) { const h = pid(String(sid)); if (h !== st.cp) out.push('event cfg entry ' + h.slice(0, 8) + ' is not the carrier the event lane wrote from'); }
+  return out;
+}
 // O276 (client knife 5.1b, 2026-10-18): every cron-written endless ladder is a trusted board like endless_board (the closure once held only
 //   endless_board and its season twins). Their names are this repo's public defaults (the jobs never override them), and every writer of
 //   one of them enters the state the closure reads (recordEndlessSignals for every own-record seat, xp for every endless settle).
@@ -137,6 +154,7 @@ async function main() {
   const want = [[RANKED_LB, 'rating'], [LP_LB, 'points'], [TRUST_LB, 'trust'], [REPORT_LB, 'report'], [CP_LB, 'cp'], [ENDLESS_LB, 'endless'], [REDEEM_LB, 'redeem'], [GRANT_LB, 'grant']];
   if (XP_LB) want.push([XP_LB, 'xp']);
   for (const w of LIKE_BOARDS) want.push(w);   // O520: provisioned by the reconcile's bootstrap every run
+  for (const w of EVENT_BOARDS) want.push(w);  // O1115: provisioned ahead of the event lane's push (see EVENT_BOARDS)
   for (const [name, label] of want) if (!byName[name]) violations.push(label + ' board missing from listing');
   const shardListed = all.filter(b => { const n = String(b.name || b.Name); return n.indexOf(PREFIX) === 0 && n.indexOf('test') < 0; });
   // O348 (3) (knife 5.5b-1 S5): the reconcile's shard set (PREFIX+0..N-1, shardPlan) -- extra prefix boards are reported, not read
@@ -200,6 +218,18 @@ async function main() {
   }
   const res = auditTrusted(trusted, state, extraByLabel);
   for (const v of res.violations) violations.push(v);
+  // O1115: the two event boards against the event lane's own state (see EVENT_BOARDS)
+  {
+    const evRows = {};
+    for (const [name, label] of EVENT_BOARDS) {
+      if (!byName[name]) continue;
+      const br = await readBoardAll(byName[name].id, label + ' board');
+      if (!br.complete) ghWarn(label + ' read incomplete -- a row on a page not read is not checked');
+      evRows[label] = br.ents.map((e) => String(e.steamID));
+      console.log(label + ': ' + evRows[label].length + ' entries');
+    }
+    for (const x of auditEventBoards(evRows['event box'], evRows['event cfg'], loadJson(process.env.EVENT_PASS_FILE || 'event-pass.json', {}))) violations.push(x);
+  }
   console.log('closure: ' + res.entries + ' board pids vs ' + res.known + ' state pids; state-only (benign, e.g. post-wipe) ' + res.stateOnly);
 
   // 3) shard/report hygiene + telemetry
@@ -253,4 +283,4 @@ async function main() {
 if (require.main === module) {
   main().catch(e => { ghErr('audit failed: ' + (e && e.stack || e)); process.exit(1); });
 }
-module.exports = { auditTrusted, ENDLESS_TRUSTED, seasonTwinOf, LIKE_BOARDS, LIKE_TRUSTED, GRANT_LANES, grantClosureExtra, campaignRowExplains };
+module.exports = { auditTrusted, ENDLESS_TRUSTED, seasonTwinOf, LIKE_BOARDS, LIKE_TRUSTED, GRANT_LANES, grantClosureExtra, campaignRowExplains, EVENT_BOARDS, auditEventBoards };
