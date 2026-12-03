@@ -192,6 +192,17 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
     const r2 = await runJob({ now: IN, noBoards: true, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
     T('[2] a board missing from the listing: created, with a warning to provision it ahead', !r2.err && r2.calls.some((c) => c[0] === 'create' && c[1] === 'event_box') && r2.calls.some((c) => c[0] === 'warn' && /provision it ahead/.test(c[1])));
   }
+  {
+    // 2026-12-31: the founding season's grant writes go first -- Beijing 12-31 12:00 .. 01-01 12:00 no row is written
+    const y0 = Date.UTC(2026, 11, 31, 4, 0), y1 = Date.UTC(2027, 0, 1, 4, 0);
+    T('[2] the yield window is Beijing 2026-12-31 12:00 .. 2027-01-01 12:00, inside the event', J(EV.YIELD) === J([[y0, y1]]) && EP.inWindow(EP.copyCfg(E0), y0) && EP.inWindow(EP.copyCfg(E0), y1 - 1));
+    const r = await runJob({ now: y0 + HOUR, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] in the yield window: counted and saved, no row written, it waits (the carrier row still goes)', !r.err && r.R.credited === 1 && rowPosts(r).length === 0 && Object.values(r.st.ev['0'])[0].w === 1 && cfgPosts(r).length === 1, J(r.R));
+    const r2 = await runJob({ now: y1, text: r.text, RUN: {} });
+    T('[2] ... and written once it is over', !r2.err && rowPosts(r2).length === 1 && rowPosts(r2)[0][3] === 60, J(r2.calls));
+    const r3 = await runJob({ now: y0 - MIN, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] ... and not a minute before it', !r3.err && rowPosts(r3).length === 1);
+  }
   stage3();
   stage4();
   console.log(failN ? ('\nevent-pass: FAIL x' + failN) : '\nevent-pass: all ok');

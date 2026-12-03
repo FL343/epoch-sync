@@ -244,14 +244,12 @@ jobs:
           #   event units by mode; the job counts them only inside the event's window on its own clock (event 0: the winter sale,
           #   Beijing 2026-12-18 02:00 .. the end of 01-05, 6 h settle grace) and writes event_box / event_cfg. Outside every window
           #   it does nothing at all. Main channel only (EVT_ON = not PT_MODE, EVT_PASS '1', EVT_OFF not '1'). Off = delete the
-          #   EVT_PASS line (the state and the rows already written stay). The repository variables move it with no code push:
-          #   EVT_OFF '1' = the stop; EVT_TUNE = the event's numbers (event-plan.js tuneParse; a bad one is refused whole);
-          #   EVT_ROWS_PER_RUN = rows a run at most (default 300; lower it to make room for another lane's writes).
+          #   EVT_PASS line (the state and the rows already written stay). Literal lines only (the disaster-recovery layers replay
+          #   this step's env and refuse an expression): to move the event's numbers add EVT_TUNE: '<tune>' here (event-plan.js
+          #   tuneParse; a bad one is refused whole), rows a run EVT_ROWS_PER_RUN: '<n>' (default 300) -- a push of this file.
+          #   On 2026-12-31 the rows wait by themselves (event-pass.js YIELD: the season's grant writes go first).
           #   test/channel-workflows.js allows these keys here only.
           EVT_PASS: '1'
-          EVT_OFF: ${{ vars.EVT_OFF }}
-          EVT_TUNE: ${{ vars.EVT_TUNE }}
-          EVT_ROWS_PER_RUN: ${{ vars.EVT_ROWS_PER_RUN }}
         run: node validate.js
       - name: persist
         id: persist
