@@ -18,11 +18,13 @@
 //   refuse an expression there, so a knob moves by a push of the workflow file, not by a repository variable):
 //     EVT_TUNE         a tune of the numbers of the event in window (event-plan.js tuneParse; a bad tune is refused whole, warned in window)
 //     EVT_ROWS_PER_RUN   rows written a run at most (default 300; the rest wait for the next run)
-//   YIELD (below): the rows wait by themselves while another lane needs the run (2026-12-31: the founding season's grant
-//     writes, about 3,000 rows over some 15 runs, and nobody pushes code that day); the units are still counted and saved.
 //     EVT_STOP_AT_S      no row write starts this late into the run (default 360 s; the run step is cut at 8 min)
 //     EVT_WRITE_BUDGET_S the rows' own time box (default 60 s)
 //     EVT_BOX_LB / EVT_CFG_LB  board names (default event_box / event_cfg; a sandbox run: *_test)
+//   The founding season's grant writes (2026-12-31, about 3,000 rows over some 15 runs) need no yield from this lane: they
+//     run earlier in every run (before the classic grant; the quiet exits too), at most 200 rows / 90 s and none started past
+//     420 s, on another board (grant_box); this lane starts no write past 360 s, so a long grant run leaves it nothing to
+//     write that run (the rules-season lane, 2026-12-03, answering FU6's condition (e)).
 // State (EVENT_PASS_FILE, default event-pass.json; committed to the public repo): keys of the lane's own domain only
 //   (pid('evt|' + account), DOMAIN), the account sealed while his row waits (as pass-xp.json): { v: 1, ev: { <event id>:
 //   { <key>: { u: units, t: tier (only raised), ks: the last KEEP credit keys (salted hashes: a replay of a credit -- a
@@ -44,11 +46,6 @@ const DOMAIN = 'evt';            // the lane's own pseudonym domain (validate.js
                                  //   public board tie a key of this file to an account and to nothing else
 const GONE_RETRY_MS = 24 * 3600000;
 const FAIL_MAX = 300;            // failed writes in a row (about a day of runs) before a row stops being tried
-// windows (UTC ms, [from, to)) in which no event_box row is written (they wait; the carrier row and the counting go on):
-//   Beijing 2026-12-31 12:00 (the founding season closes, its grant writes begin: about 3,000 rows over some 15 runs) .. 16:00.
-//   Four hours, not more: the client drops an optimistic credit not confirmed within six (companion plan section 5.7).
-const YIELD = [[Date.UTC(2026, 11, 31, 4, 0), Date.UTC(2026, 11, 31, 8, 0)]];
-function yielding(now) { return YIELD.some((w) => now >= w[0] && now < w[1]); }
 const VER = 1;
 
 function envNum(k, def, lo, hi) {
@@ -199,8 +196,7 @@ async function run(ctx) {
       const e = st.ev[id][p];
       if (rowDue(e, now) && due.indexOf(p) < 0) due.push(p);
     }
-    const per = yielding(now) ? 0 : envNum('EVT_ROWS_PER_RUN', 300, 0, 5000);
-    if (yielding(now) && due.length) R.yielded = due.length;
+    const per = envNum('EVT_ROWS_PER_RUN', 300, 0, 5000);
     if (due.length > per) { R.rowsLeft += due.length - per; due.length = per; }
     if (due.length) {
       const t0 = Date.now(), stopAt = envNum('EVT_STOP_AT_S', 360, 0, 600) * 1000, budget = envNum('EVT_WRITE_BUDGET_S', 60, 0, 600) * 1000;
@@ -262,9 +258,9 @@ async function run(ctx) {
   save();
   log('event pass: ' + (live ? 'event ' + live.cfg.id + ' open (counts until ' + new Date(live.cfg.endMs + live.cfg.graceMs).toISOString() + ')' : 'no event open, rows waiting')
     + ', notes ' + R.notes + ', credited ' + R.credited + ' (+' + R.units + ' units)' + (R.dup ? ', replays ' + R.dup : '') + (R.late ? ', after the window ' + R.late : '')
-    + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.seeded ? ' seeded ' + R.seeded : '') + (R.seedFail ? ' unread ' + R.seedFail : '') + (R.yielded ? ' (waiting out the season grant writes)' : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
+    + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.seeded ? ' seeded ' + R.seeded : '') + (R.seedFail ? ' unread ' + R.seedFail : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
   if (ctx.RUN) ctx.RUN.eventPass = R.credited + '/' + R.rows;
   return R;
 }
 
-module.exports = { note, run, liveEvent, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, YIELD, yielding, DOMAIN };
+module.exports = { note, run, liveEvent, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, DOMAIN };

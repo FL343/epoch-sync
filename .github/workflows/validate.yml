@@ -247,7 +247,7 @@ jobs:
           #   EVT_PASS line (the state and the rows already written stay). Literal lines only (the disaster-recovery layers replay
           #   this step's env and refuse an expression): to move the event's numbers add EVT_TUNE: '<tune>' here (event-plan.js
           #   tuneParse; a bad one is refused whole), rows a run EVT_ROWS_PER_RUN: '<n>' (default 300) -- a push of this file.
-          #   On 2026-12-31 the rows wait by themselves (event-pass.js YIELD: the season's grant writes go first).
+          #   2026-12-31 needs no push either: the season's grant writes run first in every run (event-pass.js header).
           #   test/channel-workflows.js allows these keys here only.
           EVT_PASS: '1'
         run: node validate.js
