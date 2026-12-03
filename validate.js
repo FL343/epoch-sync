@@ -64,6 +64,8 @@ const CATCH_UP_ON = String(process.env.CATCH_UP || '').toLowerCase() !== 'off';
 //   points-plan.js is untouched. GAP_SHADOW=off switches it off; a throw warns and the settle goes on as ever.
 const gapShadow = require('./gap-shadow.js');
 const GAP_SHADOW_ON = String(process.env.GAP_SHADOW || '').toLowerCase() !== 'off';
+const eventPass = require('./event-pass.js');   // O1115 the event pass (event-pass.js header: the hooks below, the switch, the knobs; event-plan.js: the rules, shared with the client)
+const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && process.env.EVT_OFF !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';   // main job only; EVT_PASS '1' on (the workflow's line), EVT_OFF '1' the stop (a repository variable)
 // a skill entry's deserved points (0 = none)
 function cuOf(sk) { return (CATCH_UP_ON && sk && Number.isFinite(sk.cu) && sk.cu > 0) ? (sk.cu | 0) : 0; }
 // the mode of a versus points line: the soft top tier of points-plan.js (O1093: every versus settleLine call passes it --
@@ -8049,6 +8051,7 @@ function creditXp(g, matchType, scores, rankOf, xp, changedXp, xpState, leavers,
     const gain0 = computeXpGain(cls, rank0, scores[seat] | 0, isRanked, firstWin, factor * pf, bm);
     const gain = (quitLone && cls !== 'abandoner') ? Math.max(CONSOLATION_XP, gain0) : gain0;   // W103: never below the consolation it replaces
     if (gain > 0) { xp[sid] = (xp[sid] | 0) + gain; changedXp[sid] = xp[sid]; }
+    if (EVT_ON && gain > 0) eventPass.note(RUN, 'mm', sid, g, { pf });   // O1115: event units by the levels played (never throws)
     if (cls === 'valid') { st.games += 1; noteFinish(leavers, p, st.games); }   // denominator = real finishes (innocent/abandoner don't count; mirrors client window); O717 N2: + the leave window
     // career counters (client recordGame mirror): a leaver writes no record -> counts nothing here,
     // which is exactly the client's abandoner branch (nothing credited). Cumulative in state, so the
@@ -8086,6 +8089,7 @@ function creditXpEndless(g, tail, xp, changedXp, spSet, mult) {   // O216: class
     const sd = (typeof tail.startOf === 'function' && tail.startOf(sid) != null) ? (tail.startOf(sid) | 0) : (tail.startDepth | 0);   // cloud audit Q237: the team competitive lane passes each writer's own start
     const gain = Math.round(computeXpEndless(sd, tail.endDepth, bm) * ((mult > 0 && isFinite(mult)) ? mult : 1));
     if (gain > 0) { xp[sid] = (xp[sid] | 0) + gain; changedXp[sid] = xp[sid]; }
+    if (EVT_ON && gain > 0) eventPass.note(RUN, 'endless', sid, g, { a: sd, tail, mult });   // O1115: event units by the depth paid (never throws)
     console.log('  xp-endless ' + plog(sid) + ' ' + cls + ' depth ' + sd + '->' + (tail.endDepth | 0)
       + (bm !== 1 ? ' boost x' + bm : '') + ' +' + gain + ' -> ' + (xp[sid] | 0));
   }
@@ -11312,6 +11316,7 @@ function creditXpPrivateWith(g, rankOf, lv, xp, changedXp, xpState, today, spSet
     const credited = Math.min(gain, room);
     st.pvXp = (st.pvXp | 0) + credited;
     if (credited > 0) { xp[sid] = (xp[sid] | 0) + credited; changedXp[sid] = xp[sid]; }
+    if (EVT_ON && credited > 0) eventPass.note(RUN, 'room', sid, g, { lv });   // O1115: event units by the room's levels (never throws)
     console.log('  xp-private ' + plog(sid) + ' ' + cls + ' rank' + ((rankOf[sid] || 1) | 0) + ' lv' + lv
       + (bm !== 1 ? ' boost x' + bm : '') + ' +' + credited
       + (credited < gain ? ' (day-capped from ' + gain + ')' : '') + ' -> ' + (xp[sid] | 0) + (lone ? ' (lone x' + passPlan.LONE_MULT + ', O1014)' : ''));
@@ -11361,6 +11366,7 @@ function creditXpBot(g, lv, xp, changedXp, xpState, today, spSet, lone, signed) 
       st.btXp = (st.btXp | 0) + credited;
     }
     if (credited > 0) { xp[sid] = (xp[sid] | 0) + credited; changedXp[sid] = xp[sid]; }
+    if (EVT_ON && credited > 0) eventPass.note(RUN, 'bot', sid, g, { lv });   // O1115: event units by the levels passed (never throws)
     console.log('  xp-bots ' + plog(sid) + ' ' + cls + ' lv' + (lv | 0)
       + ' rank' + (ranks[seatKey] | 0) + '/' + n + (humans >= 2 ? ' eff' + (Math.round(rankEff * 100) / 100) : '')
       + ' tier' + botTierOf(mt) + (lone ? (signed ? ' lone signed' : ' lone') : '')
@@ -19681,6 +19687,7 @@ async function main() {
   //   pulse alone after them (it stays the run's last write, test/cron-pulse.js [8]); fenced and time-boxed inside passWriteRows
   if (PASS_ON && xpId && APPLY_MMR) await passWriteRows(passState, nowMs, passRun);
   if (PASS_ON && Object.keys(passRun).length) console.log('pass: ' + Object.keys(passRun).sort().map((k) => k + ' ' + passRun[k]).join(', ') + ' (O1014)');
+  if (EVT_ON) { try { await eventPass.run({ RUN, nowMs, apply: APPLY_MMR, sandbox: sandboxOn(), lr, file: EVENT_PASS_FILE, save: (t) => writeStateFile(EVENT_PASS_FILE, t), pid, plog, warn: ghWarn, seal: (x) => pwSealName(String(x), pwKeys()), open: (x) => pwOpenName(x, pwKeys()), findOrCreateBoard, readBoardAll, postFormDetails, mapPool, KEY, APPID, CONCURRENCY }); } catch (eE) { ghWarn('event pass failed (' + String((eE && eE.message) || eE).slice(0, 120) + ') -- the settle is untouched, its rows wait for the next run (O1115)'); } }
   await writePulse();   // O480: the run reached its end
   writeRunSummary();
 }

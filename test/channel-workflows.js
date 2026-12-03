@@ -94,6 +94,18 @@ console.log('-- reconcile twins --');
       const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && /\bPASS_XP\b/.test(read(f)));
       T('PASS_XP on no other workflow (allowed: validate.yml)', elsewhere.length === 0, elsewhere.join(','));
     }
+    // O1115 the event pass: main channel only -> validate.yml only; EVT_PASS only as '1' there (absent = off), the three
+    //   repository-variable knobs mapped from vars.* (moved with no code push), none of them on another workflow
+    {
+      const EVT = { EVT_PASS: (v) => v === "'1'", EVT_OFF: (v) => v === '${{ vars.EVT_OFF }}', EVT_TUNE: (v) => v === '${{ vars.EVT_TUNE }}', EVT_ROWS_PER_RUN: (v) => v === '${{ vars.EVT_ROWS_PER_RUN }}' };
+      for (const [k, valid] of Object.entries(EVT)) {
+        if (k in vRun) T('validate.yml: ' + k + ' well-formed', valid(vRun[k]), vRun[k]);
+        const re = new RegExp('\\b' + k + '\\b');
+        const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && re.test(read(f)));
+        T(k + ' on no other workflow (allowed: validate.yml)', elsewhere.length === 0, elsewhere.join(','));
+      }
+      T('validate.yml: the event pass knobs come with its switch (all or none)', Object.keys(EVT).every((k) => k in vRun) || Object.keys(EVT).every((k) => !(k in vRun)));
+    }
     // O777: the launch week is one window -- the XP pin and the easy fine end at the same instant (both or neither)
     T('validate.yml: LEAVER_XP_RECORD_ONLY_UNTIL and LEAVER_LP_EASY_UNTIL name the same instant (both or neither)',
       vRun.LEAVER_XP_RECORD_ONLY_UNTIL === vRun.LEAVER_LP_EASY_UNTIL && (vRun.LEAVER_LP_EASY == null) === (vRun.LEAVER_LP_EASY_UNTIL == null),
@@ -125,6 +137,7 @@ console.log('-- reconcile twins --');
       RFDUO_FILE: /const processRfduo = async \(\) => \{\s*if \(PT_MODE\) return;/,   // couch classic duo ladder: main app only (companion knife D3)
       CLASSIC_FILE: /const processClassicOwners = async \(xpMap, writers\) => \{\s*if \(PT_MODE\) return;/,   // classic loyalty crate: main app only
       PASS_XP_FILE: /const PASS_ON = !PT_MODE && /,   // O1014 the friend's pass: main app only (every pass line is behind PASS_ON)
+      EVENT_PASS_FILE: /const EVT_ON = process\.env\.PT_MODE !== '1' && /,   // O1115 the event pass: main app only (every event line is behind EVT_ON)
     };
     const vjs = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
     const written = [...new Set(Array.from(vjs.matchAll(/writeStateFile\(([A-Z0-9_]+_FILE),/g), m => m[1]))].sort();

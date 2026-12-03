@@ -240,6 +240,18 @@ jobs:
           #   Off = delete this line: every record settles as before O1014; pass-xp.json and the rows already written stay as
           #   they are and are read again if it comes back on. test/channel-workflows.js allows it here only, as '1'.
           PASS_XP: '1'
+          # O1115 the event pass (event-pass.js header; rules event-plan.js, shared with the client): every seat credited XP earns
+          #   event units by mode; the job counts them only inside the event's window on its own clock (event 0: the winter sale,
+          #   Beijing 2026-12-18 02:00 .. the end of 01-05, 6 h settle grace) and writes event_box / event_cfg. Outside every window
+          #   it does nothing at all. Main channel only (EVT_ON = not PT_MODE, EVT_PASS '1', EVT_OFF not '1'). Off = delete the
+          #   EVT_PASS line (the state and the rows already written stay). The repository variables move it with no code push:
+          #   EVT_OFF '1' = the stop; EVT_TUNE = the event's numbers (event-plan.js tuneParse; a bad one is refused whole);
+          #   EVT_ROWS_PER_RUN = rows a run at most (default 300; lower it to make room for another lane's writes).
+          #   test/channel-workflows.js allows these keys here only.
+          EVT_PASS: '1'
+          EVT_OFF: ${{ vars.EVT_OFF }}
+          EVT_TUNE: ${{ vars.EVT_TUNE }}
+          EVT_ROWS_PER_RUN: ${{ vars.EVT_ROWS_PER_RUN }}
         run: node validate.js
       - name: persist
         id: persist
@@ -255,7 +267,7 @@ jobs:
           JOB_LIMIT_S: '600'
         run: |
           state_files=""
-          for f in processed.json skill.json leavers.json xp.json starts.json signals.json groups.json confessions.json unmatched.json supporters.json classic.json endless-solo.json campaign-endless.json rfduo.json chat-mute.json pending-writes.json trust.json likes.json pass-xp.json err-reports.json; do
+          for f in processed.json skill.json leavers.json xp.json starts.json signals.json groups.json confessions.json unmatched.json supporters.json classic.json endless-solo.json campaign-endless.json rfduo.json chat-mute.json pending-writes.json trust.json likes.json pass-xp.json err-reports.json event-pass.json; do
             [ -f "$f" ] && state_files="$state_files $f"
           done
           printf '%s\n' $state_files > "$RUNNER_TEMP/state-files"
