@@ -1,0 +1,358 @@
+'use strict';
+// O1115 the event pass (event-pass.js; rules event-plan.js): validate.js gains seven lines -- the require and the switch, one
+// note() in each of the four XP credit functions, one fenced run() before the pulse -- and changes none.
+//   [1] note(): records lane / account / key / levels; never throws whatever it is handed (a failure is counted, warned once)
+//   [2] run() on a fake job: outside every window with nothing waiting -> no call of any kind, no line logged, nothing saved;
+//       in window -> units by mode, the state saved BEFORE the first write, the carrier row once (again only when the numbers
+//       move), every moved row written (absolute: units, tier, topped bit); a replayed credit adds nothing; a tier is never
+//       taken back (a tier line tuned up); a bad tune -> the shipped numbers + one warning; a failed write waits (and is
+//       written by the next run even outside the window); 27 -> a day's wait; dry run -> nothing saved or written; the row cap
+//       and the time box leave rows for the next run; an account sealed under another salt is dropped; a throwing board call
+//       never leaves run()
+//   [3] wiring (static): four note() calls, one in each XP credit function, each behind EVT_ON and a positive credit and
+//       handing locals only; one run(), fenced, behind EVT_ON, right before the pulse; the switch is opt-in (EVT_PASS '1') and
+//       off on the playtest / demo job; the credit functions keep their signatures; note()'s body is one try / catch
+//   [4] over the REAL main() (offline board stub, the clock pinned): a quick match of four and a friends' room of two
+//       - in window, on: event_box rows (quick 60 units = 10 points, the room 36 = 6) + one event_cfg row; every other board
+//         write and every other state file the same as the run with the switch off, byte for byte (but for the clock stamps)
+//       - out of window (before the start), on: every board write and every state file the same as off, no event file, no
+//         event line in the log
+//       - in window, on, dry run: no event write, no event file
+//       - in window, on, the process cut right after the first event row lands: the next run writes the same absolute rows
+//   [M] mutations: note() throwing inside its fence -> the settle the same as off (that is the point of the fence); the fence
+//       removed -> the settle differs (caught); run() throwing -> warned, the settle the same as off; the EVT_ON guards
+//       dropped -> the switch-off run writes the event board (caught)
+const fs = require('fs'), os = require('os'), path = require('path');
+const H = require('./lib/settle-stub.js');
+for (const k of H.SCRUB.concat(['TIERCUT_CARRIER_SID'])) delete process.env[k];
+process.env.STATE_SALT = 's';
+const EP = require(path.join(H.ROOT, 'event-plan.js'));
+const EV = require(path.join(H.ROOT, 'event-pass.js'));
+const VSRC = fs.readFileSync(H.VALIDATE, 'utf8');
+const PSRC = fs.readFileSync(path.join(H.ROOT, 'event-pass.js'), 'utf8');
+
+let failN = 0;
+const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + detail : '')); } };
+const J = JSON.stringify;
+const MIN = 60000, HOUR = 3600000, DAY = 86400000;
+const E0 = EP.EVENTS[0];
+const IN = E0.startMs + 2 * DAY, BEFORE = E0.startMs - 3 * DAY;
+
+// ---- [1] note ----
+console.log('[1] note()');
+{
+  const RUN = {};
+  const g = [{ d: [0xB1, 3, 1, 0x1234, 1234, 0] }];
+  EV.note(RUN, 'mm', '76561198000000001', g, { pf: 4 / 6 });
+  EV.note(RUN, 'endless', '76561198000000002', g, { a: 3, tail: { endDepth: 9 }, mult: 0.5 });
+  EV.note(RUN, 'room', '76561198000000003', g, { lv: 9 });
+  T('[1] records lane, account, key and levels', J(RUN.evNotes) === J([
+    { lane: 'mm', sid: '76561198000000001', key: '4660_1234_1', info: { pf: 4 / 6 } },
+    { lane: 'endless', sid: '76561198000000002', key: '4660_1234_1', info: { a: 3, b: 9, mult: 0.5 } },
+    { lane: 'room', sid: '76561198000000003', key: '4660_1234_1', info: { lv: 9 } }]), J(RUN.evNotes));
+  const logs = [], log0 = console.log;
+  console.log = (m) => logs.push(String(m));
+  let threw = false;
+  try {
+    const frozen = Object.freeze({});
+    EV.note(frozen, 'mm', '1', g, { pf: 1 });                  // cannot record: counted? (frozen: not even that) -- never throws
+    EV.note(null, 'mm', '1', g, { pf: 1 });
+    EV.note({}, 'endless', '1', null, { tail: { get endDepth() { throw new Error('getter'); } } });
+    EV.note({}, 'bot', { toString() { throw new Error('sid'); } }, g, null);
+  } catch (e) { threw = true; } finally { console.log = log0; }
+  T('[1] never throws whatever it is handed', !threw);
+  T('[1] ... and warns once a run (not once per failure)', logs.filter((l) => /event pass: a credit note failed/.test(l)).length === 1, J(logs));
+}
+
+// ---- [2] run() on a fake job ----
+console.log('[2] run() on a fake job');
+function fakeJob(o) {
+  const calls = [], files = { text: o.text || null };
+  const sids = {};
+  const ctx = {
+    RUN: Object.assign({ t0: Date.now() }, o.RUN || {}), nowMs: o.now, apply: o.apply !== false, sandbox: false,
+    lr: { json: { response: { leaderboards: o.noBoards ? [] : [{ id: 70, name: 'event_box' }, { id: 71, name: 'event_cfg' }, { id: 72, name: 'cron_pulse' }] } } },
+    file: path.join(os.tmpdir(), 'event-pass-test-nonexistent-' + process.pid + '.json'),
+    pid: (s) => require('crypto').createHmac('sha256', 's').update(String(s)).digest('hex').slice(0, 16),
+    plog: (s) => String(s).slice(-4),
+    warn: (m) => calls.push(['warn', m]),
+    seal: (s) => { const k = '~' + Buffer.from(String(s)).toString('base64url'); sids[k] = String(s); return k; },
+    open: (k) => (o.badSalt ? k : (sids[k] || Buffer.from(String(k).slice(1), 'base64url').toString())),
+    save: (t) => { calls.push(['save']); files.text = t; },
+    findOrCreateBoard: async (name) => { calls.push(['create', name]); return 99; },
+    readBoardAll: async (id) => { calls.push(['read', id]); return { ents: id === 72 ? [{ steamID: '76561198000099999' }] : (o.cfgEnts || []) }; },
+    postFormDetails: async (p, params, det) => {
+      calls.push(['post', params.leaderboardid, params.steamid, params.score, det]);
+      if (o.throwPost) throw new Error('net');
+      const r = typeof o.post === 'function' ? o.post(params) : 1;
+      return { ok: true, status: 200, json: { result: { result: r } } };
+    },
+    mapPool: async (items, n, fn) => { for (const x of items) await fn(x); },
+    KEY: 'k', APPID: 1, CONCURRENCY: 1,
+  };
+  // the real loadState reads ctx.file: give it the state text through a temp file
+  if (files.text != null) { ctx.file = path.join(os.tmpdir(), 'event-pass-test-' + process.pid + '-' + Math.random().toString(36).slice(2) + '.json'); fs.writeFileSync(ctx.file, files.text); }
+  return { ctx, calls, files, done: () => { try { fs.unlinkSync(ctx.file); } catch (e) {} } };
+}
+async function runJob(o) {
+  const f = fakeJob(o);
+  const logs = [], log0 = console.log;
+  console.log = (m) => logs.push(String(m));
+  let R, err = null;
+  try { R = await EV.run(f.ctx); } catch (e) { err = e; } finally { console.log = log0; f.done(); }
+  return { R, err, calls: f.calls, text: f.files.text, st: f.files.text ? JSON.parse(f.files.text) : null, logs };
+}
+const notesOf = (list) => ({ evNotes: list.map(([lane, sid, key, info]) => ({ lane, sid, key, info })) });
+const A = '76561198000000011', B = '76561198000000012';
+const rowPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 70);
+const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
+(async () => {
+  {
+    const r = await runJob({ now: BEFORE, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] outside every window, nothing waiting: no call of any kind, no line logged, nothing saved', !r.err && r.calls.length === 0 && r.logs.length === 0 && r.text == null, J([r.calls, r.logs]));
+    const r2 = await runJob({ now: E0.endMs + E0.graceMs, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] ... the same once the grace is over', !r2.err && r2.calls.length === 0 && r2.logs.length === 0, J([r2.calls, r2.logs]));
+  }
+  let st1;
+  {
+    const r = await runJob({ now: IN, RUN: notesOf([['mm', A, 'k1', { pf: 1 }], ['room', B, 'k2', { lv: 3 }], ['bot', B, 'k3', { lv: 0 }]]) });
+    const pA = r.st && Object.values(r.st.ev['0']).find((e) => e.u === 60);
+    T('[2] in window: units by mode (quick full 60, a room of 3 levels 18, a bot match of 0 levels nothing)',
+      !r.err && r.st && J(Object.values(r.st.ev['0']).map((e) => e.u).sort((a, b) => a - b)) === '[18,60]', r.err ? String(r.err) : J(r.st));
+    const firstSave = r.calls.findIndex((c) => c[0] === 'save'), firstPost = r.calls.findIndex((c) => c[0] === 'post');
+    T('[2] the state is saved before the first write', firstSave >= 0 && firstPost > firstSave, J(r.calls.map((c) => c[0])));
+    const rows = rowPosts(r);
+    T('[2] both rows written: absolute units as the score, the cell (units, tier, topped) in the details',
+      rows.length === 2 && rows.some((c) => c[2] === A && c[3] === 60 && J(EP.cellOf(c[4], 0)) === J({ units: 60, tier: 0, done: false }))
+      && rows.some((c) => c[2] === B && c[3] === 18), J(rows));
+    const cfg = cfgPosts(r);
+    T('[2] the carrier row once, on the pulse\'s carrier account, the numbers in force', cfg.length === 1 && cfg[0][2] === '76561198000099999' && J(EP.cfgDecode(cfg[0][4])) === J(EP.copyCfg(E0)), J(cfg));
+    T('[2] nothing waits after the writes; the accounts only sealed in the state', !!pA && !pA.w && !(r.text || '').includes(A) && !(r.text || '').includes(B));
+    T('[2] one summary line', r.logs.filter((l) => /^event pass: event 0 open/.test(l)).length === 1, J(r.logs));
+    st1 = r.text;
+  }
+  {
+    const r = await runJob({ now: IN + HOUR, text: st1, RUN: notesOf([['mm', A, 'k1', { pf: 1 }], ['mm', A, 'k4', { pf: 1 }]]) });
+    const eA = r.st && Object.values(r.st.ev['0']).find((e) => e.u >= 60 && e.u !== 18);
+    T('[2] a replayed credit (same key) adds nothing; a new one adds', !r.err && eA && eA.u === 120 && r.R.dup === 1 && r.R.credited === 1, J([r.R, eA]));
+    T('[2] the carrier row is not written again when the numbers did not move', cfgPosts(r).length === 0 && r.R.cfg === 'same', J(r.R));
+  }
+  {
+    // 600 units = 100 points = tier 3 by the shipped lines; tune the lines up -> the tier stays 3, the next credit keeps it
+    const big = JSON.parse(st1); const p = Object.keys(big.ev['0']).find((k) => big.ev['0'][k].u === 60); big.ev['0'][p].u = 600; big.ev['0'][p].t = 3;
+    process.env.EVT_TUNE = 'tiers=50,100,150,200,250,300,350,400';
+    const r = await runJob({ now: IN, text: J(big), RUN: notesOf([['bot', A, 'k9', { lv: 6 }]]) });
+    delete process.env.EVT_TUNE;
+    T('[2] a tier line tuned up never takes a tier back', !r.err && r.st.ev['0'][p].u === 624 && r.st.ev['0'][p].t === 3, J(r.st && r.st.ev['0'][p]));
+    T('[2] ... and the carrier row carries the tuned numbers', cfgPosts(r).length === 1 && J(EP.cfgDecode(cfgPosts(r)[0][4]).tiers) === J([50, 100, 150, 200, 250, 300, 350, 400]));
+    process.env.EVT_TUNE = 'mm=99';
+    const r2 = await runJob({ now: IN, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    delete process.env.EVT_TUNE;
+    T('[2] a bad tune: the shipped numbers, one warning', !r2.err && r2.R.units === 60 && r2.calls.filter((c) => c[0] === 'warn' && /EVT_TUNE refused/.test(c[1])).length === 1, J(r2.calls));
+  }
+  {
+    const r = await runJob({ now: IN, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]), post: (p) => (p.leaderboardid === 70 ? 5 : 1) });
+    const e = r.st && Object.values(r.st.ev['0'])[0];
+    T('[2] a failed row write waits (w kept, failure counted)', !r.err && e && e.w === 1 && e.f === 1, J(e));
+    const r2 = await runJob({ now: E0.endMs + E0.graceMs + DAY, text: r.text, RUN: {} });
+    const e2 = r2.st && Object.values(r2.st.ev['0'])[0];
+    T('[2] ... and the next run writes it even outside the window (nothing credited there)', !r2.err && rowPosts(r2).length === 1 && rowPosts(r2)[0][3] === 60 && !e2.w && r2.R.credited === 0, J([r2.calls, e2]));
+    const r3 = await runJob({ now: E0.endMs + E0.graceMs + 2 * DAY, text: r2.text, RUN: notesOf([['mm', A, 'k5', { pf: 1 }]]) });
+    T('[2] ... after which the job is silent again outside the window (a late note counts nothing)', !r3.err && r3.calls.length === 0 && r3.logs.length === 0, J(r3.calls));
+  }
+  {
+    const r = await runJob({ now: IN, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]), post: (p) => (p.leaderboardid === 70 ? 27 : 1) });
+    const e = r.st && Object.values(r.st.ev['0'])[0];
+    T('[2] 27: his row waits a day', !r.err && e && e.w === 1 && Number(e.g) === IN && r.R.gone === 1, J(e));
+    const r2 = await runJob({ now: IN + HOUR, text: r.text, RUN: {} });
+    T('[2] ... not tried an hour later', !r2.err && rowPosts(r2).length === 0, J(r2.calls));
+    const r3 = await runJob({ now: IN + DAY + MIN, text: r.text, RUN: {} });
+    T('[2] ... tried again a day later', !r3.err && rowPosts(r3).length === 1, J(r3.calls));
+  }
+  {
+    const r = await runJob({ now: IN, apply: false, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] dry run: counted, nothing saved, nothing written', !r.err && r.R.credited === 1 && r.text == null && !r.calls.some((c) => c[0] === 'post' || c[0] === 'save'), J(r.calls));
+  }
+  {
+    process.env.EVT_ROWS_PER_RUN = '0';
+    const r = await runJob({ now: IN, RUN: notesOf([['mm', A, 'k1', { pf: 1 }], ['mm', B, 'k1', { pf: 1 }]]) });
+    delete process.env.EVT_ROWS_PER_RUN;
+    T('[2] EVT_ROWS_PER_RUN 0: no row written, both wait', !r.err && rowPosts(r).length === 0 && r.R.rowsLeft === 2 && Object.values(r.st.ev['0']).every((e) => e.w === 1), J(r.R));
+    const r2 = await runJob({ now: IN, RUN: Object.assign({ t0: Date.now() - 400000 }, notesOf([['mm', A, 'k1', { pf: 1 }]])) });
+    T('[2] past the stop time of the run: no row write starts, it waits', !r2.err && rowPosts(r2).length === 0 && r2.R.rowsLeft === 1, J(r2.R));
+  }
+  {
+    const r = await runJob({ now: IN, badSalt: true, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    const e = r.st && Object.values(r.st.ev['0'])[0];
+    T('[2] an account sealed under another salt: dropped from the writes (units kept), never retried', !r.err && rowPosts(r).length === 0 && e && e.u === 60 && !e.w && r.R.unsealed === 1, J([r.R, e]));
+  }
+  {
+    const r = await runJob({ now: IN, throwPost: true, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] a board call that throws never leaves run(); the row waits', !r.err && Object.values(r.st.ev['0'])[0].w === 1, String(r.err));
+    const r2 = await runJob({ now: IN, noBoards: true, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] a board missing from the listing: created, with a warning to provision it ahead', !r2.err && r2.calls.some((c) => c[0] === 'create' && c[1] === 'event_box') && r2.calls.some((c) => c[0] === 'warn' && /provision it ahead/.test(c[1])));
+  }
+  stage3();
+  stage4();
+  console.log(failN ? ('\nevent-pass: FAIL x' + failN) : '\nevent-pass: all ok');
+  process.exitCode = failN ? 1 : 0;
+})().catch((e) => { console.log('  FAIL  threw: ' + (e && e.stack)); process.exitCode = 1; });
+
+// ---- [3] wiring ----
+function fnBody(src, head) {
+  const i = src.indexOf(head);
+  if (i < 0) return null;
+  let depth = 0, j = src.indexOf('{', i);
+  for (let k = j; k < src.length; k++) { if (src[k] === '{') depth++; else if (src[k] === '}') { depth--; if (depth === 0) return src.slice(j, k + 1); } }
+  return null;
+}
+function stage3() {
+  console.log('[3] wiring (static)');
+  const calls = VSRC.match(/eventPass\.note\(/g) || [];
+  T('[3] four note() calls', calls.length === 4, String(calls.length));
+  const HOOK = [
+    ['function creditXp(g, matchType, scores, rankOf, xp, changedXp, xpState, leavers, today, progFrac, careerDet, spSet, sk, quitLone) {', "if (EVT_ON && gain > 0) eventPass.note(RUN, 'mm', sid, g, { pf });"],
+    ['function creditXpEndless(g, tail, xp, changedXp, spSet, mult) {', "if (EVT_ON && gain > 0) eventPass.note(RUN, 'endless', sid, g, { a: sd, tail, mult });"],
+    ['function creditXpPrivateWith(g, rankOf, lv, xp, changedXp, xpState, today, spSet, pv) {', "if (EVT_ON && credited > 0) eventPass.note(RUN, 'room', sid, g, { lv });"],
+    ['function creditXpBot(g, lv, xp, changedXp, xpState, today, spSet, lone, signed) {', "if (EVT_ON && credited > 0) eventPass.note(RUN, 'bot', sid, g, { lv });"],
+  ];
+  for (const [head, line] of HOOK) {
+    const body = fnBody(VSRC, head);
+    T('[3] ' + head.slice(9, head.indexOf('(')) + ': signature unchanged and its one note() line inside, right after the credit', !!body && body.indexOf(line) >= 0 && body.split('eventPass.note(').length === 2
+      && /changedXp\[sid\] = xp\[sid\]; \}\n\s*if \(EVT_ON && (gain|credited) > 0\) eventPass\.note\(/.test(body), head.slice(0, 40));
+  }
+  const runs = VSRC.match(/eventPass\.run\(/g) || [];
+  T('[3] one run() call', runs.length === 1, String(runs.length));
+  T('[3] ... fenced, behind EVT_ON, right before the pulse (which stays the run\'s last write)',
+    /\n  if \(EVT_ON\) \{ try \{ await eventPass\.run\(\{[^\n]*\} catch \(eE\) \{ ghWarn\([^\n]*\} \}\n  await writePulse\(\);   \/\/ O480: the run reached its end\n  writeRunSummary\(\);\n\}/.test(VSRC));
+  T('[3] the switch is opt-in (EVT_PASS \'1\'), off on the playtest / demo job, EVT_OFF the stop',
+    VSRC.indexOf("const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && process.env.EVT_OFF !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';") >= 0);
+  T('[3] nothing else of validate.js names the lane', (VSRC.match(/eventPass\b/g) || []).length === 6 && (VSRC.match(/\bEVT_ON\b/g) || []).length === 6);
+  const nb = fnBody(PSRC, 'function note(RUN, lane, sid, g, info) {');
+  T('[3] note()\'s whole body is one try / catch (its catch fenced again)', !!nb && /^\{\n  try \{[\s\S]*\n  \} catch \(e\) \{\n    try \{[\s\S]*\} catch \(e2\) \{[^}]*\}\n  \}\n\}$/.test(nb));
+}
+
+// ---- [4] over the real main() ----
+const PROGRESS = 5, CARRIER = H.SID(7700);
+const BOARDS = (recs) => H.shardBoards(recs, [{ id: PROGRESS, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] }, { id: 7, name: 'points', entries: [] },
+  { id: 8, name: 'cp_bank', entries: [] }, { id: 70, name: 'event_box', entries: [] }, { id: 71, name: 'event_cfg', entries: [] }]);
+const QA = [H.SID(7701), H.SID(7702), H.SID(7703), H.SID(7704)], RA = [H.SID(7711), H.SID(7712)];
+function matches() {
+  const qs = [6100, 5200, 4300, 3400];
+  const S = QA.map((s, seat) => ({ sid: s, d: H.rec(0xB2, 1, 0x7701, seat, 0, false, QA, QA.map(() => 0)) }));
+  const R = QA.map((s, seat) => ({ sid: s, d: H.rec(0xB1, 1, 0x7701, seat, seat + 1, seat === 0, QA, qs) }));
+  const rS = RA.map((s, seat) => ({ sid: s, d: H.rec(0xB2, 10, 0x7711, seat, 0, false, RA, [500, 300]) }));
+  const rR = RA.map((s, seat) => ({ sid: s, d: H.rec(0xB1, 10, 0x7711, seat, seat + 1, seat === 0, RA, [500, 300]) }));
+  return { first: S.concat(rS), all: S.concat(R, rS, rR), qKey: H.keyOf(S[0].d), rKey: H.keyOf(rS[0].d) };
+}
+// the runs of one play: starts, then the results 7 minutes on, then two more runs (a room waits for its pacing)
+function play(at, env, script) {
+  const m = matches();
+  const base = Object.assign({ TIERCUT_CARRIER_SID: CARRIER }, H.clockEnv((at - Date.now()) / 1000), env || {});
+  const rs = [];
+  let state = null;
+  for (const [ms, recs] of [[0, m.first], [7 * MIN, m.all], [7 * MIN, m.all], [7 * MIN, m.all]]) {
+    const r = H.runCron(BOARDS(recs), state ? H.advance(state, ms) : null, base, script || null, 'event-pass');
+    rs.push(r); state = r.state;
+    if (r.code !== 0) break;
+  }
+  return { rs, last: rs[rs.length - 1], m, at, out: rs.map((x) => x.out).join('') };
+}
+const settled = (p) => p.rs.every((r) => r.code === 0) && new Set(p.last.state.PROCESSED_FILE || []).has(p.m.qKey) && new Set(p.last.state.PROCESSED_FILE || []).has(p.m.rKey);
+const isEvt = (b) => /leaderboardid=7[01](&|$)/.test(b);
+const writes = (p) => p.rs.map((r) => r.posts.filter((x) => /SetLeaderboardScore/.test(x.url) && !isEvt(x.body)).map((x) => x.body).sort()).map((x) => J(x)).join('\n');
+const evWrites = (p, id) => [].concat(...p.rs.map((r) => H.setPosts(r, id)));
+const rawBut = (p) => { const r = Object.assign({}, p.last.raw); delete r.EVENT_PASS_FILE; return H.rawUnclocked(r, p.at); };   // the stamps read around the pinned clock
+function mutant(file, pairs) {
+  const ROOT = H.ROOT.replace(/\\/g, '/');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'event-pass-mut-'));
+  let v = VSRC, e = PSRC;
+  for (const [f, good, bad] of pairs) {
+    const src = f === 'validate.js' ? v : e;
+    if (src.indexOf(good) < 0) throw new Error('mutation anchor missing in ' + f + ': ' + good.slice(0, 80));
+    if (f === 'validate.js') v = src.split(good).join(bad); else e = src.split(good).join(bad);
+  }
+  fs.writeFileSync(path.join(dir, 'event-pass.js'), e.replace(/require\('\.\//g, "require('" + ROOT + '/'));
+  v = v.replace("require('./event-pass.js')", "require('" + dir.replace(/\\/g, '/') + "/event-pass.js')").replace(/require\('\.\//g, "require('" + ROOT + '/').replace(/__dirname/g, J(ROOT));
+  const p = path.join(dir, 'validate.js'); fs.writeFileSync(p, v);
+  return { path: p, done: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (x) {} } };
+}
+function stage4() {
+  console.log('[4] over the real main()');
+  const off = play(IN), on = play(IN, { EVT_PASS: '1' });
+  T('[4] both settle the quick match and the room', settled(off) && settled(on), on.out.slice(-1500));
+  const box = evWrites(on, 70), cfg = evWrites(on, 71);
+  const scoreOf = (sid) => box.filter((x) => new RegExp('steamid=' + sid + '(&|$)').test(x.body)).map((x) => Number(/score=(-?[0-9]+)/.exec(x.body)[1]));
+  T('[4] in window, on: event_box rows -- the quick match 60 units each (10 points), the room 36 (6 points)',
+    QA.every((s) => J(scoreOf(s)) === '[60]') && RA.every((s) => J(scoreOf(s)) === '[36]') && box.length === 6, J(QA.concat(RA).map(scoreOf)));
+  T('[4] ... one event_cfg row on the carrier, the shipped numbers', cfg.length === 1 && new RegExp('steamid=' + CARRIER + '(&|$)').test(cfg[0].body) && J(EP.cfgDecode(H.postDetails(cfg[0].body))) === J(EP.copyCfg(E0)));
+  T('[4] ... every other board write the same as off, byte for byte', writes(on) === writes(off));
+  T('[4] ... every other state file the same as off (but for the clock stamps); the event file there, accounts sealed',
+    rawBut(on) === rawBut(off) && !!on.last.raw.EVENT_PASS_FILE && QA.concat(RA).every((s) => on.last.raw.EVENT_PASS_FILE.indexOf(s) < 0) && !off.last.raw.EVENT_PASS_FILE);
+  const offB = play(BEFORE), onB = play(BEFORE, { EVT_PASS: '1' });
+  T('[4] out of window (3 days before the start), on: every board write and every state file the same as off, no event file, no event line',
+    settled(onB) && writes(onB) === writes(offB) && evWrites(onB, 70).length + evWrites(onB, 71).length === 0 && H.rawUnclocked(onB.last.raw, BEFORE) === H.rawUnclocked(offB.last.raw, BEFORE)
+    && !onB.last.raw.EVENT_PASS_FILE && !/event.pass/i.test(onB.out));
+  const dry = play(IN, { EVT_PASS: '1', APPLY_MMR: '0' });
+  T('[4] in window, on, dry run: no event write, no event file', dry.rs.every((r) => r.code === 0) && evWrites(dry, 70).length + evWrites(dry, 71).length === 0 && !dry.last.raw.EVENT_PASS_FILE);
+  // cut right after the first event row lands: the run that settled dies there; the next run writes the rows again, the same
+  {
+    // the rows wait for the next SETTLING run (the quiet exits carry no event hook): a second quick match of four others
+    //   settles in the last runs and takes the waiting rows with it
+    const m = matches();
+    const QB = [H.SID(7721), H.SID(7722), H.SID(7723), H.SID(7724)];
+    const S2 = QB.map((s, seat) => ({ sid: s, d: H.rec(0xB2, 1, 0x7721, seat, 0, false, QB, QB.map(() => 0)) }));
+    const R2 = QB.map((s, seat) => ({ sid: s, d: H.rec(0xB1, 1, 0x7721, seat, seat + 1, seat === 0, QB, [6100, 5200, 4300, 3400]) }));
+    const base = Object.assign({ TIERCUT_CARRIER_SID: CARRIER, EVT_PASS: '1' }, H.clockEnv((IN - Date.now()) / 1000));
+    const rs = []; let state = null;
+    const steps = [[0, m.first], [7 * MIN, m.all, { STUB_EXIT_ON: J(['leaderboardid=70(&|$)']) }], [7 * MIN, m.all], [7 * MIN, m.all.concat(S2)], [7 * MIN, m.all.concat(S2, R2)], [7 * MIN, m.all.concat(S2, R2)]];
+    for (const [ms, recs, extra] of steps) {
+      const r = H.runCron(BOARDS(recs), state ? H.advance(state, ms) : null, Object.assign({}, base, extra || {}), null, 'event-pass-cut');
+      rs.push(r); state = r.state;
+    }
+    const p = { rs, m };
+    const by = (sid) => evWrites(p, 70).filter((x) => new RegExp('steamid=' + sid + '(&|$)').test(x.body)).map((x) => Number(/score=(-?[0-9]+)/.exec(x.body)[1]));
+    const after = (sid) => [].concat(...rs.slice(2).map((r) => H.setPosts(r, 70))).filter((x) => new RegExp('steamid=' + sid + '(&|$)').test(x.body)).length;
+    T('[4] cut after the first event row: a later settling run writes every row of the cut run -- the same absolute values, nothing paid twice',
+      rs[1].posts.filter((x) => isEvt(x.body) && /leaderboardid=70/.test(x.body)).length === 1 && QA.every((s) => after(s) >= 1 && by(s).every((v) => v === 60)) && RA.every((s) => after(s) >= 1 && by(s).every((v) => v === 36))
+      && QB.every((s) => J(by(s)) === '[60]'), J(QA.concat(RA, QB).map(by)));
+  }
+  // [M]
+  {
+    const mu = mutant('event-pass.js', [['event-pass.js', "function note(RUN, lane, sid, g, info) {\n  try {", "function note(RUN, lane, sid, g, info) {\n  try { throw new Error('boom');"]]);
+    try {
+      const p = play(IN, { EVT_PASS: '1' }, mu.path);
+      T('[M] note() throwing inside its fence: the settle the same as off, byte for byte; warned once; no event row',
+        settled(p) && writes(p) === writes(off) && rawBut(p) === rawBut(off) && evWrites(p, 70).length === 0 && (p.out.match(/event pass: a credit note failed/g) || []).length <= p.rs.length);
+    } finally { mu.done(); }
+  }
+  {
+    const mu = mutant('event-pass.js', [['event-pass.js', "function note(RUN, lane, sid, g, info) {\n  try {", "function note(RUN, lane, sid, g, info) {\n  throw new Error('boom'); try {"]]);
+    try {
+      const p = play(IN, { EVT_PASS: '1' }, mu.path);
+      T('[M] the fence removed (note() throws out): the settle differs -- caught', !(settled(p) && writes(p) === writes(off) && rawBut(p) === rawBut(off)));
+    } finally { mu.done(); }
+  }
+  {
+    const mu = mutant('event-pass.js', [['event-pass.js', 'async function run(ctx) {', "async function run(ctx) { throw new Error('boom');"]]);
+    try {
+      const p = play(IN, { EVT_PASS: '1' }, mu.path);
+      T('[M] run() throwing: warned, the settle the same as off', settled(p) && writes(p) === writes(off) && rawBut(p) === rawBut(off) && /event pass failed \(boom\)/.test(p.out));
+    } finally { mu.done(); }
+  }
+  {
+    const mu = mutant('event-pass.js', [['event-pass.js', 'if (!live && !pendingRows(st, now)) return R;', 'if (false) return R;']]);
+    try {
+      const p = play(BEFORE, { EVT_PASS: '1' }, mu.path);
+      T('[M] the silent return outside the window removed: the out-of-window run is no longer the switch-off one -- caught',
+        !(H.rawUnclocked(p.last.raw, BEFORE) === H.rawUnclocked(offB.last.raw, BEFORE) && !/event.pass/i.test(p.out)));
+    } finally { mu.done(); }
+  }
+  {
+    const mu = mutant('validate.js', [['validate.js', 'if (EVT_ON && gain > 0) eventPass.note(', 'if (gain > 0) eventPass.note('], ['validate.js', '  if (EVT_ON) { try { await eventPass.run(', '  if (true) { try { await eventPass.run(']]);
+    try {
+      const p = play(IN, {}, mu.path);
+      T('[M] the EVT_ON guards dropped: the switch-off run writes the event board -- caught', evWrites(p, 70).length > 0);
+    } finally { mu.done(); }
+  }
+}
