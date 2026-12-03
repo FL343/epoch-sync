@@ -1,6 +1,11 @@
 'use strict';
-// O1115 the event pass (event-pass.js; rules event-plan.js): validate.js gains seven lines -- the require and the switch, one
-// note() in each of the four XP credit functions, one fenced run() before the pulse -- and changes none.
+// O1115 the event pass (event-pass.js; rules event-plan.js): validate.js gains eight lines -- the require and the switch, one
+// note() in each of the four XP credit functions, one fenced count() right after the settle's marks are saved (FU6 2026-12-04
+// (B)), one fenced run() before the pulse -- and changes none.
+//   (the sections below; added for (B): a match no level of which finished pays nothing; a file there but unreadable stands
+//   the lane still; the count line right after saveSettled(true) with every credit call before it, and a late note counted
+//   by run() with an error line; over main(): cut right after the count -> nothing counted twice, the rows written later;
+//   the rows' time box past -> no event row, the pulse written)
 //   [1] note(): records lane / account / key / levels; never throws whatever it is handed (a failure is counted, warned once)
 //   [2] run() on a fake job: outside every window with nothing waiting -> no call of any kind, no line logged, nothing saved;
 //       in window -> units by mode, the state saved BEFORE the first write, the carrier row once (again only when the numbers
@@ -42,7 +47,7 @@ const IN = E0.startMs + 2 * DAY, BEFORE = E0.startMs - 3 * DAY;
 console.log('[1] note()');
 {
   const RUN = {};
-  const g = [{ d: [0xB1, 3, 1, 0x1234, 1234, 0] }];
+  const g = [{ d: [0xB1, 3, 1, 0x1234, 1234, 0, 1, (4 << 1) | 1] }, { d: [0xB1, 3, 1, 0x1234, 1234, 1, 2, (4 << 1)] }];   // four levels reported
   EV.note(RUN, 'mm', '76561198000000001', g, { pf: 4 / 6 });
   EV.note(RUN, 'endless', '76561198000000002', g, { a: 3, tail: { endDepth: 9 }, mult: 0.5 });
   EV.note(RUN, 'room', '76561198000000003', g, { lv: 9 });
@@ -50,6 +55,22 @@ console.log('[1] note()');
     { lane: 'mm', sid: '76561198000000001', key: '4660_1234_1', info: { pf: 4 / 6 } },
     { lane: 'endless', sid: '76561198000000002', key: '4660_1234_1', info: { a: 3, b: 9, mult: 0.5 } },
     { lane: 'room', sid: '76561198000000003', key: '4660_1234_1', info: { lv: 9 } }]), J(RUN.evNotes));
+  {
+    const R0 = {};
+    EV.note(R0, 'mm', '76561198000000004', [{ d: [0xB1, 3, 1, 0x1234, 1234, 0, 1, 1] }, { d: [0xB1, 3, 1, 0x1234, 1234, 1, 2, 0] }], { pf: 1 });
+    EV.note(R0, 'mm', '76561198000000005', [{ d: [0xB1, 3, 1, 0x1234, 1234, 0, 1, (6 << 1) | 1] }, { d: [0xB1, 3, 1, 0x1234, 1234, 1, 2, 0] }], { pf: 1 });
+    T('[1] a match no level of which finished pays nothing (the XP reads an all-zero progress as a legacy full match; the units go by levels played)',
+      R0.evNotes[0].info.pf === 0 && R0.evNotes[1].info.pf === 1 && EP.unitsOf(EP.copyCfg(E0), 'mm', R0.evNotes[0].info) === 0, J(R0.evNotes));
+    const mf = path.join(H.ROOT, '.mutant-event-pass-zero-' + process.pid + '.js');
+    try {
+      const anchor = 'x = { pf: lv === 0 ? 0 : (i.pf == null ? 1 : Number(i.pf)) };';
+      if (PSRC.indexOf(anchor) < 0) throw new Error('anchor');
+      fs.writeFileSync(mf, PSRC.replace(anchor, 'x = { pf: (i.pf == null ? 1 : Number(i.pf)) };'));
+      const Rm = {};
+      require(mf).note(Rm, 'mm', '76561198000000004', [{ d: [0xB1, 3, 1, 0x1234, 1234, 0, 1, 1] }], { pf: 1 });
+      T('[M] the zero-level guard removed: a match no level of which finished pays the full 60 -- caught', EP.unitsOf(EP.copyCfg(E0), 'mm', Rm.evNotes[0].info) === 60);
+    } catch (e) { T('[M] the zero-level mutant ran', false, String(e && e.message)); } finally { try { fs.unlinkSync(mf); } catch (e) {} }
+  }
   const logs = [], log0 = console.log;
   console.log = (m) => logs.push(String(m));
   let threw = false;
@@ -73,13 +94,13 @@ function fakeJob(o) {
   const ctx = {
     RUN: Object.assign({ t0: Date.now() }, o.RUN || {}), nowMs: o.now, apply: o.apply !== false, sandbox: false,
     lr: { json: { response: { leaderboards: o.noBoards ? [] : [{ id: 70, name: 'event_box' }, { id: 71, name: 'event_cfg' }, { id: 72, name: 'cron_pulse' }] } } },
-    file: path.join(os.tmpdir(), 'event-pass-test-nonexistent-' + process.pid + '.json'),
+    file: path.join(os.tmpdir(), 'event-pass-test-' + process.pid + '-' + Math.random().toString(36).slice(2) + '.json'),   // a file of its own (removed by done)
     pid: fpid,
     plog: (s) => String(s).slice(-4),
     warn: (m) => calls.push(['warn', m]),
     seal: (s) => { const k = '~' + Buffer.from(String(s)).toString('base64url'); sids[k] = String(s); return k; },
     open: (k) => (o.badSalt ? k : (sids[k] || Buffer.from(String(k).slice(1), 'base64url').toString())),
-    save: (t) => { calls.push(['save']); files.text = t; },
+    save: (t) => { calls.push(['save']); files.text = t; fs.writeFileSync(ctx.file, t); },
     findOrCreateBoard: async (name) => { calls.push(['create', name]); return 99; },
     readBoardAll: async (id) => { calls.push(['read', id]); return { ents: id === 72 ? [{ steamID: '76561198000099999' }] : (o.cfgEnts || []) }; },
     // his row on event_box as the board holds it: o.board = { sid: details } (no entry = no row); o.readFail = the read throws
@@ -95,7 +116,7 @@ function fakeJob(o) {
     KEY: 'k', APPID: 1, CONCURRENCY: 1,
   };
   // the real loadState reads ctx.file: give it the state text through a temp file
-  if (files.text != null) { ctx.file = path.join(os.tmpdir(), 'event-pass-test-' + process.pid + '-' + Math.random().toString(36).slice(2) + '.json'); fs.writeFileSync(ctx.file, files.text); }
+  if (files.text != null) fs.writeFileSync(ctx.file, files.text);
   return { ctx, calls, files, done: () => { try { fs.unlinkSync(ctx.file); } catch (e) {} } };
 }
 async function runJob(o, M) {
@@ -103,8 +124,9 @@ async function runJob(o, M) {
   const logs = [], log0 = console.log;
   console.log = (m) => logs.push(String(m));
   let R, err = null;
-  try { R = await (M || EV).run(f.ctx); } catch (e) { err = e; } finally { console.log = log0; f.done(); }
-  return { R, err, calls: f.calls, text: f.files.text, st: f.files.text ? JSON.parse(f.files.text) : null, logs };
+  try { const E = M || EV; const C = o.noCount ? {} : E.count(f.ctx); R = Object.assign({}, C, await E.run(f.ctx)); } catch (e) { err = e; } finally { console.log = log0; f.done(); }
+  let st = null; try { st = f.files.text ? JSON.parse(f.files.text) : null; } catch (e) { st = null; }
+  return { R, err, calls: f.calls, text: f.files.text, st, logs };
 }
 const notesOf = (list) => ({ evNotes: list.map(([lane, sid, key, info]) => ({ lane, sid, key, info })) });
 const A = '76561198000000011', B = '76561198000000012';
@@ -140,10 +162,10 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
     st1 = r.text;
   }
   {
-    // the state lost (or unreadable): his row on the board (1000 units, tier 6) is added before the first write -- never written
+    // the state lost (the file missing): his row on the board (1000 units, tier 6) is added before the first write -- never written
     //   smaller (the tier stays 6, not the 0 of a fresh state)
     const rowA = EP.rowEncode([EP.cellPack(1000, 6, false)], 29000000);
-    const r = await runJob({ now: IN, text: 'not json', board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    const r = await runJob({ now: IN, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
     const w = rowPosts(r).find((c) => c[2] === A);
     T('[2] lost state: the board row is read back and added -> written 1060 at tier 6, never smaller',
       !r.err && w && w[3] === 1060 && J(EP.cellOf(w[4], 0)) === J({ units: 1060, tier: 6, done: false }) && r.R.seeded === 1, J([r.R, w && w[3], w && EP.cellOf(w[4], 0)]));
@@ -153,12 +175,18 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
       try {
         if (PS.indexOf(anchor) < 0) throw new Error('anchor');
         fs.writeFileSync(mf, PS.replace(anchor, 'const seeds = []; for (const p of due) for (const x of entriesOf(p)) delete x[1].ns;'));
-        const rm = await runJob({ now: IN, text: 'not json', board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) }, require(mf));
+        const rm = await runJob({ now: IN, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) }, require(mf));
         const wm = rowPosts(rm).find((c) => c[2] === A);
         T('[M] the read-back removed: the row is written smaller (60 over the board 1000) -- caught', !!wm && wm[3] === 60);
       } catch (e) { T('[M] the read-back mutant ran', false, String(e && e.message)); } finally { try { fs.unlinkSync(mf); } catch (e) {} }
     }
-    T('[2] ... the unreadable file warned', r.calls.some((c) => c[0] === 'warn' && /unreadable/.test(c[1])));
+    // a file there but unreadable (or of a version this job does not know): never read as empty -- nothing counted, nothing
+    //   written, the file left as it is, one error line (FU6 12-04 (B) condition 3)
+    for (const bad of ['not json', J({ v: 9, ev: {} })]) {
+      const rb = await runJob({ now: IN, text: bad, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+      T('[2] an unreadable state file (' + bad.slice(0, 12) + '): the lane stands still -- no count, no write, the file kept, one error line',
+        !rb.err && rb.text === bad && rb.calls.every((c) => c[0] !== 'post' && c[0] !== 'save' && c[0] !== 'readRow') && rb.calls.filter((c) => c[0] === 'warn' && /unreadable/.test(c[1])).length === 1, J(rb.calls));
+    }
     const r2 = await runJob({ now: IN, readFail: true, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
     const e2 = r2.st && Object.values(r2.st.ev['0'])[0];
     T('[2] the read back fails: his row is not written this run, it waits (still to be read)', !r2.err && rowPosts(r2).length === 0 && e2 && e2.w === 1 && e2.ns === 1, J(e2));
@@ -226,6 +254,13 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
     const r2 = await runJob({ now: IN, noBoards: true, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
     T('[2] a board missing from the listing: created, with a warning to provision it ahead', !r2.err && r2.calls.some((c) => c[0] === 'create' && c[1] === 'event_box') && r2.calls.some((c) => c[0] === 'warn' && /provision it ahead/.test(c[1])));
   }
+  {
+    const r = await runJob({ now: IN, noCount: true, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] a note the count step never saw: run() counts it with an error line, then writes it (late, never lost)',
+      !r.err && r.calls.some((c) => c[0] === 'warn' && /reached the end of the run uncounted/.test(c[1])) && rowPosts(r).length === 1 && rowPosts(r)[0][3] === 60, J(r.calls.map((c) => c[0])));
+    const r2 = await runJob({ now: BEFORE, noCount: true, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] ... outside every window it stays silent (such a note counts nothing anyway)', !r2.err && r2.calls.length === 0 && r2.logs.length === 0, J(r2.calls));
+  }
   stage3();
   stage4();
   console.log(failN ? ('\nevent-pass: FAIL x' + failN) : '\nevent-pass: all ok');
@@ -261,7 +296,16 @@ function stage3() {
     /\n  if \(EVT_ON\) \{ try \{ await eventPass\.run\(\{[^\n]*\} catch \(eE\) \{ ghWarn\([^\n]*\} \}\n  await writePulse\(\);   \/\/ O480: the run reached its end\n  writeRunSummary\(\);\n\}/.test(VSRC));
   T('[3] the switch is opt-in (EVT_PASS \'1\'), off on the playtest / demo job, EVT_OFF the stop',
     VSRC.indexOf("const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && process.env.EVT_OFF !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';") >= 0);
-  T('[3] nothing else of validate.js names the lane', (VSRC.match(/eventPass\b/g) || []).length === 6 && (VSRC.match(/\bEVT_ON\b/g) || []).length === 6);
+  const counts = VSRC.match(/eventPass\.count\(/g) || [];
+  const cAt = VSRC.indexOf('\n  saveSettled(true);\n  if (EVT_ON) { try { eventPass.count({');
+  T('[3] one count() call, fenced, behind EVT_ON, on the line right after saveSettled(true) (the settle\'s marks), before any write of the run',
+    counts.length === 1 && cAt > 0 && /\n  saveSettled\(true\);\n  if \(EVT_ON\) \{ try \{ eventPass\.count\(\{[^\n]*\} catch \(eC\) \{ ghWarn\([^\n]*\} \}[^\n]*\n/.test(VSRC));
+  // the invariant (FU6 condition 1): every call of a credit function (the only places a note is made) comes before the count line
+  const callAt = Array.from(VSRC.matchAll(/\bcreditXp(?:Endless|PrivateWith|Private|Bot)?\(/g)).map((m) => m.index).filter((i) => !/function $/.test(VSRC.slice(i - 9, i)));
+  const late = callAt.filter((i) => i > cAt);
+  T('[3] every credit call (' + callAt.length + ') is before the count line -- a credit after it would be counted only by run()\'s fallback', callAt.length >= 8 && late.length === 0, String(late.length));
+  T('[3] ... and the count line after the last saveSettled(true) and before maintainRating (the first write after the marks)', cAt < VSRC.indexOf('await maintainRating(soloState, ratingTouched);') && cAt > VSRC.lastIndexOf('function creditXpBot('));
+  T('[3] nothing else of validate.js names the lane', (VSRC.match(/eventPass\b/g) || []).length === 7 && (VSRC.match(/\bEVT_ON\b/g) || []).length === 7);
   const nb = fnBody(PSRC, 'function note(RUN, lane, sid, g, info) {');
   T('[3] note()\'s whole body is one try / catch (its catch fenced again)', !!nb && /^\{\n  try \{[\s\S]*\n  \} catch \(e\) \{\n    try \{[\s\S]*\} catch \(e2\) \{[^}]*\}\n  \}\n\}$/.test(nb));
 }
@@ -350,6 +394,44 @@ function stage4() {
     T('[4] cut after the first event row: a later settling run writes every row of the cut run -- the same absolute values, nothing paid twice',
       rs[1].posts.filter((x) => isEvt(x.body) && /leaderboardid=70/.test(x.body)).length === 1 && QA.every((s) => after(s) >= 1 && by(s).every((v) => v === 60)) && RA.every((s) => after(s) >= 1 && by(s).every((v) => v === 36))
       && QB.every((s) => J(by(s)) === '[60]'), J(QA.concat(RA, QB).map(by)));
+  }
+  // cut right after the count step (the run dies at the first write after the settle's marks: the first XP row): the next runs
+  //   settle nothing again (the marks are on disk), count nothing twice, and a later settling run writes the waiting rows
+  const cutAfterCount = (script) => {
+    const m = matches();
+    const QB = [H.SID(7731), H.SID(7732), H.SID(7733), H.SID(7734)];
+    const S2 = QB.map((s, seat) => ({ sid: s, d: H.rec(0xB2, 1, 0x7731, seat, 0, false, QB, QB.map(() => 0)) }));
+    const R2 = QB.map((s, seat) => ({ sid: s, d: H.rec(0xB1, 1, 0x7731, seat, seat + 1, seat === 0, QB, [6100, 5200, 4300, 3400]) }));
+    const base = Object.assign({ TIERCUT_CARRIER_SID: CARRIER, EVT_PASS: '1' }, H.clockEnv((IN - Date.now()) / 1000));
+    const rs = []; let state = null;
+    const steps = [[0, m.first], [7 * MIN, m.all, { STUB_EXIT_ON: J(['leaderboardid=' + PROGRESS + '(&|$)']) }], [7 * MIN, m.all], [7 * MIN, m.all.concat(S2)], [7 * MIN, m.all.concat(S2, R2)], [7 * MIN, m.all.concat(S2, R2)]];
+    for (const [ms, recs, extra] of steps) {
+      const r = H.runCron(BOARDS(recs), state ? H.advance(state, ms) : null, Object.assign({}, base, extra || {}), script || null, 'event-pass-cut2');
+      rs.push(r); state = r.state;
+    }
+    const by = (sid) => [].concat(...rs.map((r) => H.setPosts(r, 70))).filter((x) => new RegExp('steamid=' + sid + '(&|$)').test(x.body)).map((x) => Number(/score=(-?[0-9]+)/.exec(x.body)[1]));
+    const st = rs[rs.length - 1].state.EVENT_PASS_FILE;
+    const units = st ? Object.values(st.ev['0']).map((e) => e.u).sort((a, b) => a - b) : [];
+    return { rs, by, units, QB };
+  };
+  {
+    const c = cutAfterCount();
+    T('[4] cut right after the count (the first XP write): the cut run wrote no event row; nothing counted twice (units 36 / 36 / 60 x 8); every row written by a later settling run',
+      c.rs[1].posts.filter((x) => /leaderboardid=70(&|$)/.test(x.body)).length === 0 && J(c.units) === J([36, 36, 60, 60, 60, 60, 60, 60, 60, 60])
+      && QA.every((s) => J(c.by(s)) === '[60]') && RA.every((s) => J(c.by(s)) === '[36]') && c.QB.every((s) => J(c.by(s)) === '[60]'), J([c.units, QA.concat(RA).map(c.by)]));
+    const mu = mutant('validate.js', [['validate.js', '\n  saveSettled(true);\n  if (EVT_ON) { try { eventPass.count(', '\n  saveSettled(true);\n  if (false) { try { eventPass.count(']]);
+    try {
+      const cm = cutAfterCount(mu.path);
+      T('[M] the count line taken away (counting left to the end of the run): the cut run\'s units are lost -- caught', J(cm.units) !== J(c.units) && QA.every((s) => cm.by(s).length === 0), J(cm.units));
+    } finally { mu.done(); }
+  }
+  {
+    // the rows' time box already past (EVT_STOP_AT_S 0): no event row, the pulse still written, the units counted and waiting
+    const p = play(IN, { EVT_PASS: '1', EVT_STOP_AT_S: '0' });
+    const pulse = p.rs.map((r) => r.posts.filter((x) => /FindOrCreateLeaderboard/.test(x.url) && /name=cron_pulse/.test(x.body)).length + r.posts.filter((x) => /SetLeaderboardScore/.test(x.url) && new RegExp('steamid=' + CARRIER).test(x.body) && !isEvt(x.body)).length);
+    const st = p.last.state.EVENT_PASS_FILE;
+    T('[4] the rows\' time box past: no event row written, the pulse written every run, the units counted and waiting',
+      settled(p) && evWrites(p, 70).length === 0 && pulse.every((n) => n > 0) && !!st && Object.values(st.ev['0']).every((e) => e.w === 1) && writes(p) === writes(on), J(pulse));
   }
   // [M]
   {

@@ -7,10 +7,18 @@
 //     (creditXp 'mm' { pf } / creditXpPrivateWith 'room' { lv } / creditXpBot 'bot' { lv } / creditXpEndless 'endless'
 //     { a, tail, mult }): one line each, behind EVT_ON and a positive credit. It only appends to RUN.evNotes. It never throws
 //     (the whole body is fenced; a failure is counted and warned once a run) -- the settle around it cannot notice it.
-//   run(ctx)  awaited once at the end of a settling run, before the pulse (validate.js, inside try / catch behind EVT_ON):
-//     the event in window on THIS run's clock (ctx.nowMs; a record's time is the client's and never read) takes the notes,
-//     moves its state, writes the rows that moved (and the ones that failed before) and the carrier row of the numbers in force.
-//     Outside every window with nothing left to write it returns at once: no board read, no file written, no log line -- the
+//   count(ctx)  called once right after the settle's marks are saved (validate.js: the line after saveSettled(true), inside
+//     try / catch behind EVT_ON; FU6 2026-12-04 (B)): the event in window on THIS run's clock (ctx.nowMs; a record's time is
+//     the client's and never read) takes the notes and moves its state, saved at once -- no network. Synchronous, and before any
+//     write of the run goes out: a run cut anywhere later (the step's limit, a late exit 1) keeps its event units, because the
+//     marks that make its settles one-shot and the units they earned reach the disk together (the persist step commits both).
+//     Never before those marks: a run cut before them settles again next run, so units counted earlier would be counted twice.
+//   run(ctx)  awaited once at the end of a settling run, after the season's grant writes and before the pulse (inside try /
+//     catch behind EVT_ON): writes the rows that moved (and the ones that failed before) and the carrier row of the numbers in
+//     force -- after every write that settles, on a time box that stops before the pulse's (priority: the settle > the pulse >
+//     the season's grants > this lane). Notes left over when it starts (a credit after the count line: a wiring slip) are counted
+//     there with a loud warning, so they are late but never lost (test/event-pass.js [3] pins that none can be today).
+//   Outside every window with nothing left to write both return at once: no board read, no file written, no log line -- the
 //     job's output is the job's of before O1115 byte for byte (test/event-pass.js).
 // Switch: validate.js EVT_ON = not the playtest / demo job (PT_MODE) and EVT_PASS === '1' (the main workflow's line; absent =
 //   off, the switch of PASS_XP / LEAVER_EASE) and EVT_OFF !== '1' (the stop of a local or recovery run).
@@ -30,12 +38,14 @@
 //   { <key>: { u: units, t: tier (only raised), ks: the last KEEP credit keys (salted hashes: a replay of a credit -- a
 //   resettle, a recovery -- adds nothing), s: the sealed account (dropped once his row landed), w: 1 = his row is not on the
 //   board yet, ns: 1 = a key this state never had: his row on the board is read and added before his first write (a state
-//   lost or unreadable never writes a row smaller), f: failed writes in a row, g: when Steam last answered 27 (his row waits a
+//   lost never writes a row smaller), f: failed writes in a row, g: when Steam last answered 27 (his row waits a
 //   day) } }, cfg: { <id>: the carrier row last written (hex) }, cp: the carrier account's pid }. Not in the XP state: a seed-cap veto restores that
 //   wholesale, and a vetoed match keeps its XP (and so its event units).
-// Order inside run: the notes move the state -> the state is saved -> the carrier row -> the rows -> saved again. A run cut
-//   after a row landed writes the same absolute row again (ForceUpdate); one cut before the first save loses that run's
-//   notes (never pays twice). Every step is fenced: a failure is warned and counted, never thrown into the settle.
+//   A missing file is an empty state (the event's first run; a row of a key it does not have is read back before its first
+//   write, ns). A file there but unreadable, or of a version this job does not know, is NEVER read as empty: the whole lane
+//   stands still that run (no count, no write) with an error line -- restore it from the repo's history (the persist step
+//   commits it every run); the matches settle as ever. Rows carry absolute values (ForceUpdate), never increments: a run cut
+//   after a row landed writes the same row again.
 // ============================================================
 const EP = require('./event-plan.js');
 
@@ -63,7 +73,13 @@ function note(RUN, lane, sid, g, info) {
     const i = info || {};
     const key = d ? (String(d[3]) + '_' + String(d[4]) + '_' + String(d[2])) : '';
     let x;
-    if (lane === 'mm') x = { pf: (i.pf == null ? 1 : Number(i.pf)) };
+    if (lane === 'mm') {
+      // the levels the writers report (validate.js matchProgressOf's domain 1..6): none = no level finished. The XP reads that
+      //   as a legacy record and pays the full match (xpProgressFrac); event units go by levels played, so it pays nothing
+      let lv = 0;
+      for (const r of g || []) { const p = ((r && r.d && r.d[7]) | 0) >> 1; if (p >= 1 && p <= 6 && (lv === 0 || p < lv)) lv = p; }
+      x = { pf: lv === 0 ? 0 : (i.pf == null ? 1 : Number(i.pf)) };
+    }
     else if (lane === 'room' || lane === 'bot') x = { lv: i.lv | 0 };
     else if (lane === 'endless') x = { a: i.a | 0, b: (i.tail && i.tail.endDepth) | 0, mult: (i.mult > 0 && Number.isFinite(i.mult)) ? i.mult : 1 };
     else x = {};
@@ -84,15 +100,20 @@ function liveEvent(nowMs) {
   }
   return null;
 }
+// -> { st, bad }: a missing file = an empty state (bad false); a file there but unreadable / of another version = bad (never read
+//   as empty: the caller stands the lane still)
 function loadState(ctx) {
   const empty = { v: VER, ev: {}, cfg: {} };
+  let text;
+  try { text = require('fs').readFileSync(ctx.file, 'utf8'); } catch (e) { return { st: empty, bad: !(e && e.code === 'ENOENT') }; }
   try {
-    const j = JSON.parse(require('fs').readFileSync(ctx.file, 'utf8'));
-    if (!j || typeof j !== 'object' || (j.v | 0) !== VER || !j.ev || typeof j.ev !== 'object') return { st: empty, bad: !!j };
+    const j = JSON.parse(text);
+    if (!j || typeof j !== 'object' || (j.v | 0) !== VER || !j.ev || typeof j.ev !== 'object') return { st: null, bad: true };
     if (!j.cfg || typeof j.cfg !== 'object') j.cfg = {};
     return { st: j, bad: false };
-  } catch (e) { return { st: empty, bad: e && e.code !== 'ENOENT' }; }
+  } catch (e) { return { st: null, bad: true }; }
 }
+const badLine = (ctx) => 'event pass: ' + ctx.file + ' is there but unreadable (or of a version this job does not know) -- the event lane stands still this run, nothing counted or written; restore the file from the repo history (the matches settle as ever; O1115)';
 // a row due now: not on the board yet, and not waiting out a day after Steam answered 27
 function rowDue(e, now) { return !!(e && e.w) && !(Number(e.g) > 0 && now - Number(e.g) < GONE_RETRY_MS); }
 function pendingRows(st, now) {
@@ -117,25 +138,11 @@ function giveUp(e) { e.f = (e.f | 0) + 1; if (e.f >= FAIL_MAX) { delete e.w; del
 const rc = (res) => res && res.json && res.json.result && res.json.result.result;
 const okRes = (res) => !!res && res.ok && (rc(res) == null || rc(res) === 1);
 
-async function run(ctx) {
-  const R = { notes: 0, credited: 0, units: 0, dup: 0, late: 0, zero: 0, rows: 0, rowFail: 0, rowsLeft: 0, gone: 0, unsealed: 0, cfg: '' };
-  const notes = (ctx.RUN && ctx.RUN.evNotes) || [];
-  const now = ctx.nowMs;
-  const live = liveEvent(now);
-  const L = loadState(ctx);
-  const st = L.st;
-  // nothing to do: no event in window and no row waiting -> silent (the job's output of before O1115, byte for byte)
-  if (!live && !pendingRows(st, now)) return R;
-  const warn = ctx.warn, log = (m) => console.log(m);
+// the notes into the state (pure but for the log lines): the event in window (live) takes each credit once (ks)
+function tally(ctx, st, live, notes, R) {
+  const log = (m) => console.log(m);
   const kOf = (sid) => ctx.pid(DOMAIN + '|' + sid);
-  // an unreadable file (or one of a version this job does not know): start empty -- every account then starts with ns, so
-  //   his row on the board is read and added before his first write (a row is never written smaller); the old file stays in
-  //   the repo's history (the persist step commits every run)
-  if (L.bad) warn('event pass: ' + ctx.file + ' unreadable -- started from an empty state; every row is read back before its first write (O1115)');
-  if (live && live.bad) warn('event pass: EVT_TUNE refused for event ' + live.cfg.id + ' (' + live.bad + ') -- the shipped numbers are in force (O1115)');
-  const minute = Math.floor(now / 60000);
-  // 1) the notes of this run
-  if (live) {
+  {
     const cfg = live.cfg, id = String(cfg.id), m = st.ev[id] || (st.ev[id] = {});
     for (const n of notes) {
       R.notes++;
@@ -155,10 +162,51 @@ async function run(ctx) {
       R.credited++; R.units += units;
       log('  event-pass ' + ctx.plog(n.sid) + ' ' + n.lane + ' +' + units + ' -> ' + e.u + ' (' + EP.pointsOf(cfg, e.u) + ' pt, tier ' + e.t + ')');
     }
-  } else if (notes.length) R.late = notes.length;   // a row waits, the window is closed: the notes count nothing
-  if (!ctx.apply) { log('event pass: dry run (APPLY_MMR=0) -- ' + R.credited + ' credit(s) counted, nothing written or saved (O1115)'); return R; }
-  const save = () => { try { ctx.save(JSON.stringify(st)); } catch (e) { warn('event pass: save failed (' + String((e && e.message) || e).slice(0, 100) + ') (O1115)'); } };
-  save();
+  }
+}
+const saver = (ctx, st) => () => { try { ctx.save(JSON.stringify(st)); } catch (e) { ctx.warn('event pass: save failed (' + String((e && e.message) || e).slice(0, 100) + ') (O1115)'); } };
+// the count step (see the header): takes every note of the run, counts and saves; outside every window the notes are dropped
+//   silently (they count nothing). Synchronous, no network, never throws out of its fence (validate.js fences it again).
+function count(ctx, why) {
+  const R = { notes: 0, credited: 0, units: 0, dup: 0, zero: 0 };
+  const RUN = ctx.RUN || {};
+  const notes = Array.isArray(RUN.evNotes) ? RUN.evNotes : [];
+  RUN.evNotes = []; RUN.evCounted = true;
+  const live = liveEvent(ctx.nowMs);
+  if (!live || !notes.length) return R;
+  if (RUN.evBad) return R;
+  const L = loadState(ctx);
+  if (L.bad) { RUN.evBad = true; (ctx.err || ctx.warn)(badLine(ctx)); return R; }
+  if (live.bad) ctx.warn('event pass: EVT_TUNE refused for event ' + live.cfg.id + ' (' + live.bad + ') -- the shipped numbers are in force (O1115)');
+  tally(ctx, L.st, live, notes, R);
+  if (ctx.apply) saver(ctx, L.st)();
+  console.log('event pass: counted ' + R.credited + ' credit(s) (+' + R.units + ' units) of ' + R.notes + ' note(s)' + (R.dup ? ', replays ' + R.dup : '')
+    + (ctx.apply ? ', saved' : ', dry run (APPLY_MMR=0): not saved') + (why ? ' -- ' + why : '') + ' (O1115)');
+  return R;
+}
+
+async function run(ctx) {
+  const R = { rows: 0, rowFail: 0, rowsLeft: 0, gone: 0, unsealed: 0, cfg: '' };
+  const now = ctx.nowMs;
+  const live = liveEvent(now);
+  const RUN = ctx.RUN || {};
+  // the fallback: notes the count step never saw (a credit after the count line, or the count line missing) -- counted now
+  if (Array.isArray(RUN.evNotes) && RUN.evNotes.length && live) {
+    (ctx.err || ctx.warn)('event pass: ' + RUN.evNotes.length + ' credit note(s) reached the end of the run uncounted -- counted now (a credit after the count line, or the count line missing: fix the wiring; O1115)');
+    count(ctx, 'late, at the end of the run');
+  }
+  RUN.evNotes = [];
+  if (RUN.evBad) return R;   // the count step found the file unreadable and said so
+  const L = loadState(ctx);
+  if (L.bad) { if (live) (ctx.err || ctx.warn)(badLine(ctx)); return R; }
+  const st = L.st;
+  // nothing to do: no event in window and no row waiting -> silent (the job's output of before O1115, byte for byte)
+  if (!live && !pendingRows(st, now)) return R;
+  if (!ctx.apply) return R;   // dry run: the count step logged what it counted, nothing is written
+  const warn = ctx.warn, log = (m) => console.log(m);
+  const kOf = (sid) => ctx.pid(DOMAIN + '|' + sid);
+  const minute = Math.floor(now / 60000);
+  const save = saver(ctx, st);
   const listing = (ctx.lr && ctx.lr.json && ctx.lr.json.response && ctx.lr.json.response.leaderboards) || [];
   const idOf = async (name, label) => {
     const f = listing.find((x) => String(x.name || x.Name) === name);
@@ -257,10 +305,9 @@ async function run(ctx) {
   } catch (e) { warn('event pass: rows failed (' + String((e && e.message) || e).slice(0, 100) + ') -- they wait for the next run (O1115)'); }
   save();
   log('event pass: ' + (live ? 'event ' + live.cfg.id + ' open (counts until ' + new Date(live.cfg.endMs + live.cfg.graceMs).toISOString() + ')' : 'no event open, rows waiting')
-    + ', notes ' + R.notes + ', credited ' + R.credited + ' (+' + R.units + ' units)' + (R.dup ? ', replays ' + R.dup : '') + (R.late ? ', after the window ' + R.late : '')
     + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.seeded ? ' seeded ' + R.seeded : '') + (R.seedFail ? ' unread ' + R.seedFail : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
-  if (ctx.RUN) ctx.RUN.eventPass = R.credited + '/' + R.rows;
+  if (ctx.RUN) ctx.RUN.eventPass = String(R.rows);
   return R;
 }
 
-module.exports = { note, run, liveEvent, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, DOMAIN };
+module.exports = { note, count, run, tally, liveEvent, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, DOMAIN };

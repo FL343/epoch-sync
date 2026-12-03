@@ -19298,6 +19298,7 @@ async function main() {
   { const nPr = pruneRatingHist(soloState, seasonId); if (nPr) console.log('rating history: ' + nPr + ' entries older than the previous season pruned'); }   // O103: before the chain memory is saved below
   if (aheadNow.size) console.log('write-ahead: ' + aheadNow.size + ' write(s) of this run on disk before the first one goes out (Q334)');
   saveSettled(true);
+  if (EVT_ON) { try { eventPass.count({ RUN, nowMs, apply: APPLY_MMR, file: EVENT_PASS_FILE, save: (t) => writeStateFile(EVENT_PASS_FILE, t), pid, plog, warn: ghWarn, err: ghErr, seal: (x) => pwSealName(String(x), pwKeys()) }); } catch (eC) { ghWarn('event pass count failed (' + String((eC && eC.message) || eC).slice(0, 120) + ') -- the settle is untouched, this run\'s event units are not counted (O1115)'); } }   // O1115 (FU6 12-04 (B)): the units go to disk with the marks that make these settles one-shot, before any write goes out
   await maintainRating(soloState, ratingTouched);   // O728: points rows + the pass-line table carrier (the settle saved just above)
   await maintainTrust();
   // O480: the rating row also carries the rating the next ranked settle's points plan reads for the player (his ranked rating, the
@@ -19687,7 +19688,7 @@ async function main() {
   //   pulse alone after them (it stays the run's last write, test/cron-pulse.js [8]); fenced and time-boxed inside passWriteRows
   if (PASS_ON && xpId && APPLY_MMR) await passWriteRows(passState, nowMs, passRun);
   if (PASS_ON && Object.keys(passRun).length) console.log('pass: ' + Object.keys(passRun).sort().map((k) => k + ' ' + passRun[k]).join(', ') + ' (O1014)');
-  if (EVT_ON) { try { await eventPass.run({ RUN, nowMs, apply: APPLY_MMR, sandbox: sandboxOn(), lr, file: EVENT_PASS_FILE, save: (t) => writeStateFile(EVENT_PASS_FILE, t), pid, plog, warn: ghWarn, seal: (x) => pwSealName(String(x), pwKeys()), open: (x) => pwOpenName(x, pwKeys()), findOrCreateBoard, readBoardAll, readUserEntry, decodeDetails, postFormDetails, mapPool, KEY, APPID, CONCURRENCY }); } catch (eE) { ghWarn('event pass failed (' + String((eE && eE.message) || eE).slice(0, 120) + ') -- the settle is untouched, its rows wait for the next run (O1115)'); } }
+  if (EVT_ON) { try { await eventPass.run({ RUN, nowMs, apply: APPLY_MMR, sandbox: sandboxOn(), lr, file: EVENT_PASS_FILE, save: (t) => writeStateFile(EVENT_PASS_FILE, t), pid, plog, warn: ghWarn, err: ghErr, seal: (x) => pwSealName(String(x), pwKeys()), open: (x) => pwOpenName(x, pwKeys()), findOrCreateBoard, readBoardAll, readUserEntry, decodeDetails, postFormDetails, mapPool, KEY, APPID, CONCURRENCY }); } catch (eE) { ghWarn('event pass failed (' + String((eE && eE.message) || eE).slice(0, 120) + ') -- the settle is untouched, its rows wait for the next run (O1115)'); } }
   await writePulse();   // O480: the run reached its end
   writeRunSummary();
 }
