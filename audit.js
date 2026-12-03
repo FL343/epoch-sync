@@ -65,13 +65,14 @@ const LIKE_TRUSTED = [[LIKE_COUNT_LB, 'like count']];
 //   (O1175's rule: every trusted board the job writes is audited or exempt with a reason; these two are audited).
 const EP = require('./event-plan.js');
 const EVENT_BOARDS = [[EP.BOX, 'event box'], [EP.CFG, 'event cfg']];
+const EVT_DOMAIN = require('./event-pass.js').DOMAIN;   // the lane keys its state in a domain of its own (event-pass.js DOMAIN)
 function auditEventBoards(boxSids, cfgSids, evState) {
   const st = evState || {}, own = new Set(), out = [];
   for (const id of Object.keys(st.ev || {})) for (const p of Object.keys(st.ev[id] || {})) own.add(p);
-  for (const sid of boxSids || []) { const h = pid(String(sid)); if (!own.has(h)) out.push('event box entry ' + h.slice(0, 8) + ' outside the event lane state (foreign writer / lost state)'); }
+  for (const sid of boxSids || []) { const h = pid(EVT_DOMAIN + '|' + String(sid)); if (!own.has(h)) out.push('event box entry ' + h.slice(0, 8) + ' outside the event lane state (foreign writer / lost state)'); }
   const cfg = cfgSids || [];
   if (cfg.length > 1) out.push('event cfg holds ' + cfg.length + ' rows (one carrier row expected)');
-  for (const sid of cfg) { const h = pid(String(sid)); if (h !== st.cp) out.push('event cfg entry ' + h.slice(0, 8) + ' is not the carrier the event lane wrote from'); }
+  for (const sid of cfg) { const h = pid(EVT_DOMAIN + '|' + String(sid)); if (h !== st.cp) out.push('event cfg entry ' + h.slice(0, 8) + ' is not the carrier the event lane wrote from'); }
   return out;
 }
 // O276 (client knife 5.1b, 2026-10-18): every cron-written endless ladder is a trusted board like endless_board (the closure once held only

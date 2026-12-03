@@ -66,6 +66,7 @@ console.log('[1] note()');
 
 // ---- [2] run() on a fake job ----
 console.log('[2] run() on a fake job');
+const fpid = (s) => require('crypto').createHmac('sha256', 's').update(String(s)).digest('hex').slice(0, 16);
 function fakeJob(o) {
   const calls = [], files = { text: o.text || null };
   const sids = {};
@@ -73,7 +74,7 @@ function fakeJob(o) {
     RUN: Object.assign({ t0: Date.now() }, o.RUN || {}), nowMs: o.now, apply: o.apply !== false, sandbox: false,
     lr: { json: { response: { leaderboards: o.noBoards ? [] : [{ id: 70, name: 'event_box' }, { id: 71, name: 'event_cfg' }, { id: 72, name: 'cron_pulse' }] } } },
     file: path.join(os.tmpdir(), 'event-pass-test-nonexistent-' + process.pid + '.json'),
-    pid: (s) => require('crypto').createHmac('sha256', 's').update(String(s)).digest('hex').slice(0, 16),
+    pid: fpid,
     plog: (s) => String(s).slice(-4),
     warn: (m) => calls.push(['warn', m]),
     seal: (s) => { const k = '~' + Buffer.from(String(s)).toString('base64url'); sids[k] = String(s); return k; },
@@ -81,6 +82,9 @@ function fakeJob(o) {
     save: (t) => { calls.push(['save']); files.text = t; },
     findOrCreateBoard: async (name) => { calls.push(['create', name]); return 99; },
     readBoardAll: async (id) => { calls.push(['read', id]); return { ents: id === 72 ? [{ steamID: '76561198000099999' }] : (o.cfgEnts || []) }; },
+    // his row on event_box as the board holds it: o.board = { sid: details } (no entry = no row); o.readFail = the read throws
+    readUserEntry: async (id, sid) => { calls.push(['readRow', id, sid]); if (o.readFail) throw new Error('read'); const d = (o.board || {})[sid]; return d ? { steamID: sid, score: 0, detailData: d } : null; },
+    decodeDetails: (d) => d,
     postFormDetails: async (p, params, det) => {
       calls.push(['post', params.leaderboardid, params.steamid, params.score, det]);
       if (o.throwPost) throw new Error('net');
@@ -94,12 +98,12 @@ function fakeJob(o) {
   if (files.text != null) { ctx.file = path.join(os.tmpdir(), 'event-pass-test-' + process.pid + '-' + Math.random().toString(36).slice(2) + '.json'); fs.writeFileSync(ctx.file, files.text); }
   return { ctx, calls, files, done: () => { try { fs.unlinkSync(ctx.file); } catch (e) {} } };
 }
-async function runJob(o) {
+async function runJob(o, M) {
   const f = fakeJob(o);
   const logs = [], log0 = console.log;
   console.log = (m) => logs.push(String(m));
   let R, err = null;
-  try { R = await EV.run(f.ctx); } catch (e) { err = e; } finally { console.log = log0; f.done(); }
+  try { R = await (M || EV).run(f.ctx); } catch (e) { err = e; } finally { console.log = log0; f.done(); }
   return { R, err, calls: f.calls, text: f.files.text, st: f.files.text ? JSON.parse(f.files.text) : null, logs };
 }
 const notesOf = (list) => ({ evNotes: list.map(([lane, sid, key, info]) => ({ lane, sid, key, info })) });
@@ -129,7 +133,37 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
     T('[2] the carrier row once, on the pulse\'s carrier account, the numbers in force', cfg.length === 1 && cfg[0][2] === '76561198000099999' && J(EP.cfgDecode(cfg[0][4])) === J(EP.copyCfg(E0)), J(cfg));
     T('[2] nothing waits after the writes; the accounts only sealed in the state', !!pA && !pA.w && !(r.text || '').includes(A) && !(r.text || '').includes(B));
     T('[2] one summary line', r.logs.filter((l) => /^event pass: event 0 open/.test(l)).length === 1, J(r.logs));
+    T('[2] the state keys are of the lane\'s own domain (pid(\'evt|\' + account)), never the shared pid; the account dropped once his row landed',
+      Object.keys(r.st.ev['0']).sort().join() === [A, B].map((s) => fpid('evt|' + s)).sort().join() && Object.values(r.st.ev['0']).every((e) => !e.s && !e.ns), J(r.st));
+    T('[2] a new account: his row read back once before his first write (none there: written as counted)', r.calls.filter((c) => c[0] === 'readRow').length === 2
+      && r.calls.findIndex((c) => c[0] === 'readRow') < r.calls.findIndex((c) => c[0] === 'post' && c[1] === 70));
     st1 = r.text;
+  }
+  {
+    // the state lost (or unreadable): his row on the board (1000 units, tier 6) is added before the first write -- never written
+    //   smaller (the tier stays 6, not the 0 of a fresh state)
+    const rowA = EP.rowEncode([EP.cellPack(1000, 6, false)], 29000000);
+    const r = await runJob({ now: IN, text: 'not json', board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    const w = rowPosts(r).find((c) => c[2] === A);
+    T('[2] lost state: the board row is read back and added -> written 1060 at tier 6, never smaller',
+      !r.err && w && w[3] === 1060 && J(EP.cellOf(w[4], 0)) === J({ units: 1060, tier: 6, done: false }) && r.R.seeded === 1, J([r.R, w && w[3], w && EP.cellOf(w[4], 0)]));
+    {
+      const PS = fs.readFileSync(path.join(H.ROOT, 'event-pass.js'), 'utf8'), anchor = 'const seeds = due.filter((p) => entriesOf(p).some((x) => x[1].ns));';
+      const mf = path.join(H.ROOT, '.mutant-event-pass-seed-' + process.pid + '.js');
+      try {
+        if (PS.indexOf(anchor) < 0) throw new Error('anchor');
+        fs.writeFileSync(mf, PS.replace(anchor, 'const seeds = []; for (const p of due) for (const x of entriesOf(p)) delete x[1].ns;'));
+        const rm = await runJob({ now: IN, text: 'not json', board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) }, require(mf));
+        const wm = rowPosts(rm).find((c) => c[2] === A);
+        T('[M] the read-back removed: the row is written smaller (60 over the board 1000) -- caught', !!wm && wm[3] === 60);
+      } catch (e) { T('[M] the read-back mutant ran', false, String(e && e.message)); } finally { try { fs.unlinkSync(mf); } catch (e) {} }
+    }
+    T('[2] ... the unreadable file warned', r.calls.some((c) => c[0] === 'warn' && /unreadable/.test(c[1])));
+    const r2 = await runJob({ now: IN, readFail: true, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    const e2 = r2.st && Object.values(r2.st.ev['0'])[0];
+    T('[2] the read back fails: his row is not written this run, it waits (still to be read)', !r2.err && rowPosts(r2).length === 0 && e2 && e2.w === 1 && e2.ns === 1, J(e2));
+    const r3 = await runJob({ now: IN + MIN, text: r2.text, board: { [A]: rowA }, RUN: {} });
+    T('[2] ... the next run reads it and writes 1060', !r3.err && rowPosts(r3).length === 1 && rowPosts(r3)[0][3] === 1060, J(rowPosts(r3).map((c) => c[3])));
   }
   {
     const r = await runJob({ now: IN + HOUR, text: st1, RUN: notesOf([['mm', A, 'k1', { pf: 1 }], ['mm', A, 'k4', { pf: 1 }]]) });
@@ -194,8 +228,8 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
   }
   {
     // 2026-12-31: the founding season's grant writes go first -- Beijing 12-31 12:00 .. 01-01 12:00 no row is written
-    const y0 = Date.UTC(2026, 11, 31, 4, 0), y1 = Date.UTC(2027, 0, 1, 4, 0);
-    T('[2] the yield window is Beijing 2026-12-31 12:00 .. 2027-01-01 12:00, inside the event', J(EV.YIELD) === J([[y0, y1]]) && EP.inWindow(EP.copyCfg(E0), y0) && EP.inWindow(EP.copyCfg(E0), y1 - 1));
+    const y0 = Date.UTC(2026, 11, 31, 4, 0), y1 = Date.UTC(2026, 11, 31, 8, 0);
+    T('[2] the yield window is Beijing 2026-12-31 12:00 .. 16:00 (four hours: the client drops a credit unconfirmed for six), inside the event', J(EV.YIELD) === J([[y0, y1]]) && EP.inWindow(EP.copyCfg(E0), y0) && EP.inWindow(EP.copyCfg(E0), y1 - 1));
     const r = await runJob({ now: y0 + HOUR, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
     T('[2] in the yield window: counted and saved, no row written, it waits (the carrier row still goes)', !r.err && r.R.credited === 1 && rowPosts(r).length === 0 && Object.values(r.st.ev['0'])[0].w === 1 && cfgPosts(r).length === 1, J(r.R));
     const r2 = await runJob({ now: y1, text: r.text, RUN: {} });

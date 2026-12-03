@@ -19687,7 +19687,7 @@ async function main() {
   //   pulse alone after them (it stays the run's last write, test/cron-pulse.js [8]); fenced and time-boxed inside passWriteRows
   if (PASS_ON && xpId && APPLY_MMR) await passWriteRows(passState, nowMs, passRun);
   if (PASS_ON && Object.keys(passRun).length) console.log('pass: ' + Object.keys(passRun).sort().map((k) => k + ' ' + passRun[k]).join(', ') + ' (O1014)');
-  if (EVT_ON) { try { await eventPass.run({ RUN, nowMs, apply: APPLY_MMR, sandbox: sandboxOn(), lr, file: EVENT_PASS_FILE, save: (t) => writeStateFile(EVENT_PASS_FILE, t), pid, plog, warn: ghWarn, seal: (x) => pwSealName(String(x), pwKeys()), open: (x) => pwOpenName(x, pwKeys()), findOrCreateBoard, readBoardAll, postFormDetails, mapPool, KEY, APPID, CONCURRENCY }); } catch (eE) { ghWarn('event pass failed (' + String((eE && eE.message) || eE).slice(0, 120) + ') -- the settle is untouched, its rows wait for the next run (O1115)'); } }
+  if (EVT_ON) { try { await eventPass.run({ RUN, nowMs, apply: APPLY_MMR, sandbox: sandboxOn(), lr, file: EVENT_PASS_FILE, save: (t) => writeStateFile(EVENT_PASS_FILE, t), pid, plog, warn: ghWarn, seal: (x) => pwSealName(String(x), pwKeys()), open: (x) => pwOpenName(x, pwKeys()), findOrCreateBoard, readBoardAll, readUserEntry, decodeDetails, postFormDetails, mapPool, KEY, APPID, CONCURRENCY }); } catch (eE) { ghWarn('event pass failed (' + String((eE && eE.message) || eE).slice(0, 120) + ') -- the settle is untouched, its rows wait for the next run (O1115)'); } }
   await writePulse();   // O480: the run reached its end
   writeRunSummary();
 }

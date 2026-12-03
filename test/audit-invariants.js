@@ -143,10 +143,11 @@ ok(r.violations.length === 1 && r.violations[0].indexOf('like count') === 0, 'a 
   const AU = require('../audit.js');
   const EP = require('../event-plan.js');
   const auSrc = fs.readFileSync(path.join(__dirname, '..', 'audit.js'), 'utf8');
-  const st = { v: 1, ev: { 0: { [pid(A)]: { u: 60 }, [pid(B)]: { u: 36 } } }, cp: pid(C) };
+  const ek = (s) => pid('evt|' + s);   // the event lane's own key domain (event-pass.js DOMAIN)
+  const st = { v: 1, ev: { 0: { [ek(A)]: { u: 60 }, [ek(B)]: { u: 36 } } }, cp: ek(C) };
   ok(AU.auditEventBoards([A, B], [C], st).length === 0, 'O1115 event box rows of credited accounts + the carrier row: clean');
   ok(AU.auditEventBoards([A, X], [C], st).some((v) => /event box entry/.test(v)), 'O1115 an event box row of an account the lane never credited: violation');
-  ok(AU.auditEventBoards([D], [], st, { xp: { [pid(D)]: 1 } }).length === 1, 'O1115 ... even when another lane knows him (the closure is the event state alone)');
+  ok(AU.auditEventBoards([D], [], st).length === 1 && AU.auditEventBoards([A], [], { v: 1, ev: { 0: { [pid(A)]: { u: 60 } } } }).length === 1, 'O1115 ... a key of the shared pid domain does not count (the closure is the event state alone, in its own domain)');
   ok(AU.auditEventBoards([], [X], st).length === 1 && AU.auditEventBoards([], [C, A], st).length >= 1, 'O1115 event cfg: a row off the carrier / a second row: violation');
   ok(AU.auditEventBoards([A], [], {}).length === 1, 'O1115 lost event state: the rows are foreign (as every lane)');
   // class tripwire: every board the event lane writes is audited (inventory + closure), by the rules module's names

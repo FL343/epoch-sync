@@ -23,11 +23,13 @@
 //     EVT_STOP_AT_S      no row write starts this late into the run (default 360 s; the run step is cut at 8 min)
 //     EVT_WRITE_BUDGET_S the rows' own time box (default 60 s)
 //     EVT_BOX_LB / EVT_CFG_LB  board names (default event_box / event_cfg; a sandbox run: *_test)
-// State (EVENT_PASS_FILE, default event-pass.json; committed to the public repo): pid keys only, the account sealed (as
-//   pass-xp.json): { v: 1, ev: { <event id>: { <pid>: { u: units, t: tier (only raised), ks: the last KEEP credit keys
-//   (salted hashes: a replay of a credit -- a resettle, a recovery -- adds nothing), s: the sealed account, w: 1 = his row
-//   is not on the board yet, f: failed writes in a row, g: when Steam last answered 27 (his row waits a day) } }, cfg: { <id>:
-//   the carrier row last written (hex) }, cp: the carrier account's pid }. Not in the XP state: a seed-cap veto restores that
+// State (EVENT_PASS_FILE, default event-pass.json; committed to the public repo): keys of the lane's own domain only
+//   (pid('evt|' + account), DOMAIN), the account sealed while his row waits (as pass-xp.json): { v: 1, ev: { <event id>:
+//   { <key>: { u: units, t: tier (only raised), ks: the last KEEP credit keys (salted hashes: a replay of a credit -- a
+//   resettle, a recovery -- adds nothing), s: the sealed account (dropped once his row landed), w: 1 = his row is not on the
+//   board yet, ns: 1 = a key this state never had: his row on the board is read and added before his first write (a state
+//   lost or unreadable never writes a row smaller), f: failed writes in a row, g: when Steam last answered 27 (his row waits a
+//   day) } }, cfg: { <id>: the carrier row last written (hex) }, cp: the carrier account's pid }. Not in the XP state: a seed-cap veto restores that
 //   wholesale, and a vetoed match keeps its XP (and so its event units).
 // Order inside run: the notes move the state -> the state is saved -> the carrier row -> the rows -> saved again. A run cut
 //   after a row landed writes the same absolute row again (ForceUpdate); one cut before the first save loses that run's
@@ -35,12 +37,17 @@
 // ============================================================
 const EP = require('./event-plan.js');
 
-const KEEP = 16;                 // credit keys kept per account (a replay hits one of the last few credits)
+const KEEP = 8;                  // credit keys kept per account (a replay hits one of the last few credits)
+const KEY_HEX = 10;              // a credit key: the first hex digits of its salted hash
+const DOMAIN = 'evt';            // the lane's own pseudonym domain (validate.js laneKey's idea, Q190): an event state key is
+                                 //   pid('evt|' + account) -- it matches no pid of the other state files, so the units on the
+                                 //   public board tie a key of this file to an account and to nothing else
 const GONE_RETRY_MS = 24 * 3600000;
 const FAIL_MAX = 300;            // failed writes in a row (about a day of runs) before a row stops being tried
 // windows (UTC ms, [from, to)) in which no event_box row is written (they wait; the carrier row and the counting go on):
-//   Beijing 2026-12-31 12:00 (the founding season closes, its grant writes begin) .. 2027-01-01 12:00
-const YIELD = [[Date.UTC(2026, 11, 31, 4, 0), Date.UTC(2027, 0, 1, 4, 0)]];
+//   Beijing 2026-12-31 12:00 (the founding season closes, its grant writes begin: about 3,000 rows over some 15 runs) .. 16:00.
+//   Four hours, not more: the client drops an optimistic credit not confirmed within six (companion plan section 5.7).
+const YIELD = [[Date.UTC(2026, 11, 31, 4, 0), Date.UTC(2026, 11, 31, 8, 0)]];
 function yielding(now) { return YIELD.some((w) => now >= w[0] && now < w[1]); }
 const VER = 1;
 
@@ -123,7 +130,11 @@ async function run(ctx) {
   // nothing to do: no event in window and no row waiting -> silent (the job's output of before O1115, byte for byte)
   if (!live && !pendingRows(st, now)) return R;
   const warn = ctx.warn, log = (m) => console.log(m);
-  if (L.bad) warn('event pass: ' + ctx.file + ' unreadable -- started from an empty state (rows on the board stay; O1115)');
+  const kOf = (sid) => ctx.pid(DOMAIN + '|' + sid);
+  // an unreadable file (or one of a version this job does not know): start empty -- every account then starts with ns, so
+  //   his row on the board is read and added before his first write (a row is never written smaller); the old file stays in
+  //   the repo's history (the persist step commits every run)
+  if (L.bad) warn('event pass: ' + ctx.file + ' unreadable -- started from an empty state; every row is read back before its first write (O1115)');
   if (live && live.bad) warn('event pass: EVT_TUNE refused for event ' + live.cfg.id + ' (' + live.bad + ') -- the shipped numbers are in force (O1115)');
   const minute = Math.floor(now / 60000);
   // 1) the notes of this run
@@ -133,9 +144,10 @@ async function run(ctx) {
       R.notes++;
       const units = EP.unitsOf(cfg, n.lane, n.info);
       if (!(units > 0)) { R.zero++; continue; }
-      const p = ctx.pid(n.sid);
-      const h = ctx.pid('evk|' + id + '|' + n.lane + '|' + n.key + '|' + ((n.info && n.info.a) | 0) + '|' + ((n.info && n.info.b) | 0)).slice(0, 12);
-      const e = m[p] || (m[p] = { u: 0, t: 0, ks: [] });
+      const p = kOf(n.sid);
+      const h = ctx.pid('evk|' + id + '|' + n.lane + '|' + n.key + '|' + ((n.info && n.info.a) | 0) + '|' + ((n.info && n.info.b) | 0)).slice(0, KEY_HEX);
+      // ns: a key this state never had -- his row on the board (left by a state since lost) is added before his first write
+      const e = m[p] || (m[p] = { u: 0, t: 0, ks: [], ns: 1 });
       if (!Array.isArray(e.ks)) e.ks = [];
       if (e.ks.indexOf(h) >= 0) { R.dup++; log('  event-pass ' + ctx.plog(n.sid) + ' ' + n.lane + ' ' + n.key.slice(0, 12) + ': credited before, nothing added (O1115)'); continue; }
       const was = e.u | 0;
@@ -174,7 +186,7 @@ async function run(ctx) {
         else if (!carrier) { R.cfg = 'no carrier'; warn('event pass: no carrier account for ' + name + ' (TIERCUT_CARRIER_SID / the pulse row) -- not written (O1115)'); }
         else {
           const res = await ctx.postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: ctx.KEY, appid: ctx.APPID, leaderboardid: id, steamid: carrier, score: minute, scoremethod: 'ForceUpdate', format: 'json' }, d);
-          if (okRes(res)) { st.cfg[String(live.cfg.id)] = hex; st.cp = ctx.pid(carrier); R.cfg = 'written'; save(); log('event pass: ' + name + ' = event ' + live.cfg.id + ' ' + hex + ' (O1115)'); }
+          if (okRes(res)) { st.cfg[String(live.cfg.id)] = hex; st.cp = kOf(carrier); R.cfg = 'written'; save(); log('event pass: ' + name + ' = event ' + live.cfg.id + ' ' + hex + ' (O1115)'); }
           else { R.cfg = 'failed'; warn('event pass: ' + name + ' write failed HTTP ' + (res && res.status) + ' -- next run (O1115)'); }
         }
       } else R.cfg = 'same';
@@ -195,18 +207,51 @@ async function run(ctx) {
       const late = () => Date.now() - t0 >= budget || Date.now() - (Number(ctx.RUN && ctx.RUN.t0) || Date.now()) >= stopAt;
       const name = boxName(ctx.sandbox);
       const bid = late() ? null : await idOf(name, 'event box');
+      const entriesOf = (p) => Object.keys(st.ev).map((id) => [id, st.ev[id][p]]).filter((x) => !!x[1]);
+      const sidOf = (p) => {
+        const sealed = entriesOf(p).map((x) => x[1].s).filter(Boolean)[0];
+        const sid = sealed ? ctx.open(sealed) : null;
+        return (!sid || sid[0] === '~' || !/^[0-9]{1,20}$/.test(sid)) ? null : sid;   // sealed under another salt: null
+      };
       if (!bid) R.rowsLeft += due.length;
       else {
+        // the seeds first (a key this state never had): his row as it stands is added, then saved before any write goes out --
+        //   a run that dies after a row landed must not read that row back and add it a second time
+        const seeds = due.filter((p) => entriesOf(p).some((x) => x[1].ns));
+        if (seeds.length) {
+          await ctx.mapPool(seeds, ctx.CONCURRENCY || 8, async (p) => {
+            const sid = sidOf(p);
+            if (!sid) { for (const x of entriesOf(p)) delete x[1].ns; return; }   // sealed under another salt: never readable or writable here (the write step drops it)
+            if (late()) return;
+            try {
+              const row = await ctx.readUserEntry(bid, sid, 'event box');
+              const d = row ? ctx.decodeDetails(row.detailData) : null;
+              for (const [id, e] of entriesOf(p)) {
+                if (!e.ns) continue;
+                const c = d ? EP.cellOf(d, id | 0) : null;
+                if (c && c.units > 0) {
+                  const cfg = (live && String(live.cfg.id) === id) ? live.cfg : EP.copyCfg(EP.eventOf(id | 0) || EP.EVENTS[0]);
+                  e.u = Math.min(EP.MAX_UNITS, (e.u | 0) + c.units);
+                  e.t = Math.max(e.t | 0, c.tier, EP.tierOf(cfg, e.u));
+                  R.seeded = (R.seeded | 0) + 1;
+                  log('  event-pass ' + ctx.plog(sid) + ': his row on the board ' + c.units + ' (tier ' + c.tier + ') added before the first write of this state -> ' + e.u + ' (O1115)');
+                }
+                delete e.ns;
+              }
+            } catch (e) { R.seedFail = (R.seedFail | 0) + 1; warn('event pass: row ' + ctx.plog(sid) + ' not read back (' + String((e && e.message) || e).slice(0, 100) + ') -- not written this run (O1115)'); }
+          });
+          save();
+        }
         await ctx.mapPool(due, ctx.CONCURRENCY || 8, async (p) => {
-          const anyE = Object.keys(st.ev).map((id) => st.ev[id][p]).filter(Boolean);
-          const sealed = anyE.map((e) => e.s).filter(Boolean)[0];
-          const sid = sealed ? ctx.open(sealed) : null;
-          if (!sid || sid[0] === '~' || !/^[0-9]{1,20}$/.test(sid)) { for (const e of anyE) delete e.w; R.unsealed++; return; }   // sealed under another salt: never writable here, dropped (its units stay)
+          const anyE = entriesOf(p).map((x) => x[1]);
+          if (anyE.some((e) => e.ns)) { R.rowsLeft++; return; }   // not seeded this run (its read failed or the time ran out)
+          const sid = sidOf(p);
+          if (!sid) { for (const e of anyE) delete e.w; R.unsealed++; return; }   // sealed under another salt: never writable here, dropped (its units stay)
           if (late()) { R.rowsLeft++; return; }
           const row = rowOf(st, p, minute);
           try {
             const res = await ctx.postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: ctx.KEY, appid: ctx.APPID, leaderboardid: bid, steamid: sid, score: row.score, scoremethod: 'ForceUpdate', format: 'json' }, row.d);
-            if (okRes(res)) { for (const e of anyE) { delete e.w; delete e.f; delete e.g; } R.rows++; log('  ok event-pass ' + ctx.plog(sid) + ' = ' + row.score); }
+            if (okRes(res)) { for (const e of anyE) { delete e.w; delete e.f; delete e.g; delete e.s; } R.rows++; log('  ok event-pass ' + ctx.plog(sid) + ' = ' + row.score); }   // the account goes with the row: his next credit seals it again
             else if (rc(res) === 27) { for (const e of anyE) e.g = now; R.gone++; log('  event-pass ' + ctx.plog(sid) + ': Steam answered 27 (no longer owns the app) -- his row waits a day (O1115)'); }
             else { for (const e of anyE) giveUp(e); R.rowFail++; warn('event pass: row ' + ctx.plog(sid) + ' failed HTTP ' + (res && res.status) + ' -- next run (O1115)'); }
           } catch (e) { for (const x of anyE) giveUp(x); R.rowFail++; warn('event pass: row ' + ctx.plog(sid) + ' failed (' + String((e && e.message) || e).slice(0, 100) + ') -- next run (O1115)'); }
@@ -217,9 +262,9 @@ async function run(ctx) {
   save();
   log('event pass: ' + (live ? 'event ' + live.cfg.id + ' open (counts until ' + new Date(live.cfg.endMs + live.cfg.graceMs).toISOString() + ')' : 'no event open, rows waiting')
     + ', notes ' + R.notes + ', credited ' + R.credited + ' (+' + R.units + ' units)' + (R.dup ? ', replays ' + R.dup : '') + (R.late ? ', after the window ' + R.late : '')
-    + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.yielded ? ' (waiting out the season grant writes)' : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
+    + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.seeded ? ' seeded ' + R.seeded : '') + (R.seedFail ? ' unread ' + R.seedFail : '') + (R.yielded ? ' (waiting out the season grant writes)' : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
   if (ctx.RUN) ctx.RUN.eventPass = R.credited + '/' + R.rows;
   return R;
 }
 
-module.exports = { note, run, liveEvent, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, YIELD, yielding };
+module.exports = { note, run, liveEvent, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, YIELD, yielding, DOMAIN };
