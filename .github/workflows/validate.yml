@@ -243,13 +243,21 @@ jobs:
           # O1115 the event pass (event-pass.js header; rules event-plan.js, shared with the client): every seat credited XP earns
           #   event units by mode; the job counts them only inside the event's window on its own clock (event 0: the winter sale,
           #   Beijing 2026-12-18 02:00 .. the end of 01-05, 6 h settle grace) and writes event_box / event_cfg. Outside every window
-          #   it does nothing at all. Main channel only (EVT_ON = not PT_MODE, EVT_PASS '1', EVT_OFF not '1'). Off = delete the
-          #   EVT_PASS line (the state and the rows already written stay). Literal lines only (the disaster-recovery layers replay
-          #   this step's env and refuse an expression): to move the event's numbers add EVT_TUNE: '<tune>' here (event-plan.js
-          #   tuneParse; a bad one is refused whole), rows a run EVT_ROWS_PER_RUN: '<n>' (default 300) -- a push of this file.
-          #   2026-12-31 needs no push either: the season's grant writes run first in every run (event-pass.js header).
+          #   it does nothing at all. Main channel only (EVT_ON = not PT_MODE, EVT_PASS '1', EVT_OFF not '1'). Off for good = delete
+          #   the EVT_PASS line (the state and the rows already written stay). Its knobs are literal lines (the disaster-recovery
+          #   layers replay this step's env and refuse a `${{ vars.X }}`): to move the event's numbers add EVT_TUNE: '<tune>' here
+          #   (event-plan.js tuneParse; a bad one is refused whole), rows a run EVT_ROWS_PER_RUN: '<n>' (default 300) -- a push.
+          #   2026-12-31 needs no yield: the season's grant writes run first in every run (event-pass.js header).
           #   test/channel-workflows.js allows these keys here only.
           EVT_PASS: '1'
+          #   EVT_OFF: the stop with NO code push (FU6 2026-12-04; for a day no code may be pushed, 12-31): a repository SECRET
+          #   (gh secret set EVT_OFF, value 1) -> no units counted, no event row or carrier written, the event file untouched, until
+          #   it is deleted (the rows then catch up; play in between earns nothing). Unset = '' = on. A secret, not a variable, as
+          #   SEASON_GRANTS / SEASON_OPEN_HOLD: the backup layers take an unset one as a warning and the default (the companion's
+          #   infra/vault/cloud/run-env.js; its test/vault-settle.js lists EVT_OFF as optional) -- set there too if it must follow.
+          #   The GitLab layer's weekly drill wants a CI variable for every secret here: EVT_OFF there = 0 (on), set before this
+          #   line lands, or the drill goes red (FALLBACK ENV DRIFT; its --optional is the mail pair only).
+          EVT_OFF: ${{ secrets.EVT_OFF }}
         run: node validate.js
       - name: persist
         id: persist

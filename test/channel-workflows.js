@@ -95,18 +95,21 @@ console.log('-- reconcile twins --');
       T('PASS_XP on no other workflow (allowed: validate.yml)', elsewhere.length === 0, elsewhere.join(','));
     }
     // O1115 the event pass: main channel only -> validate.yml only; EVT_PASS only as '1' there (absent = off); its knobs, when
-    //   present, are quoted literals -- the disaster-recovery layers replay this step's env and refuse an expression (the
-    //   companion repo's test/vault-settle.js 3v reads this file): no ${{ vars.* }} here
+    //   present, are quoted literals -- the disaster-recovery layers replay this step's env and refuse a variable expression (the
+    //   companion repo's test/vault-settle.js 3v reads this file): no ${{ vars.* }} here. EVT_OFF, the stop with no code push
+    //   (FU6 2026-12-04), is the one exception: always there with the switch, and only as the repository SECRET (an unset secret
+    //   is '' = on; the backup layers take an unset one as the default -- the companion's vault-settle 3k lists it optional)
     {
-      const EVT = { EVT_PASS: (v) => v === "'1'", EVT_OFF: (v) => v === "'1'", EVT_TUNE: (v) => /^'[a-z0-9=;:,. TZ-]{0,400}'$/.test(v), EVT_ROWS_PER_RUN: (v) => /^'\d{1,4}'$/.test(v) };
+      const EVT = { EVT_PASS: (v) => v === "'1'", EVT_OFF: (v) => v === SECRET('EVT_OFF'), EVT_TUNE: (v) => /^'[a-z0-9=;:,. TZ-]{0,400}'$/.test(v), EVT_ROWS_PER_RUN: (v) => /^'\d{1,4}'$/.test(v) };
       for (const [k, valid] of Object.entries(EVT)) {
-        if (k in vRun) T('validate.yml: ' + k + ' a quoted literal', valid(vRun[k]), vRun[k]);
+        if (k in vRun) T('validate.yml: ' + k + (k === 'EVT_OFF' ? ' the secret' : ' a quoted literal'), valid(vRun[k]), vRun[k]);
         const re = new RegExp('\\b' + k + '\\b');
         const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && re.test(read(f)));
         T(k + ' on no other workflow (allowed: validate.yml)', elsewhere.length === 0, elsewhere.join(','));
       }
-      T('validate.yml: no expression in an event pass line', !Object.keys(vRun).some((k) => /^EVT_/.test(k) && /\$\{\{/.test(vRun[k])));
+      T('validate.yml: no expression in an event pass line but the EVT_OFF secret', !Object.keys(vRun).some((k) => /^EVT_/.test(k) && k !== 'EVT_OFF' && /\$\{\{/.test(vRun[k])));
       T('validate.yml: a knob only with the switch', Object.keys(EVT).filter((k) => k !== 'EVT_PASS').every((k) => !(k in vRun)) || 'EVT_PASS' in vRun);
+      T('validate.yml: the switch never without its no-push stop (EVT_OFF, the secret)', !('EVT_PASS' in vRun) || vRun.EVT_OFF === SECRET('EVT_OFF'), vRun.EVT_OFF);
     }
     // O777: the launch week is one window -- the XP pin and the easy fine end at the same instant (both or neither)
     T('validate.yml: LEAVER_XP_RECORD_ONLY_UNTIL and LEAVER_LP_EASY_UNTIL name the same instant (both or neither)',

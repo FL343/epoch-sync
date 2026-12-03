@@ -21,9 +21,12 @@
 //   Outside every window with nothing left to write both return at once: no board read, no file written, no log line -- the
 //     job's output is the job's of before O1115 byte for byte (test/event-pass.js).
 // Switch: validate.js EVT_ON = not the playtest / demo job (PT_MODE) and EVT_PASS === '1' (the main workflow's line; absent =
-//   off, the switch of PASS_XP / LEAVER_EASE) and EVT_OFF !== '1' (the stop of a local or recovery run).
+//   off, the switch of PASS_XP / LEAVER_EASE) and EVT_OFF !== '1' (the stop with no code push: the repository SECRET EVT_OFF on
+//   the main workflow, FU6 2026-12-04 -- set to 1, the lane stands still, no note, no count, no write; deleted, the rows catch
+//   up; play in between earns nothing. A secret because the disaster-recovery layers refuse a `${{ vars.X }}` and take an unset
+//   secret as the default).
 //   Knobs (environment; literal lines of the main workflow's run step -- the disaster-recovery layers replay that step and
-//   refuse an expression there, so a knob moves by a push of the workflow file, not by a repository variable):
+//   refuse a variable expression there, so a knob moves by a push of the workflow file, not by a repository variable):
 //     EVT_TUNE         a tune of the numbers of the event in window (event-plan.js tuneParse; a bad tune is refused whole, warned in window)
 //     EVT_ROWS_PER_RUN   rows written a run at most (default 300; the rest wait for the next run)
 //     EVT_STOP_AT_S      no row write starts this late into the run (default 360 s; the run step is cut at 8 min)

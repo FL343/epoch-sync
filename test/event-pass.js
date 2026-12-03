@@ -23,10 +23,12 @@
 //       - out of window (before the start), on: every board write and every state file the same as off, no event file, no
 //         event line in the log
 //       - in window, on, dry run: no event write, no event file
+//       - in window, on, EVT_OFF '1' (the repository secret, the stop with no code push): the run of the switch off, byte for
+//         byte; EVT_OFF '' (the secret unset): the run of the switch on
 //       - in window, on, the process cut right after the first event row lands: the next run writes the same absolute rows
 //   [M] mutations: note() throwing inside its fence -> the settle the same as off (that is the point of the fence); the fence
 //       removed -> the settle differs (caught); run() throwing -> warned, the settle the same as off; the EVT_ON guards
-//       dropped -> the switch-off run writes the event board (caught)
+//       dropped -> the switch-off run writes the event board (caught); EVT_OFF not read -> the stopped run writes it (caught)
 const fs = require('fs'), os = require('os'), path = require('path');
 const H = require('./lib/settle-stub.js');
 for (const k of H.SCRUB.concat(['TIERCUT_CARRIER_SID'])) delete process.env[k];
@@ -373,6 +375,14 @@ function stage4() {
     && !onB.last.raw.EVENT_PASS_FILE && !/event.pass/i.test(onB.out));
   const dry = play(IN, { EVT_PASS: '1', APPLY_MMR: '0' });
   T('[4] in window, on, dry run: no event write, no event file', dry.rs.every((r) => r.code === 0) && evWrites(dry, 70).length + evWrites(dry, 71).length === 0 && !dry.last.raw.EVENT_PASS_FILE);
+  // the stop with no code push (FU6 2026-12-04: the repository secret EVT_OFF on the main workflow): set to 1 -> the run of the
+  //   switch off, byte for byte; unset arrives as '' -> the run of the switch on
+  const stop = play(IN, { EVT_PASS: '1', EVT_OFF: '1' }), blank = play(IN, { EVT_PASS: '1', EVT_OFF: '' });
+  T('[4] in window, on, EVT_OFF \'1\' (the secret stop): every board write and every state file the same as off, no event write, no event file, no event line',
+    settled(stop) && writes(stop) === writes(off) && evWrites(stop, 70).length + evWrites(stop, 71).length === 0 && H.rawUnclocked(stop.last.raw, IN) === H.rawUnclocked(off.last.raw, IN)
+    && !stop.last.raw.EVENT_PASS_FILE && !/event.pass/i.test(stop.out));
+  T('[4] in window, on, EVT_OFF \'\' (the secret unset): the run of the switch on -- the same event rows, the same other writes',
+    settled(blank) && evWrites(blank, 70).length > 0 && J(evWrites(blank, 70)) === J(evWrites(on, 70)) && J(evWrites(blank, 71)) === J(evWrites(on, 71)) && writes(blank) === writes(on) && rawBut(blank) === rawBut(on));
   // cut right after the first event row lands: the run that settled dies there; the next run writes the rows again, the same
   {
     // the rows wait for the next SETTLING run (the quiet exits carry no event hook): a second quick match of four others
@@ -469,6 +479,13 @@ function stage4() {
     try {
       const p = play(IN, {}, mu.path);
       T('[M] the EVT_ON guards dropped: the switch-off run writes the event board -- caught', evWrites(p, 70).length > 0);
+    } finally { mu.done(); }
+  }
+  {
+    const mu = mutant('validate.js', [['validate.js', " && process.env.EVT_OFF !== '1', EVENT_PASS_FILE", ', EVENT_PASS_FILE']]);
+    try {
+      const p = play(IN, { EVT_PASS: '1', EVT_OFF: '1' }, mu.path);
+      T('[M] the stop not read (EVT_OFF dropped from EVT_ON): the stopped run writes the event board -- caught', evWrites(p, 70).length > 0);
     } finally { mu.done(); }
   }
 }
