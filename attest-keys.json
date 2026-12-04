@@ -734,6 +734,24 @@
         }
       }
     },
+    "2026120401": {
+      "pubs": [
+        "aa4036ad4ba2efa4274a89c3d7c4f8041ad961a477a1faf592f8ecae401454eb",
+        "0da8fdf632893858c63fae2eb23ca2b90dfd13c0ad1f8de52318cdb49b66b07f"
+      ],
+      "sealed": true,
+      "at": "2026-12-03T22:26:44.644Z",
+      "pubInfo": {
+        "0da8fdf632893858c63fae2eb23ca2b90dfd13c0ad1f8de52318cdb49b66b07f": {
+          "ch": "ea",
+          "elp": 8
+        },
+        "aa4036ad4ba2efa4274a89c3d7c4f8041ad961a477a1faf592f8ecae401454eb": {
+          "ch": "ea",
+          "elp": 8
+        }
+      }
+    },
     "dev": {
       "pubs": [
         "f341d48777a90ad4ca0db15deb16824c7162c872fd48fa8c07b9b0458844d835"
