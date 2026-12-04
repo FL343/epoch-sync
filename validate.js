@@ -475,6 +475,9 @@ const NOTE_MAGIC = 0xBD;
 //   already does). On a key that settles the note is read at one more place, under a cap: see EAC_EXCUSE.
 const NOTE_DISP = new Set([2, 3, 4, 9]);
 const EAC_NOTE_DISP = 9;
+// Q471 (cloud audit 2026-12-02; the client half is Q470): + 4 'migrate-disband' -- read at that one more place too, on a
+//   narrower condition (the opening host left the match as well): see migHostLeft above eacExcusePlan.
+const MIG_NOTE_DISP = 4;
 // 'kicked' (7) = removed by the host for in-match inactivity; classed abandoner like user-quit.
 // A kicked player never writes a settle record (they leave mid-match), so the code never appears
 // in a shard in practice -- it exists for client-side exit-signal classing and table lockstep.
@@ -654,27 +657,64 @@ function noteEacExcuse(leavers, p, now) {
   e.ed = (Array.isArray(e.ed) ? e.ed.filter((t) => Number(t) > from) : []).concat([Math.floor(now / 1000)]);
   return e;
 }
-// which of a settle's convictable absent seats are excused, and why: Map(pid -> { by: 'block' | 'note' | 'early', seat, who: [sids] }).
+// ---- a joiner a failed host migration sent to the menu (cloud audit Q471, 2026-12-02; the client half is Q470) ----
+// The opening host (roster seat 0) leaves a matchmade match of three or more; the joiners elect the new host (the lowest
+//   seat left) and dial it. A joiner whose dial does not get through in time (a relay path that never comes up, the elected
+//   one pushed down a seat [Q351], nobody joining the one who promoted himself) goes to the menu: client mp.js
+//   _migrateFailDisband -> the exit note (0xBD) with disposition 4 'migrate-disband', no settle record. The others play the
+//   match out under the new host and settle it (a consistent group). Before, he was an absent seat with a start of his own and
+//   was convicted like a quit (a leave, the streak, ranked: the ladder's fine past the week's first [Q447]; a 3V3 loss on his
+//   ranked rating [Q167]) -- for a host who left and a connection Steam did not open. A key that settles read the 9 only.
+// Now his own migrate-disband note (kept on the key's starts entry, p.nm, as p.nd) excuses him under the SAME per-account
+//   cap (EAC_EXCUSE: 2 per 7 days, one list for the finishers' block, the eac-drop note, Q414's early host and this) -- but
+//   only where the settle shows a host migration took place: the opening host's seat (0) is itself one of the settle's
+//   convictable absent seats (no record of his among the finishers, not seen agreeing earlier, not a finisher whose record
+//   sanity dropped: he left, so the others played on under another host), and the note's writer is another account (the
+//   opening host's own note never excuses him). Why the condition:
+//   - a joiner whose OWN network dropped writes the same note: every link of his dies at once, his client reads the host
+//     as gone, runs the migration by itself and dials nobody it can reach. That absence is the Q447 kind (his fault cannot
+//     be told from the network's: the conviction stands, the week's first is not fined), and anybody can make it on purpose
+//     by pulling the cable -- no modified client needed. With the opening host still at the table nobody else migrated, so
+//     the note there is read as before: convicted, counted (migHostStayed).
+//   - a modified client writes the note at will; it already can write a 9 for the same excuse under the same cap, so
+//     nothing opens past the cap (and it still needs the opening host gone from that match).
+//   2 'host-left' and 3 'level-begin-timeout' stay unread on a key that settles (Q64 / Q221 / O554): a 2 there is mostly
+//   the joiner who pressed Esc / closed the window on the reconnect page while the new host was being set up (O554: the
+//   client spares its own exit rate, the ledger convicts the leave as before), a 3 a link that stayed half-dead to a host
+//   the others kept.
+// Pure. leavers0 = the settle's convictable absent seats (detectLeavers minus dropped / seen agreeing / named-only).
+function migHostLeft(leavers0, x) {
+  const host = (leavers0 || []).find((y) => (y.seat | 0) === 0);
+  return !!host && !!x && pid(String(host.steamID)) !== pid(String(x.steamID));   // (one entry per seat: his own seat 0 is the host entry itself)
+}
+// which of a settle's convictable absent seats are excused, and why: Map(pid -> { by: 'block' | 'note' | 'early' | 'migrate', seat, who: [sids] }).
 //   Pure (the cap is read, not spent: the settle loop spends it where it would have convicted). skip(pid) = not his to
 //   excuse (confessed, already excused). An account past the cap is left out and counted in capped. early = the group's
 //   Q414 entry (earlyEndVerdict's early: the writer the others outlived, his record set aside), or null: his seat is
-//   excused by 'early' under the same cap (one list per account for both kinds).
+//   excused by 'early' under the same cap (one list per account for both kinds). Q471: a seat with his own migrate-disband
+//   note (pend.nm) is excused by 'migrate' under the same cap where migHostLeft holds, else listed in stayed (read as
+//   before: convicted, logged and counted at the conviction loop).
 // Q414: is this absent seat the early writer the group set aside (same account, same seat)?
 function earlySeatOf(early, x) { return !!early && !!x && (x.seat | 0) === (early.seat | 0) && pid(String(x.steamID)) === pid(String(early.sid)); }
 function eacExcusePlan(g, leavers0, pend, leavers, now, skip, early) {
-  const ex = new Map(), capped = [];
-  if (!leavers0 || !leavers0.length) return { ex, capped };
+  const ex = new Map(), capped = [], stayed = [];
+  if (!leavers0 || !leavers0.length) return { ex, capped, stayed };
   const named = eacDropSeats(g), nd = (pend && Array.isArray(pend.nd)) ? pend.nd : [];
+  const nm = (pend && Array.isArray(pend.nm)) ? pend.nm : [];   // Q471: the migrate-disband notes
   for (const x of leavers0) {
     const h = pid(String(x.steamID));
     if (ex.has(h) || (skip && skip(h))) continue;
     const who = named[x.seat | 0];
-    const by = who ? 'block' : (nd.indexOf(h) >= 0 ? 'note' : (earlySeatOf(early, x) ? 'early' : ''));
+    let by = who ? 'block' : (nd.indexOf(h) >= 0 ? 'note' : (earlySeatOf(early, x) ? 'early' : ''));
+    if (!by && nm.indexOf(h) >= 0) {   // Q471: read only where the opening host left the match too
+      if (migHostLeft(leavers0, x)) by = 'migrate';
+      else { stayed.push({ h, seat: x.seat | 0 }); continue; }
+    }
     if (!by) continue;
     if (eacExcuseUsed(leavers, h, now) >= EAC_EXCUSE.CAP) { capped.push({ h, seat: x.seat | 0, by }); continue; }
     ex.set(h, { by, seat: x.seat | 0, who: who || [] });
   }
-  return { ex, capped };
+  return { ex, capped, stayed };
 }
 // ---- absent-seat hold (R1-B2-04 / R1-X14, cloud audit 2026-10) ----
 // A missing record is only evidence that its player left once (a) this run read EVERY record shard and (b) the gap has
@@ -5248,6 +5288,7 @@ function writeRunSummary() {
       '| absent seats the anti-cheat removed, excused at a settle: named by the finishers / by their own exit note / past the cap, convicted as before (O886) | ' + s('eacExcused', 0) + ' / ' + s('eacExcusedNote', 0) + ' / ' + s('eacExcuseCapped', 0) + ' |',
       '| keys whose one early \'peers-gone\' writer the others outlived (Q414): his record set aside, the rest settled, nobody flagged / excused at the settle (the O886 cap) / past the cap, convicted / consolation owed | ' + s('earlySetAside', 0) + ' / ' + s('earlyExcused', 0) + ' / ' + s('earlyExcuseCapped', 0) + ' / ' + s('earlyOwed', 0) + ' |',
       '| of those, quick / ranked 2V2 / 3V3 keys whose early writer was the opening host, not a lone dissenter (Q436) / 2V2 / 3V3 keys whose one refusal named only its writer\'s own team, his table the others\', read as the agreed winner, not a lone dissenter (Q436) / opening hosts past the excuse cap held, not convicted, while the team-code hold is on (Q436) | ' + s('earlyT2', 0) + ' / ' + s('t2OwnName', 0) + ' / ' + s('earlyT2Held', 0) + ' |',
+      '| absent seats a failed host migration sent to the menu, by their own migrate-disband exit note: excused at a settle, the opening host gone too (the O886 cap) / past the cap, convicted / the opening host played on, convicted as before (Q471) | ' + s('migExcused', 0) + ' / ' + s('migExcuseCapped', 0) + ' / ' + s('migHostStayed', 0) + ' |',
       '| keys the host\'s match header held voided at maturity / seats spared there (Q294) | ' + s('headerVoid', 0) + ' / ' + s('headerSpared', 0) + ' |',
       '| starts-state notes / endless, friends\' room and bot entries dropped, no record of the key left on the shards (Q144) | ' + s('noteGone', 0) + ' / ' + s('entryGone', 0) + ' |',
       '| processed keys remembered / dropped past the cap (Q144) | ' + s('processedN', 0) + ' / ' + s('processedPruned', 0) + ' |',
@@ -14019,6 +14060,15 @@ async function main() {
     if (!Array.isArray(p.nd)) p.nd = [];
     if (p.nd.indexOf(h) < 0) p.nd.push(h);
   }
+  // Q471: a 'migrate-disband' exit note of a roster member is remembered the same way (p.nm) -- the settle loop excuses him
+  //   by it under the same cap only where the opening host left the match too (migHostLeft, above eacExcusePlan)
+  for (const n of notes) {
+    if ((n.dispCode | 0) !== MIG_NOTE_DISP) continue;
+    const p = startsPending[n.m], h = pid(String(n.steamID));
+    if (!p || !p.roster || !Object.keys(p.roster).some((seat) => p.roster[seat] === h)) continue;
+    if (!Array.isArray(p.nm)) p.nm = [];
+    if (p.nm.indexOf(h) < 0) p.nm.push(h);
+  }
   // Q316: a friends' room only one player wrote a result for (the others started, wrote nothing, for PRIVATE_LONE.WAIT_MS)
   //   joins the consistent groups and settles for him alone in the private branch. After reconcileStarts (this run's
   //   p.settled / p.started), ahead of saveEarlyMarks (p.pl goes to disk with the start side). Not a consistent key for
@@ -18527,7 +18577,7 @@ async function main() {
       if (edX) {   // O886: removed by the anti-cheat -- excused (EAC_EXCUSE): the cap is spent here, nothing else of his moves
         const hx = pid(String(x.steamID));
         noteEacExcuse(leavers, hx, nowMs);
-        const edRun = edX.by === 'block' ? 'eacExcused' : (edX.by === 'early' ? 'earlyExcused' : 'eacExcusedNote');
+        const edRun = edX.by === 'block' ? 'eacExcused' : (edX.by === 'early' ? 'earlyExcused' : (edX.by === 'migrate' ? 'migExcused' : 'eacExcusedNote'));   // Q471: + migrate
         RUN[edRun] = (RUN[edRun] | 0) + 1;
         for (const sid of edX.who) { const sg = sigPlayer(signals, pid(sid), nowMs); sg.ew = (sg.ew | 0) + 1; }   // who vouched (record only)
         if (edX.who.length) sigDirty = true;
@@ -18539,7 +18589,9 @@ async function main() {
           console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' settled alone after ' + c.early.levels + ' of the ' + c.early.fLevels
             + ' level(s) the others finished (his record set aside) -- excused, no conviction (Q414; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP
             + ' in the window)' + (owed ? ', the ' + CONSOLATION_XP + ' consolation owed to the next run' : ''));
-        } else console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' removed by the anti-cheat ('
+        } else if (edX.by === 'migrate') console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' sent to the menu by a host migration he could not join'
+          + ' (his own migrate-disband exit note; the opening host left the match too) -- excused, no conviction (Q471; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP + ' in the window)');
+        else console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' removed by the anti-cheat ('
           + (edX.by === 'block' ? 'named by ' + edX.who.length + ' of ' + writerSids.length + ' writers' : 'his own exit note')
           + ') -- excused, no conviction (O886; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP + ' in the window)');
         if (EAC_EXCUSE.FINE > 0 && lpId && seatAppliesLp(matchType, x.seat)) {   // 0 today (see EAC_EXCUSE)
@@ -18565,10 +18617,18 @@ async function main() {
         RUN.earlyExcuseCapped = (RUN.earlyExcuseCapped | 0) + 1;
         console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' settled alone after ' + c.early.levels + ' level(s) (his record set aside) but past '
           + EAC_EXCUSE.CAP + ' excuses in the window -- convicted as a leave (Q414)');
+      } else if (edCap && edCap.by === 'migrate') {   // Q471: past the shared cap -- convicted below as any leave
+        RUN.migExcuseCapped = (RUN.migExcuseCapped | 0) + 1;
+        console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' sent to the menu by a host migration he could not join (his own exit note) but past '
+          + EAC_EXCUSE.CAP + ' excuses in the window -- convicted as a leave (Q471)');
       } else if (edCap) {   // O886: past the cap -- convicted below as any leave
         RUN.eacExcuseCapped = (RUN.eacExcuseCapped | 0) + 1;
         console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' removed by the anti-cheat (' + (edCap.by === 'block' ? 'the finishers named him' : 'his own exit note')
           + ') but past ' + EAC_EXCUSE.CAP + ' excuses in the window -- convicted as a leave (O886)');
+      } else if (edPlan.stayed.some((y) => y.h === pid(String(x.steamID)))) {   // Q471: no migration for the others -- read as before
+        RUN.migHostStayed = (RUN.migHostStayed | 0) + 1;
+        console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' wrote a migrate-disband exit note, but the opening host played the match out'
+          + ' (no migration for the others: his own link) -- convicted as a leave (Q471)');
       }
       noteLeave(leavers, pid(x.steamID), c.m); leaverHits++;   // O717 N2: the lifetime count + the leave window
       console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' (in roster, no record; total ' + leavers[pid(x.steamID)].leaves + ')');
@@ -19290,7 +19350,7 @@ async function main() {
 if (require.main === module) {
   main().catch(e => { ghErr('run failed: ' + (e && e.stack || e)); process.exit(1); });
 }
-module.exports = { ED_MAGIC, ED_VER, ED_LEN, EAC_EXCUSE, EAC_NOTE_DISP, eacDropMaskOf, eacDropSeats, eacExcusePlan, eacExcuseUsed, noteEacExcuse, earlyEndVerdict, earlySeatOf, SUPPORTER: supporters.SUPPORTER, SUPPORTERS_FILE, CLASSIC_OWNERS: classicOwners.CLASSIC, CLASSIC_FILE, CHAT_MUTE: chatMute.CHAT_MUTE, CHAT_MUTE_FILE, CHAT_MUTE_LB, CHAT_REPORT_LB, isVoidDisp, voidByConsensus, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, RS_SOLO_VS_TRIO, RS_TRIO_WIN, lpDelta, lpSeg, eloDeltas, decodeDetails, encodeDetails, dispName, decodeSid, decodeRoster, detectLeavers, appliesLp, isTeamMt, isSubScoreMt, team2WinTeamOf, team2RankOf, TEAM2, baseMt, premadeMaskOf, teamRankOf, leaverLpPenalty, dispClassOf, effectiveLeaverFactor, computeXpGain, creditXp, xpProgressFrac, matchProgressOf, careerWon, xpLevelCost, xpLevelOf, xpBoostMult, CAREER_MAGIC, CAREER_VER, pid, XP_CFG, LEAVER_XP, LP_SEG, LP_SEED, seedLp, reducedStakesPlan, teamLpPlan, RS_MAGIC, readBoardAll, readUserEntry, PAGE_SIZE, PAGE_CAP, boundaryOf, crosslineDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, reconcileStarts, START_MAGIC, STARTS_MATURITY_MS, CONSOLATION_XP, DISPUTE_FLOOR, disputeFloorOf, disputeFloorAdmit, disputeFloorXp, CONSOLE_OWED, owedTag, owedItem, owedItemXp, owedRefund, owedUnsent, consoleOwedTake, consoleOwedPlan, consoleOwedRebase, CONFESS_MAGIC, NOTE_MAGIC, NOTE_DISP, reconcileConfessions, SANITY, sanityFlags, sanitySplit, recordSanityFlags, SANITY_RECORD_SLUGS, SANITY_ROSTER_SLUGS, sidPlausible, pacingDefer, recordFlag, recordMatchSignals, sigDay, sigPlayer, pruneSignals, pairKey, harvestReports, rekeyReports, repKeysReady, REP_KEYS, REP_KEYS_VER, CHAT_KEYS, REPORT_MAGIC, REPORT_DAILY_CAP, trustTierOf, trustPlan, verifiedUniqueReporters, trustIndex, TRUST_T, TRUST_LB, TRUST_REJ_BIT, SHADOW_POOL, getJson, BASE, REPORT_LB, ENDLESS, isEndlessMt, endlessTail, endlessAbstention, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, CP_LB, ENDLESS_LB, ENDLESS_LB_TRIO, groupDecayPlan, GROUP_DECAY, SEASONS, seasonAt, seasonBoardName, SOFT_RESET, softResetLp, seasonSeedLp, seasonNowMs, resolveSeasonBoard, REDEEM_LB, GRANT_LB, REDEEM_MAGIC, GRANT_MAGIC, GRANT_WORDS, REDEEM_CATALOG, decodeRedeemWant, decodeGrantMask, grantBit, setGrantBit, popcountWords, redeemPlan, postForm, postFormDetails, findOrCreateBoard, isTestBoardName, sandboxOn, ghWarn, ghErr, PT_MODE, PT_MT_ALLOWED, PT_SEED_CP, PT_SHARD_COUNT, PT_MIRROR_LB, ACTIVE_MATCH_LB, seedStarterCp, ptBoardPlan, PRIVATE_XP, isPrivateMt, privateProgressOf, creditXpPrivate, BOT_XP, isBotMt, botTierOf, botTierMult, botSeatSplit, botRanksOf, botRankEffOf, botXpGain, botProgressOf, creditXpBot, DEMO_APPID, ENDLESS_XP, computeXpEndless, creditXpEndless, CAMPAIGN_LB, SEEDCAP_REJECT_LADDER_MIN, seedcapRejectWindowMin, seedcapRejectUntilMin, seedcapRejectActive, seedcapNEff,
+module.exports = { ED_MAGIC, ED_VER, ED_LEN, EAC_EXCUSE, EAC_NOTE_DISP, MIG_NOTE_DISP, migHostLeft, eacDropMaskOf, eacDropSeats, eacExcusePlan, eacExcuseUsed, noteEacExcuse, earlyEndVerdict, earlySeatOf, SUPPORTER: supporters.SUPPORTER, SUPPORTERS_FILE, CLASSIC_OWNERS: classicOwners.CLASSIC, CLASSIC_FILE, CHAT_MUTE: chatMute.CHAT_MUTE, CHAT_MUTE_FILE, CHAT_MUTE_LB, CHAT_REPORT_LB, isVoidDisp, voidByConsensus, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, RS_SOLO_VS_TRIO, RS_TRIO_WIN, lpDelta, lpSeg, eloDeltas, decodeDetails, encodeDetails, dispName, decodeSid, decodeRoster, detectLeavers, appliesLp, isTeamMt, isSubScoreMt, team2WinTeamOf, team2RankOf, TEAM2, baseMt, premadeMaskOf, teamRankOf, leaverLpPenalty, dispClassOf, effectiveLeaverFactor, computeXpGain, creditXp, xpProgressFrac, matchProgressOf, careerWon, xpLevelCost, xpLevelOf, xpBoostMult, CAREER_MAGIC, CAREER_VER, pid, XP_CFG, LEAVER_XP, LP_SEG, LP_SEED, seedLp, reducedStakesPlan, teamLpPlan, RS_MAGIC, readBoardAll, readUserEntry, PAGE_SIZE, PAGE_CAP, boundaryOf, crosslineDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, reconcileStarts, START_MAGIC, STARTS_MATURITY_MS, CONSOLATION_XP, DISPUTE_FLOOR, disputeFloorOf, disputeFloorAdmit, disputeFloorXp, CONSOLE_OWED, owedTag, owedItem, owedItemXp, owedRefund, owedUnsent, consoleOwedTake, consoleOwedPlan, consoleOwedRebase, CONFESS_MAGIC, NOTE_MAGIC, NOTE_DISP, reconcileConfessions, SANITY, sanityFlags, sanitySplit, recordSanityFlags, SANITY_RECORD_SLUGS, SANITY_ROSTER_SLUGS, sidPlausible, pacingDefer, recordFlag, recordMatchSignals, sigDay, sigPlayer, pruneSignals, pairKey, harvestReports, rekeyReports, repKeysReady, REP_KEYS, REP_KEYS_VER, CHAT_KEYS, REPORT_MAGIC, REPORT_DAILY_CAP, trustTierOf, trustPlan, verifiedUniqueReporters, trustIndex, TRUST_T, TRUST_LB, TRUST_REJ_BIT, SHADOW_POOL, getJson, BASE, REPORT_LB, ENDLESS, isEndlessMt, endlessTail, endlessAbstention, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, CP_LB, ENDLESS_LB, ENDLESS_LB_TRIO, groupDecayPlan, GROUP_DECAY, SEASONS, seasonAt, seasonBoardName, SOFT_RESET, softResetLp, seasonSeedLp, seasonNowMs, resolveSeasonBoard, REDEEM_LB, GRANT_LB, REDEEM_MAGIC, GRANT_MAGIC, GRANT_WORDS, REDEEM_CATALOG, decodeRedeemWant, decodeGrantMask, grantBit, setGrantBit, popcountWords, redeemPlan, postForm, postFormDetails, findOrCreateBoard, isTestBoardName, sandboxOn, ghWarn, ghErr, PT_MODE, PT_MT_ALLOWED, PT_SEED_CP, PT_SHARD_COUNT, PT_MIRROR_LB, ACTIVE_MATCH_LB, seedStarterCp, ptBoardPlan, PRIVATE_XP, isPrivateMt, privateProgressOf, creditXpPrivate, BOT_XP, isBotMt, botTierOf, botTierMult, botSeatSplit, botRanksOf, botRankEffOf, botXpGain, botProgressOf, creditXpBot, DEMO_APPID, ENDLESS_XP, computeXpEndless, creditXpEndless, CAMPAIGN_LB, SEEDCAP_REJECT_LADDER_MIN, seedcapRejectWindowMin, seedcapRejectUntilMin, seedcapRejectActive, seedcapNEff,
   ENDLESS_COMP_LB, SAVE_BOX_LB, SOLO_FILE, COMP, soloSanity, soloChainPlan, rerollChain, soloMilestones, soloAdvance, soloRunKey, soloRunKind, soloRunKept, soloRunSeason, seasonEndMs, pruneSolo, soloStartAttested, loadSolo, saveSolo, segOrderOf, segStartOf, freshOrder, freshOrderPaced, freshSeqPlan, seqStartMs, seqKeptLag, seqKeep, seqAddKept, SEQ_KEPT_MAX, writerReadyAt, writerClaim,
   ENDLESS_COMP_LB_DUO, ENDLESS_COMP_LB_TRIO, SAVE_BOX_LB_DUO, SAVE_BOX_LB_TRIO, teamRunKey, soloMsSlot, groupRecords, nosumVerdict, DISP_NOSUMMARY, isFinishDisp,
   ENDLESS_COMP_LB_QUAD, SAVE_BOX_LB_QUAD, ENDLESS_LB_QUAD, ENDLESS_MAX_PC, compFamKeyOf,   // client knife 3.7a (O178 four seats)

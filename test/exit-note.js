@@ -400,10 +400,14 @@ const e7 = (P) => {
   //   first seen together (his own shard rotation); it settles nothing and holds nothing (test/fresh-seq-order.js)
   // O886: a seventh line -- the eac-drop notes (disposition 9 only) of roster members are kept on the key's starts entry (p.nd);
   //   the settle loop reads p.nd under the per-account cap (test/eac-excuse.js). Any other note still reaches the verdict only.
-  T('[11] the notes array is touched on seven lines only (declared, routed, logged, seen keys, the noted set, the class order, O886: the eac-drop notes kept on the starts entry) -- never a settle group or a hold',
-    noteLines.filter(l => l === 'for (const n of notes) {').length === 1 && main.indexOf("for (const n of notes) {\n    if ((n.dispCode | 0) !== EAC_NOTE_DISP) continue;\n    const p = startsPending[n.m], h = pid(String(n.steamID));\n    if (!p || !p.roster || !Object.keys(p.roster).some((seat) => p.roster[seat] === h)) continue;") > main.indexOf('const startsRes = reconcileStarts(')
+  // Q471: an eighth line -- the migrate-disband notes (disposition 4 only) of roster members are kept the same way (p.nm); the
+  //   settle loop reads p.nm under the same cap where the opening host left too (test/migrate-disband-excuse.js).
+  T('[11] the notes array is touched on eight lines only (declared, routed, logged, seen keys, the noted set, the class order, O886: the eac-drop notes kept on the starts entry, Q471: the migrate-disband notes kept there) -- never a settle group or a hold',
+    noteLines.filter(l => l === 'for (const n of notes) {').length === 2 && main.indexOf("for (const n of notes) {\n    if ((n.dispCode | 0) !== EAC_NOTE_DISP) continue;\n    const p = startsPending[n.m], h = pid(String(n.steamID));\n    if (!p || !p.roster || !Object.keys(p.roster).some((seat) => p.roster[seat] === h)) continue;") > main.indexOf('const startsRes = reconcileStarts(')
+    && main.indexOf("for (const n of notes) {\n    if ((n.dispCode | 0) !== MIG_NOTE_DISP) continue;\n    const p = startsPending[n.m], h = pid(String(n.steamID));\n    if (!p || !p.roster || !Object.keys(p.roster).some((seat) => p.roster[seat] === h)) continue;\n    if (!Array.isArray(p.nm)) p.nm = [];") > main.indexOf('const startsRes = reconcileStarts(')
+    && v.MIG_NOTE_DISP === 4 && v.dispName(4) === 'migrate-disband'
     && v.EAC_NOTE_DISP === 9 && v.dispName(9) === 'eac-drop' &&
-    noteLines.length === 7 && noteLines.every(l => !/leaveConfirmHold|groupRecords|absenceHold|recs\.concat\(notes|recs\.push/.test(l))
+    noteLines.length === 8 && noteLines.every(l => !/leaveConfirmHold|groupRecords|absenceHold|recs\.concat\(notes|recs\.push/.test(l))
     && noteLines.filter(l => /^const seq = freshSeqPlan\(fresh, freshT0, starts\.map\([^\n]*\)\.concat\(confessions, notes\), LEDGER_SHARDS,$/.test(l)).length === 1, JSON.stringify(noteLines));
   T('[11] notes reach one consumer only: the reconcileStarts call, filtered by NOTE_DISP', (code.match(/\bnoted\b/g) || []).length === 2
     && /const noted = new Set\(notes\.filter\(\(n\) => NOTE_DISP\.has\(n\.dispCode \| 0\)\)\.map\(\(n\) => pid\(String\(n\.steamID\)\) \+ '\|' \+ n\.m\)\);\n\s+const startsRes = reconcileStarts\([^\n]*, seenKeys, noted(?:, heldKeys(?:, errAbsence)?)?\);/.test(main),   // O618: + errAbsence   // Q294: + the held keys after it
