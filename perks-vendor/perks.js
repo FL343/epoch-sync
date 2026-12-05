@@ -48,6 +48,7 @@ window.PERKS = (() => {
   const COND_MUL_CAP = 3.5;
   const COND_DYN_CAP = 3;
   const COND_TOTAL_CAP = 20;
+  const COND_TOTAL_CAP_PACT = 30;
   const FIELD_SPEC_T1 = Object.freeze({ bagCashMul: 'mul', doomLossMul: 'mul', blastBonus: 'sum', shopFirstMul: 'mul', wagerWinMul: 'mul',
     blastKeep: 'sum', safeOpenPct: 'sum', gopher: 'sum', dualGood: 'sum', negBeastReward: 'sum', interestPm: 'sum', interestCap: 'sum',
     finaleMul: 'mul', contTimeAdd: 'sum', negWardN: 'sum', shatterPayPct: 'sum' });
@@ -268,6 +269,18 @@ window.PERKS = (() => {
       if (nc1 > 6) errs.push('too many contracts in the rules v1 pool (' + nc1 + ' > 6)');
       if (nc2 > 6) errs.push('too many contracts in the rules v2 pool (' + nc2 + ' > 6)');
     }
+    {
+      const seenP = new Set();
+      for (const id of PACT_IDS) {
+        const q = get(id);
+        if (seenP.has(id)) errs.push('PACT_IDS reused id: ' + id);
+        seenP.add(id);
+        if (!q || !q.contract) errs.push('PACT_IDS entry is not a contract in the table: ' + id);
+      }
+      for (const p of TABLE) if (p.contract && PACT_IDS.indexOf(p.id | 0) < 0) errs.push('contract missing from PACT_IDS (append it): ' + p.key);
+      if (PACT_IDS.length > 10) errs.push('PACT_IDS too long for the 5-bit contract code (' + PACT_IDS.length + ' > 10)');
+      if (cfgNum('CONTRACT_MIN_DRAW') < PACT_AT_DRAW) errs.push('CONTRACT_MIN_DRAW < PACT_AT_DRAW (a contract could reach a normal slot before the signing point)');
+    }
     if (IT) {
       for (const k of Object.keys(IT)) if (!(k in ITEM_CLS)) errs.push('ITEMS key unclassified (add to ITEM_CLS): ' + k);
       for (const k of Object.keys(ITEM_CLS)) if (!(k in IT)) errs.push('ITEM_CLS ghost key (no such item): ' + k);
@@ -299,6 +312,8 @@ window.PERKS = (() => {
       const pos = TABLE.map(p => Math.max.apply(null, p.lv.map(e => (e && e.levelTimeAdd > 0) ? e.levelTimeAdd : 0))).sort((a, b) => b - a);
       const best3 = (pos[0] || 0) + (pos[1] || 0) + (pos[2] || 0);
       if (best3 > 60 + 1e-9) errs.push('positive time cap exceeded: 3-slot positive time ' + best3 + ' > 60');
+      const bestP = _top3Pact(TABLE.map(p => Math.max.apply(null, p.lv.map(e => (e && e.levelTimeAdd > 0) ? e.levelTimeAdd : 0))), 'sum');
+      if (bestP > 60 + 1e-9) errs.push('positive time cap exceeded (3 + contract slot): ' + bestP + ' > 60');
     }
     for (const p of TABLE) {
       const id = p.id | 0;
@@ -332,18 +347,26 @@ window.PERKS = (() => {
     const allMax = TABLE.map(p => Math.max.apply(null, p.lv.map(e => (e.valueMul && e.valueMul.all) || 1))).sort((a, b) => b - a);
     const top3All = (allMax[0] || 1) * (allMax[1] || 1) * (allMax[2] || 1);
     if (top3All > C.VALUE_MUL_CAP + 1e-9) errs.push('VALUE_MUL_CAP exceeded: 3-slot all product ' + top3All + ' > ' + C.VALUE_MUL_CAP);
+    const pAll = _top3Pact(TABLE.map(p => Math.max.apply(null, p.lv.map(e => (e.valueMul && e.valueMul.all) || 1))), 'mul');
+    if (pAll > C.VALUE_MUL_CAP + 1e-9) errs.push('VALUE_MUL_CAP exceeded (3 + contract slot): all product ' + pAll + ' > ' + C.VALUE_MUL_CAP);
     for (const c of CLS_KEYS) {
       const top3 = _top3Coexist(TABLE.map(p => Math.max.apply(null, p.lv.map(e => (e.valueMul && e.valueMul[c]) || 1))), 'mul');
       if (top3 > C.CLASS_MUL_CAP + 1e-9) errs.push('CLASS_MUL_CAP exceeded: class ' + c + ' 3-slot product ' + top3 + ' > ' + C.CLASS_MUL_CAP);
+      const topP = _top3Pact(TABLE.map(p => Math.max.apply(null, p.lv.map(e => (e.valueMul && e.valueMul[c]) || 1))), 'mul');
+      if (topP > C.CLASS_MUL_CAP + 1e-9) errs.push('CLASS_MUL_CAP exceeded (3 + contract slot): class ' + c + ' product ' + topP + ' > ' + C.CLASS_MUL_CAP);
     }
     {
       const neg = TABLE.map(p => Math.min.apply(null, p.lv.map(e => (e && e.levelTimeAdd < 0) ? e.levelTimeAdd : 0))).sort((a, b) => a - b);
       const worst3 = (neg[0] || 0) + (neg[1] || 0) + (neg[2] || 0);
       const minAdd = (typeof C.TIME_ADD_MIN === 'number') ? C.TIME_ADD_MIN : FALLBACK.TIME_ADD_MIN;
       if (worst3 < minAdd - 1e-9) errs.push('TIME_ADD_MIN exceeded: 3-slot negative time ' + worst3 + ' < ' + minAdd);
+      const worstP = -_top3Pact(TABLE.map(p => -Math.min.apply(null, p.lv.map(e => (e && e.levelTimeAdd < 0) ? e.levelTimeAdd : 0))), 'sum');
+      if (worstP < minAdd - 1e-9) errs.push('TIME_ADD_MIN exceeded (3 + contract slot): negative time ' + worstP + ' < ' + minAdd);
       const cm = TABLE.map(p => Math.max.apply(null, p.lv.map(e => (e && e.cursedMul != null) ? Math.abs(e.cursedMul) : 1))).sort((a, b) => b - a);
       const top3c = (cm[0] || 1) * (cm[1] || 1) * (cm[2] || 1);
       if (top3c > 3 + 1e-9) errs.push('CURSED_MUL_CAP exceeded: 3-slot |cursedMul| product ' + top3c + ' > 3');
+      const topPc = _top3Pact(TABLE.map(p => Math.max.apply(null, p.lv.map(e => (e && e.cursedMul != null) ? Math.abs(e.cursedMul) : 1))), 'mul');
+      if (topPc > 3 + 1e-9) errs.push('CURSED_MUL_CAP exceeded (3 + contract slot): |cursedMul| product ' + topPc + ' > 3');
     }
     _validateCond510b(errs, IT);
     return errs;
@@ -421,6 +444,8 @@ window.PERKS = (() => {
     const maxTier = (p, f) => Math.max.apply(null, p.lv.map(e => (e && e[f] != null) ? e[f] : 1));
     if (top3(TABLE.map(p => maxTier(p, 'bagCashMul'))) > 5 + 1e-9) errs.push('3-slot bagCashMul product > 5');
     if (top3(TABLE.map(p => maxTier(p, 'wagerWinMul'))) > 2.5 + 1e-9) errs.push('3-slot wagerWinMul product > 2.5');
+    if (_top3Pact(TABLE.map(p => maxTier(p, 'bagCashMul')), 'mul') > 5 + 1e-9) errs.push('bagCashMul product > 5 (3 + contract slot)');
+    if (_top3Pact(TABLE.map(p => maxTier(p, 'wagerWinMul')), 'mul') > 2.5 + 1e-9) errs.push('wagerWinMul product > 2.5 (3 + contract slot)');
     const ctxs = [];
     const items = IT || window.ITEMS || {};
     const creatures = window.CREATURE_STATS || {};
@@ -429,7 +454,7 @@ window.PERKS = (() => {
     if (!keys.length) keys.push({ isItem: true, w: 5, cls: CLS.gold });
     for (const kc of keys) for (const deep of [0, 1]) for (const mech of [false, true]) for (const debuffN of [0, 1, 2, 3]) ctxs.push(Object.assign({ deep, mech, debuffN }, kc));
     const dynCtx = { hookN: 0, bagNext: true, frozeLvl: true, grabMs: 0 };
-    let worstS = 1, worstT = 1;
+    let worstS = 1, worstT = 1, worstTP = 1;
     for (const c of ctxs) {
       const sMax = [], tMax = [];
       for (const p of TABLE) {
@@ -447,10 +472,12 @@ window.PERKS = (() => {
         }
         sMax.push(bs); tMax.push(bt);
       }
-      worstS = Math.max(worstS, top3(sMax)); worstT = Math.max(worstT, top3(tMax));
+      worstS = Math.max(worstS, top3(sMax), _top3Pact(sMax, 'mul')); worstT = Math.max(worstT, top3(tMax));
+      worstTP = Math.max(worstTP, _top3Pact(tMax, 'mul'));
     }
     if (worstS > COND_MUL_CAP + 1e-9) errs.push('COND_MUL_CAP exceeded: 3-slot static condition product ' + worstS + ' > ' + COND_MUL_CAP);
     if (worstT > COND_TOTAL_CAP + 1e-9) errs.push('COND_TOTAL_CAP exceeded: 3-slot static x dynamic condition product ' + worstT + ' > ' + COND_TOTAL_CAP);
+    if (worstTP > COND_TOTAL_CAP_PACT + 1e-9) errs.push('COND_TOTAL_CAP_PACT exceeded (3 + contract slot): static x dynamic condition product ' + worstTP + ' > ' + COND_TOTAL_CAP_PACT);
   }
   function _coexist(a, b) {
     if (!a || !b || a === b) return false;
@@ -477,6 +504,31 @@ window.PERKS = (() => {
           best = Math.max(best, cmb(cmb(vx, vy), vals[idx[z]] == null ? neutral : vals[idx[z]]));
         }
       }
+    }
+    return best;
+  }
+  function _top3Pact(vals, combine) {
+    const neutral = combine === 'sum' ? 0 : 1;
+    const cmb = (x, y) => (combine === 'sum' ? x + y : x * y);
+    const v = (i) => (vals[i] == null ? neutral : vals[i]);
+    const nc = [], cs = [];
+    TABLE.forEach((p, i) => { (p.contract ? cs : nc).push(i); });
+    const idx = nc.sort((a, b) => v(b) - v(a)).slice(0, 8);
+    const sets = [[]];
+    for (let x = 0; x < idx.length; x++) {
+      sets.push([idx[x]]);
+      for (let y = x + 1; y < idx.length; y++) {
+        if (!_coexist(TABLE[idx[x]], TABLE[idx[y]])) continue;
+        sets.push([idx[x], idx[y]]);
+        for (let z = y + 1; z < idx.length; z++) if (_coexist(TABLE[idx[x]], TABLE[idx[z]]) && _coexist(TABLE[idx[y]], TABLE[idx[z]])) sets.push([idx[x], idx[y], idx[z]]);
+      }
+    }
+    let best = neutral;
+    for (const st of sets) {
+      let b = neutral;
+      for (const i of st) b = cmb(b, v(i));
+      best = Math.max(best, b);
+      for (const c of cs) if (st.every(i => _coexist(TABLE[i], TABLE[c]))) best = Math.max(best, cmb(b, v(c)));
     }
     return best;
   }
@@ -515,6 +567,9 @@ window.PERKS = (() => {
     if (_top3Coexist(TABLE.map(p => maxTier(p, 'blastKeep', 0)), 'sum') > 100) errs.push('3-slot blastKeep sum > 100 (a blown-up piece never pays more than catching it)');
     if (_top3Coexist(TABLE.map(p => maxTier(p, 'shatterPayPct', 0)), 'sum') > 100) errs.push('3-slot shatterPayPct sum > 100 (a shattered rock never pays more than catching it)');
     if (_top3Coexist(TABLE.map(p => maxTier(p, 'finaleMul', 1)), 'mul') > 2 + 1e-9) errs.push('3-slot finaleMul product > 2');
+    if (_top3Pact(TABLE.map(p => maxTier(p, 'blastKeep', 0)), 'sum') > 100) errs.push('blastKeep sum > 100 (3 + contract slot)');
+    if (_top3Pact(TABLE.map(p => maxTier(p, 'shatterPayPct', 0)), 'sum') > 100) errs.push('shatterPayPct sum > 100 (3 + contract slot)');
+    if (_top3Pact(TABLE.map(p => maxTier(p, 'finaleMul', 1)), 'mul') > 2 + 1e-9) errs.push('finaleMul product > 2 (3 + contract slot)');
     const inRecipe = new Map();
     for (const p of TABLE) {
       if (p.fuse == null) continue;
@@ -615,6 +670,15 @@ window.PERKS = (() => {
     if (c < 1 || c > PACT_IDS.length * 3) return null;
     return { id: PACT_IDS[((c - 1) / 3) | 0], lv: ((c - 1) % 3) + 1 };
   }
+  const PACT_VER = 1;
+  const PACT_AT_DRAW = 3;
+  const PACT_SALT = 0x7AC7, PACT_N = 3;
+  function pactCodeOfBuild(build) { return (build >>> 27) & 31; }
+  function pactOfBuild(build) { return pactOfCode(pactCodeOfBuild(build)); }
+  function _pactIdOf(build) { const pc = pactOfBuild(build); return pc ? pc.id : 0; }
+  function _keepPact(nb, build) { return (((nb >>> 0) & 0x7ffffff) | ((build >>> 27) << 27)) >>> 0; }
+  function _setPactCode(build, code) { return (((build >>> 0) & 0x7ffffff) | ((code & 31) << 27)) >>> 0; }
+  function _pactS(opts, arr) { return (opts && opts.pact != null) ? (opts.pact | 0) : ((arr && arr.pact) | 0); }
   function packBuild(slots) {
     let v = 0;
     for (let k = 0; k < 3; k++) {
@@ -634,10 +698,16 @@ window.PERKS = (() => {
     }
     return out;
   }
-  function heldOf(build) { return unpackBuild(build).filter(Boolean); }
-  function isEmpty(build) { return ((build >>> 0) & 0x7ffffff) === 0; }
+  function heldOf(build) {
+    const out = unpackBuild(build).filter(Boolean);
+    const pc = pactOfBuild(build);
+    if (pc) out.push({ id: pc.id, lv: pc.lv, slot: 3 });
+    return out;
+  }
+  function isEmpty(build) { return (build >>> 0) === 0; }
   function buildValid(build) {
-    if ((build >>> 0) > 0x7ffffff) return false;
+    const code = pactCodeOfBuild(build);
+    if (code !== 0 && !pactOfCode(code)) return false;
     const seen = new Set();
     for (const s of heldOf(build)) {
       if (!get(s.id) || s.lv < 1 || s.lv > 3 || seen.has(s.id)) return false;
@@ -646,7 +716,7 @@ window.PERKS = (() => {
     return true;
   }
   function emptyPicks() { const a = []; for (let i = 0; i < FALLBACK.MAX_DRAWS; i++) a.push(0); return a; }
-  function packPicks(arr) {
+  function packPicks(arr, S) {
     let lo = 0, hi = 0;
     for (let k = 0; k < 20; k++) {
       const v = ((arr && arr[k]) | 0) & 7;
@@ -656,6 +726,8 @@ window.PERKS = (() => {
       else if (b >= 32) hi |= v << (b - 32);
       else { lo |= (v << b); hi |= v >>> (32 - b); }
     }
+    const s = (S == null) ? ((arr && arr.pact) | 0) : (S | 0);
+    if (s) hi |= (s & 0xf) << 28;
     return { lo: lo | 0, hi: hi | 0 };
   }
   function unpackPicks(lo, hi) {
@@ -669,6 +741,8 @@ window.PERKS = (() => {
       else v = ((lo >>> b) | (hi << (32 - b))) & 7;
       out.push(v);
     }
+    const s = (hi >>> 28) & 0xf;
+    if (s) out.pact = s;
     return out;
   }
   function picksCount(arr) {
@@ -820,19 +894,26 @@ window.PERKS = (() => {
     const card = cards[c - 1];
     const slots = unpackBuild(build);
     const slot = card.slot | 0;
+    if (slot === 3 && card.tag === 'up') {
+      const pc = pactOfBuild(build);
+      if (!pc || pc.id !== (card.id | 0) || (card.lv | 0) !== pc.lv + 1) return null;
+      const code = pactCodeOf(pc.id, pc.lv + 1);
+      return code ? _setPactCode(build, code) : null;
+    }
     if (slot < 0 || slot > 2) return null;
     if (card.tag === 'fuse') {
       const nb = _fuseApply(slots, card.id | 0, slot, card.clr == null ? -1 : (card.clr | 0), card.lv | 0);
-      return nb == null ? null : nb;
+      return nb == null ? null : _keepPact(nb, build);
     }
     if (isFusion(card.id)) return null;
     if (card.tag === 'up') { if (!slots[slot] || slots[slot].id !== card.id || slots[slot].lv + 1 !== card.lv) return null; }
     else {
       if (slots.some((s, k) => s && s.id === card.id && k !== slot)) return null; if (card.tag === 'new' && slots[slot]) return null;
       if (slots[slot] && isLocked(slots[slot].id)) return null;
+      if (_pactIdOf(build) === (card.id | 0)) return null;
     }
     slots[slot] = { id: card.id, lv: card.lv, slot };
-    return packBuild(slots);
+    return _keepPact(packBuild(slots), build);
   }
   function _fuseApply(slots, id, slot, clr, lv) {
     const p = get(id);
@@ -861,43 +942,56 @@ window.PERKS = (() => {
       if (cl < 0) return false;
       const f = _fuseApply(unpackBuild(nb), id | 0, slot | 0, cl, lv | 0);
       if (f == null) return false;
-      nb = f;
+      nb = _keepPact(f, nb);
     } else {
       const s = slot | 0, pid = id | 0, plv = lv | 0;
-      if (s < 0 || s > 2) return false;
+      if (s < 0 || s > 3) return false;
       if (!get(pid) || plv < 1 || plv > 3) return false;
-      const slots = unpackBuild(nb);
-      const cur = slots[s];
-      if (cur && cur.id === pid) { if (plv !== cur.lv + 1) return false; }
-      else {
-        if (plv !== 1) return false;
-        if (slots.some((x, k) => x && k !== s && x.id === pid)) return false;
-        if (cur && isLocked(cur.id)) return false;
+      if (s === 3) {
+        const pc = pactOfBuild(nb);
+        if (!pc || pc.id !== pid || plv !== pc.lv + 1) return false;
+        nb = _setPactCode(nb, pactCodeOf(pid, plv));
+      } else {
+        const slots = unpackBuild(nb);
+        const cur = slots[s];
+        if (cur && cur.id === pid) { if (plv !== cur.lv + 1) return false; }
+        else {
+          if (plv !== 1) return false;
+          if (slots.some((x, k) => x && k !== s && x.id === pid)) return false;
+          if (cur && isLocked(cur.id)) return false;
+          if (_pactIdOf(nb) === pid) return false;
+        }
+        slots[s] = { id: pid, lv: plv, slot: s };
+        nb = _keepPact(packBuild(slots), nb);
       }
-      slots[s] = { id: pid, lv: plv, slot: s };
-      nb = packBuild(slots);
     }
     if (!Array.isArray(E.picksArr) || E.picksArr.length !== 20) E.picksArr = emptyPicks();
+    if ((E.pact | 0) && (E.picksArr.pact | 0) !== (E.pact | 0)) E.picksArr.pact = E.pact | 0;
     E.build = nb >>> 0;
     E.picksArr[di] = c;
     E.drawIdx = di + 1;
     E.skipBank = (c === 5) ? 1 : 0;
     return true;
   }
-  function restoreRun(E, build, picksArr, drawIdx, rerolls) {
+  function restoreRun(E, build, picksArr, drawIdx, rerolls, pact) {
     if (!E) return false;
     const di = drawIdx | 0;
+    const ps = (pact == null) ? ((picksArr && picksArr.pact) | 0) : (pact | 0);
     const arr = Array.isArray(picksArr) ? picksArr.slice(0, 20) : [];
     while (arr.length < 20) arr.push(0);
     if (di < 0 || di > maxDraws() || !buildValid(build)) return false;
     if (picksCount(arr) !== di) return false;
+    const signed = ps >= 1 && ps <= 3;
+    if (ps < 0 || ps > 4 || signed !== (pactCodeOfBuild(build) !== 0) || (ps !== 0 && di < PACT_AT_DRAW)) return false;
     let nonSkip = 0;
     for (let k = 0; k < di; k++) if ((arr[k] | 0) !== 5) nonSkip++;
     const lvSum = heldOf(build).reduce((s, x) => s + x.lv, 0);
-    if (lvSum > nonSkip) return false;
+    if (lvSum > nonSkip + (signed ? 1 : 0)) return false;
+    if (ps) arr.pact = ps;
     E.build = build >>> 0;
     E.picksArr = arr;
     E.drawIdx = di;
+    if (ps || E.pact != null) E.pact = ps;
     E.skipBank = (di > 0 && (arr[di - 1] | 0) === 5) ? 1 : 0;
     if (rerolls !== undefined) {
       const MPn = window.MODIFIER_PLAN;
@@ -907,15 +1001,59 @@ window.PERKS = (() => {
     }
     return true;
   }
+  function pactCandidates(sSeed, build, opts) {
+    const sid = (opts && opts.seasonId != null) ? (opts.seasonId | 0) : 0;
+    const row = rulesRow(opts && opts.channel, sid);
+    if ((row.ver | 0) < 2) return [];
+    const ov = row.overlay || V2_DEFAULT_OVERLAY;
+    const mode = (opts && opts.mode) || 'solo';
+    const d = depthOfDraw(PACT_AT_DRAW - 1);
+    const held = unpackBuild(build).filter(Boolean);
+    const heldIds = new Set(held.map(s => s.id));
+    const heldF = held.map(s => get(s.id)).filter(Boolean).map(p => poolFieldOf(p, ov));
+    const pool = TABLE.filter(p => {
+      if (!p.contract || PACT_IDS.indexOf(p.id | 0) < 0 || p.rulesFrom > row.ver || heldIds.has(p.id | 0)) return false;
+      const f = poolFieldOf(p, ov);
+      if (!(f.rollable && f.modes && f.modes[mode] && inSeason(p, sid) && f.minDepth <= d && !f.needs)) return false;
+      return !(f.excl.some(x => heldIds.has(x)) || heldF.some(h => h.excl.indexOf(f.id) >= 0));
+    });
+    const R = window.RNG;
+    const rng = window.makeRNG(R.deriveSeed(R.deriveSeed(drawSeed(sSeed, d, build), PACT_SALT), candIdx((opts && opts.runSeed) | 0, d)));
+    const out = [];
+    while (out.length < PACT_N && pool.length) {
+      const p = pool.splice(Math.floor(rng() * pool.length), 1)[0];
+      out.push({ id: p.id | 0, lv: 1, tag: 'pact', slot: 3, code: pactCodeOf(p.id, 1) });
+    }
+    return out;
+  }
+  function pactApply(E, choice, code) {
+    if (!E) return false;
+    const c = choice | 0, cd = code | 0;
+    if (!((E.gates | 0) & 1)) return false;
+    if ((E.drawIdx | 0) !== PACT_AT_DRAW || (E.pact | 0) !== 0 || pactCodeOfBuild(E.build) !== 0) return false;
+    if (c === 4) { if (cd !== 0) return false; }
+    else if (c >= 1 && c <= 3) {
+      const pc = pactOfCode(cd);
+      if (!pc || pc.lv !== 1 || !get(pc.id)) return false;
+      if (unpackBuild(E.build).some(s => s && s.id === pc.id)) return false;
+    } else return false;
+    if (c !== 4) E.build = _setPactCode(E.build, cd);
+    E.pact = c;
+    if (Array.isArray(E.picksArr)) E.picksArr.pact = c;
+    return true;
+  }
   function replay(sSeed, picksArr, endDepth, opts) {
+    const S = _pactS(opts, picksArr);
     if (rulesVer(opts && opts.channel, opts && opts.seasonId) >= 2) {
       const n2 = picksCount(picksArr);
       if (n2 < 0) return { ok: false, why: 'picks-shape', rv: 2 };
       if (n2 > maxDrawsByDepth(endDepth)) return { ok: false, why: 'picks-count', at: n2, rv: 2 };
+      if (S < 0 || S > 4 || (S !== 0 && n2 < PACT_AT_DRAW)) return { ok: false, why: 'picks-shape', rv: 2 };
       const w = _walkV2(sSeed, picksArr, n2, opts, true);
       if (!w.ok) return { ok: false, why: w.why, at: w.at, rv: 2 };
       return { ok: true, build: w.build >>> 0, n: n2, skipBank: w.skipBank, contractsSeen: w.contractsSeen, rv: 2 };
     }
+    if (S !== 0) return { ok: false, why: 'picks-shape' };
     const n = picksCount(picksArr);
     if (n < 0) return { ok: false, why: 'picks-shape' };
     if (n > maxDrawsByDepth(endDepth)) return { ok: false, why: 'picks-count', at: n };
@@ -937,7 +1075,7 @@ window.PERKS = (() => {
   function drawCtxAt(sSeed, picksArr, k, opts) {
     if (rulesVer(opts && opts.channel, opts && opts.seasonId) >= 2) {
       const w = _walkV2(sSeed, picksArr, k, opts, false);
-      return { build: w.build >>> 0, skipBank: w.skipBank | 0, contractsSeen: w.contractsSeen | 0, prevShown: w.prevShown.slice(), fusedSeen: w.fusedSeen.slice(), rv: 2 };
+      return { build: w.build >>> 0, skipBank: w.skipBank | 0, contractsSeen: w.contractsSeen | 0, prevShown: w.prevShown.slice(), fusedSeen: w.fusedSeen.slice(), pact: w.pact | 0, rv: 2 };
     }
     const mode = (opts && opts.mode) || 'solo';
     const seasonId = (opts && opts.seasonId != null) ? (opts.seasonId | 0) : 0;
@@ -963,20 +1101,33 @@ window.PERKS = (() => {
     const cnt = picksCount(arr);
     if (cnt < 0) return strict ? { ok: false, why: 'picks-shape' } : { ok: true, build: 0, skipBank: 0, contractsSeen: 0, prevShown: [], fusedSeen: [] };
     const kk = Math.min(kStop | 0, cnt);
+    const S0 = _pactS(opts, arr);
+    const S = (S0 >= 0 && S0 <= 4) ? S0 : 0;
+    let signed = false, halted = false;
+    const sign = () => {
+      signed = true;
+      if (S < 1 || S > 3) return true;
+      const pc = pactCandidates(sSeed, build, base)[S - 1];
+      if (!pc) return false;
+      build = _setPactCode(build, pc.code);
+      return true;
+    };
     for (let j = 0; j < kk; j++) {
+      if (j === PACT_AT_DRAW && S && !signed && !sign()) { if (strict) return { ok: false, why: 'pact-range', at: j }; halted = true; break; }
       const choice = arr[j] | 0;
-      const cards = _candidatesV2(sSeed, depthOfDraw(j), build, j, skipBank, Object.assign({}, base, { contractsSeen: seen, prevShown, fusedSeen }));
+      const cards = _candidatesV2(sSeed, depthOfDraw(j), build, j, skipBank, Object.assign({}, base, { contractsSeen: seen, prevShown, fusedSeen, pact: j >= PACT_AT_DRAW ? S : 0 }));
       if (hasContract(cards)) seen++;
       for (const c of cards) if (c.tag === 'fuse' && fusedSeen.indexOf(c.id) < 0) fusedSeen = fusedSeen.concat([c.id]);
       if (choice === 5) { prevShown = cards.map(c => c.id); skipBank = 1; continue; }
-      if (choice === 4 && !skipBank) { if (strict) return { ok: false, why: 'pick-4-nobank', at: j }; break; }
+      if (choice === 4 && !skipBank) { if (strict) return { ok: false, why: 'pick-4-nobank', at: j }; halted = true; break; }
       const nb = applyPick(build, cards, choice);
-      if (nb == null) { if (strict) return { ok: false, why: 'pick-range', at: j }; break; }
+      if (nb == null) { if (strict) return { ok: false, why: 'pick-range', at: j }; halted = true; break; }
       const picked = cards[choice - 1] ? cards[choice - 1].id : 0;
       prevShown = cards.filter(c => c.id !== picked).map(c => c.id);
       build = nb; skipBank = 0;
     }
-    return { ok: true, build: build >>> 0, skipBank, contractsSeen: seen, prevShown, fusedSeen };
+    if (!halted && kk >= PACT_AT_DRAW && S && !signed && !sign() && strict) return { ok: false, why: 'pact-range', at: PACT_AT_DRAW };
+    return { ok: true, build: build >>> 0, skipBank, contractsSeen: seen, prevShown, fusedSeen, pact: kk >= PACT_AT_DRAW ? S : 0 };
   }
   function effOfBuild(build) {
     const e = { valueMul: {}, clearBonusMul: 1, levelTimeAdd: 0, invGrant: { tnt: 0, freeze: 0 }, strengthBonus: 0, shopMul: 1,
@@ -998,7 +1149,7 @@ window.PERKS = (() => {
       if (L.levelFee && L.levelFee.fee) e.levelFee += L.levelFee.fee | 0;
       if (Array.isArray(L.condMul)) for (const c of L.condMul) e.condMul.push(c);
       if (Array.isArray(L.condBonus)) for (const c of L.condBonus) e.condBonus.push(c);
-      if (p.lockSlot) e.lockedSlot = s.slot;
+      if (p.lockSlot && s.slot < 3) e.lockedSlot = s.slot;
       for (const f of ['swingNatMul', 'hitRadiusMul', 'mechVeteran', 'topLit', 'blind', 'earlyDone', 'mayorHook']) {
         if (L[f] == null) continue;
         const how = FIELD_SPEC[f];
@@ -1270,7 +1421,10 @@ window.PERKS = (() => {
     const heldF = held.map(s => get(s.id)).filter(Boolean).map(F);
     const heldAxes = new Set(heldF.map(f => f.axis));
     const tagShare = (f) => Math.min(V2.TAG_CAP, heldF.filter(h => h.tags.some(t => f.tags.indexOf(t) >= 0)).length);
-    const exclHit = (f) => f.excl.some(x => heldIds.has(x)) || heldF.some(h => h.excl.indexOf(f.id) >= 0);
+    const pS = (opts && opts.pact) | 0;
+    const pk = pactOfBuild(build);
+    const pkF = pk && get(pk.id) ? F(get(pk.id)) : null;
+    const exclHit = (f) => f.excl.some(x => heldIds.has(x)) || heldF.some(h => h.excl.indexOf(f.id) >= 0) || (pkF != null && (f.excl.indexOf(pkF.id) >= 0 || pkF.excl.indexOf(f.id) >= 0));
     const band = Math.min(3, Math.floor(d / gateEvery()));
     const gate = k > 0 && isGateDepth(d);
     const pityN = (cfg().PITY_EVERY | 0) || FALLBACK.PITY_EVERY;
@@ -1291,6 +1445,7 @@ window.PERKS = (() => {
     const cPool = poolAll.filter(p => F(p).contract && !heldIds.has(p.id) && !exclHit(F(p)));
     const n = 3 + (skipBank ? 1 : 0);
     const upsAll = held.filter(s => s.lv < 3 && !sameTier(s.id, s.lv)).map(_cardUp);
+    if (pk && pk.lv < 3 && !sameTier(pk.id, pk.lv)) upsAll.push({ id: pk.id, lv: pk.lv + 1, tag: 'up', slot: 3 });
     const wUp = (c) => (V2.RW[F(get(c.id)).rarity] || 0) * V2.UP_MUL;
     const rOf = (c) => _RIX[F(get(c.id)).rarity] | 0;
     const epicN = pool.filter(p => F(p).rarity === 'epic').length;
@@ -1303,6 +1458,7 @@ window.PERKS = (() => {
     const leftUps = () => upsAll.filter(c => !used.has(c.id));
     const pickNew = (rng, list, mk) => { const p = _wPick(rng, list, wNew); return p ? mk(p) : null; };
     const rollContract = (mk) => {
+      if (pS || pk) return null;
       if (!(k >= cfgNum('CONTRACT_MIN_DRAW') && ((opts && opts.contractsSeen) | 0) < cfgNum('CONTRACT_MAX') && cPool.length > 0)) return null;
       if (Math.floor(rK() * 1000) >= cfgNum('CONTRACT_P_MILLI')) return null;
       const p = cPool[Math.floor(rK() * cPool.length)];
@@ -1406,6 +1562,7 @@ window.PERKS = (() => {
     cfg, get, list, validateTable, clsOfItem, clsOfCreature,
     packBuild, unpackBuild, heldOf, isEmpty, buildValid,
     PACT_IDS, pactCodeOf, pactOfCode,
+    PACT_VER, PACT_AT_DRAW, pactCodeOfBuild, pactOfBuild, pactCandidates, pactApply,
     emptyPicks, packPicks, unpackPicks, picksCount,
     drawEvery, gateEvery, maxDraws, drawIdxAt, depthOfDraw, isGateDepth, maxDrawsByDepth,
     seasonSeed, drawSeed, candidates, applyPick, replay, pickApply, restoreRun,
@@ -1414,7 +1571,7 @@ window.PERKS = (() => {
     candConstants, candSig, CAND_ALGO_VER,
     effOfBuild, valueMulOfBuild, buildOf, effOf, valueMulOf, levelTimeAddMax, NEUTRAL,
     CLASS_TOTAL_CAP, CURSED_FLIP_MIN, clsMulOfBuild, allMulOfBuild, classCapOf,
-    COND_MUL_KEYS, COND_BONUS_KEYS, COND_B_FAMILY, COND_STATIC, COND_NEW_CLASS, COND_MUL_CAP, COND_DYN_CAP, COND_TOTAL_CAP, FIELD_SPEC_T1, DEEP_Y,
+    COND_MUL_KEYS, COND_BONUS_KEYS, COND_B_FAMILY, COND_STATIC, COND_NEW_CLASS, COND_MUL_CAP, COND_DYN_CAP, COND_TOTAL_CAP, COND_TOTAL_CAP_PACT, FIELD_SPEC_T1, DEEP_Y,
     condTimes, condMulOfBuild, condBonusOfBuild, relayMulOfBuild, splitFirstAmtOfBuild, teamEveryOfBuild, feeCashOf, isLocked, hasCondB,
     NEEDS, isFusion, fusionBlocks, FIELD_SPEC,
     nameKey, descKey, descParams, iconOf, rarityOf,
