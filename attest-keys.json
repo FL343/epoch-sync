@@ -746,11 +746,13 @@
       "pubInfo": {
         "0da8fdf632893858c63fae2eb23ca2b90dfd13c0ad1f8de52318cdb49b66b07f": {
           "ch": "ea",
-          "elp": 8
+          "elp": 8,
+          "retiredAt": "2026-12-05T06:58:56.437Z"
         },
         "aa4036ad4ba2efa4274a89c3d7c4f8041ad961a477a1faf592f8ecae401454eb": {
           "ch": "ea",
-          "elp": 8
+          "elp": 8,
+          "retiredAt": "2026-12-05T06:58:56.437Z"
         }
       }
     },
