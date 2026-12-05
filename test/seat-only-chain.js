@@ -408,7 +408,7 @@ console.log('-- [7] wiring --');
   const body = SRC.slice(SRC.indexOf('  const seatOnlyPass = (so) => {'), iPass);
   T('[7] the pass writes nothing but the chain (no processed, credit, signal or flag)', body.length > 0 && !/processed\.add|creditXp|creditCareer|recordFlag|recordEndlessSignals|cp\[|changedCp|\.best\[|ratingHist|teamXpMark|sigDay/.test(body));
   T('[7] the pass checks what a settle checks: roster hold, sanity bounds, seedcap veto, the seed-cap audit (round 2), chain plan, reroll + perk chains, pacing, one match at a time, then soloAdvance',
-    ['endlessRosterHold(', 'sanityFlags([r])', 'seedcap.veto[so.m]', 'seatOnlyAuditGate(seedcap, m, t0, nowMs)', 'soloChainPlan(soloState, key, f, m, nowMs)', 'rerollChain(f, run0)', 'perks.verifyPerkPicks(f, run0, pc, PERK_CH)', 'endlessRequiredMs(f, plan.proven', 'writerPaced(m, so.writers, pend.t0, req)', 'soloAdvance(soloState, key, f, m, plan, nowMs)']
+    ['endlessRosterHold(', 'sanityFlags([r])', 'seedcap.veto[so.m]', 'seatOnlyAuditGate(seedcap, m, t0, nowMs)', 'soloChainPlan(soloState, key, f, m, nowMs)', 'rerollChain(f, run0)', 'perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), run0, pc, PERK_CH)', 'endlessRequiredMs(f, plan.proven', 'writerPaced(m, so.writers, pend.t0, req)', 'soloAdvance(soloState, key, f, m, plan, nowMs)']
       .every((s, i, a) => body.indexOf(s) > 0 && (i === 0 || body.indexOf(s) > body.indexOf(a[i - 1]))));
   T('[7] summary row present', /\(Q418\) \| ' \+ s\('seatOnlyPass', 0\) \+ ' \/ ' \+ s\('seatOnlyHeld', 0\)/.test(SRC));
 }

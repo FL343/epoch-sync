@@ -341,7 +341,7 @@ const brk = (rs, n, tag) => { if (rs.length === n && rs.every(r => r.code === 0)
 {
   const pin = (label, s) => T('[9] ' + label, SRC.split(s).length === 2, 'not found exactly once: ' + s.slice(0, 120));
   pin('the couch entry is a solo-lane entry (every solo-only exclusion applies)', "      consistentMatches.push({ m, g: couches, void: false, solo: true, couch: true });");
-  pin('the couch lane draws from the co-op pool', 'perks.verifyPerkPicks(f, soloState.runs[key], cc ? 2 : 1, PERK_CH)');
+  pin('the couch lane draws from the co-op pool (O1197-C: + the reconcile season at the first hold)', 'perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), soloState.runs[key], cc ? 2 : 1, PERK_CH)');
   pin('a couch run writes the duo pair while merged and the couch pair always', 'for (const F of (COUCH_DUO_SPLIT ? [couchComp] : [compFam.DUO, couchComp])) {');
   pin('the couch career reads its character block', '{ segmented: true, forced: !cc }');
   const SC = fs.readFileSync(path.join(ROOT, 'seedcap.js'), 'utf8');

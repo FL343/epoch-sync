@@ -230,7 +230,7 @@ console.log('=== Q144 rework: signed solo segments written back, the remembered-
   pin('soloDone = processed + remembered, after the signature verified', '    const f = v.fields;\n    const soloDone = () => {   // Q144 rework: a verified segment this lane processed (pruneSoloDone)\n      processed.add(m); soloDoneNote(soloState, m, f.keyName, nowMs, p);\n');
   const a = SRC.indexOf('    const soloDone = () => {'), b = SRC.indexOf('  for (const c of fresh) {', a);
   const body = SRC.slice(a, b);
-  T('[0] every processed.add after the signature is soloDone (five: chain, reroll, perk, seedcap window, settle)', (body.match(/soloDone\(\);/g) || []).length === 5 && !/processed\.add\(m\)/.test(body.replace('processed.add(m); soloDoneNote', '')), (body.match(/soloDone\(\);/g) || []).length + ' soloDone() calls');
+  T('[0] every processed.add after the signature is soloDone (six: chain, reroll, the contract-slot hold run out [O1197-C], perk, seedcap window, settle)', (body.match(/soloDone\(\);/g) || []).length === 6 && !/processed\.add\(m\)/.test(body.replace('processed.add(m); soloDoneNote', '')), (body.match(/soloDone\(\);/g) || []).length + ' soloDone() calls');
   pin('the room per writer', "      if ((perW[w] | 0) >= SEEN_PER_WRITER) { e.n = 1; over.add(w); continue; }");
   pin('the n mark closes the note at the result', "settled.has(m) && (e.s.length || e.n) && !(pending[m] && pending[m].prov)) e.r = now;");
   pin('the pruning run saves the list whatever it adds', '    processedN0 = -1;');
