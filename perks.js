@@ -90,7 +90,7 @@ function casualOf(f, pc) { return (pc | 0) >= 2 && !(((f && f.flags) | 0) & requ
 function replayOpts(f, pc, ch) { return { mode: modeOf(pc), seasonId: (f && f.seasonId) | 0, channel: ch, runSeed: (f && f.runSeed) | 0, casual: casualOf(f, pc) }; }
 
 // ---- O1197-C (client 0.7.9): the contract slot -- a 4th build slot (build bits 27-31 = contract code) signed once at the 15th level
-//   (pick-log bits 60-62 = the signing record S), shipped off behind three remote switches (aux_64 slots 49 / 50 / 51) ----
+//   (pick-log bits 60-62 = the signing record S), shipped off behind remote switches the client reads (the reconcile never sees them) ----
 // Competitive endless counts the contract slot only from season PACT_SEASON_MIN on (season coordinator, 2026-12-05, four conditions):
 //   the record's own season (client-written, range-checked only) must be >= PACT_SEASON_MIN AND <= the reconcile's season at the
 //   moment this match was first held (f.pactSeen, from validate.js seasonAt(seasonNowMs()); a caller that does not pass it gets the
