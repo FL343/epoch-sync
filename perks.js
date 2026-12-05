@@ -201,18 +201,26 @@ function buildsOf(f, pc, ch) {
 //   whose (id, lv) changed at a draw whose passed depth lies in [fromDepth, toDepth] (both ends: the draw at a segment boundary may land
 //   on either side of the record snapshot -> counted, never missed; a chain counts it at most twice = looser, never tighter).
 //   -> { ok: true, cash } | the replay's { ok: false, ... } (the caller already steps aside on a replay error).
+//   O1197-C contract slot: an upgrade of the contract is an ordinary draw (counted at its draw depth like the other slots); the signing
+//   is not -- the client pays the contract's Lv1 cash at the level it signs, which is any level of [depthOfDraw(PACT_AT_DRAW - 1),
+//   depthOfDraw(PACT_AT_DRAW)] (15..20: a fresh run at the 15th, a re-asked or resumed one later, signing before the 4th draw), while
+//   the log puts the contract in the build of the signing draw (depth 15). So the signing cash counts in every range that touches that
+//   window: a segment that starts after the 15th level and signs inside it is not missed (looser, never tighter).
 function slots4(P, b) { const pc = P.pactOfBuild(b); return P.unpackBuild(b).concat([pc ? { id: pc.id, lv: pc.lv } : null]); }
 function debtCashOf(f, pc, ch, fromDepth, toDepth) {
   const P = load();
   const rl = buildsOf(f, pc, ch);
   if (!rl.ok) return rl;
-  const every = P.drawEvery();
+  const every = P.drawEvery(), from = fromDepth | 0, to = toDepth | 0;
+  const touches = (lo, hi) => lo <= to && hi >= from;
+  const signK = P.PACT_AT_DRAW | 0, signIn = touches(P.depthOfDraw(signK - 1) | 0, P.depthOfDraw(signK) | 0);
   let cash = 0, prev = 0;
   for (let k = 1; k <= rl.builds.length; k++) {
-    const b = rl.builds[k - 1] >>> 0, at = k * every;
-    if (at >= (fromDepth | 0) && at <= (toDepth | 0)) {
+    const b = rl.builds[k - 1] >>> 0, at = k * every, drawIn = touches(at, at);
+    if (drawIn || (k === signK && signIn)) {
       const a = slots4(P, prev), c = slots4(P, b);   // O1197-C: + the contract slot (signing pays Lv1 cash, an upgrade that tier's)
       for (let s = 0; s < 4; s++) {
+        if (!((s === 3 && k === signK) ? signIn : drawIn)) continue;
         const x = c[s], y = a[s];
         if (!x || (y && y.id === x.id && y.lv === x.lv)) continue;
         cash += P.feeCashOf(x.id, x.lv) | 0;

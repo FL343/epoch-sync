@@ -8,7 +8,8 @@
 // [3] isPrefix (T4 / T18): S never changes once signed; an old-rules run (past the signing draw unsigned) never grows one; a token resume
 //     at or before the signing draw may sign again.
 // [4] signed runs end to end: client-shaped logs (vendor pactCandidates / pactApply / pickApply) verify; buildAt / buildsOf carry the
-//     signing from the signing draw on; debtCashOf counts the debt contract's signing (Lv1 cash) and upgrades.
+//     signing from the signing draw on; debtCashOf counts the debt contract's signing (Lv1 cash, in every range touching the signing
+//     window 15..20) and upgrades (at their draw depth); mutation: the signing at its draw depth only -> red.
 // [5] pactHold / pactSeen: the first hold keeps { t0, ps }, waits, goes after the chain wait (not settled), prunes, counts.
 // [6] seedcap: needPact spots the top bits; a core without pact=1 defers those groups.
 // [7] validate.js wiring pins: the three competitive call sites pass f.pactSeen and the two lanes hold on perk_wait; the casual sites untouched.
@@ -158,6 +159,22 @@ console.log('=== [4] signed runs end to end (verify / buildAt / buildsOf / debtC
     const dc = perks.debtCashOf(Object.assign({}, fd, { pactSeen: 1 }), 1, 'ea', 0, 999);
     eq('debtCashOf counts the signing (Lv1 cash) and every contract-slot upgrade (Lv' + lv + ')', dc.cash, want);
     eq('debtCashOf over [0, 14] (before the signing) = 0; over [15, 15] = the Lv1 cash', [perks.debtCashOf(fd, 1, 'ea', 0, 14).cash, perks.debtCashOf(fd, 1, 'ea', 15, 15).cash], [0, P.feeCashOf(46, 1)]);
+    // the client pays the signing cash at the level it signs (15..20: a re-asked co-op signing or a resumed run signs later, before the
+    //   4th draw), the log puts the contract at the signing draw (15) -> a segment inside the window that starts after the 15th level
+    //   must still see it (coordinator FU10 / core-n 2026-12-06: fee= has to match what the guard paid, or an honest run is capped short)
+    const lv1 = P.feeCashOf(46, 1), seg = (M, a, b) => M.debtCashOf(fd, 1, 'ea', a, b).cash;
+    eq('debtCashOf over [16, 16] / [17, 18] (a segment inside the signing window, after the signing draw\'s depth) = the Lv1 cash', [seg(perks, 16, 16), seg(perks, 17, 18)], [lv1, lv1]);
+    eq('debtCashOf over [0, 20] + [21, 999] = the whole log (the window lies inside the first part: nothing lost, nothing twice)', seg(perks, 0, 20) + seg(perks, 21, 999), want);
+    const SRC4 = fs.readFileSync(path.join(ROOT, 'perks.js'), 'utf8');
+    const mut4 = (pairs) => {
+      let s = SRC4;
+      for (const [a, b] of pairs) { if (s.split(a).length !== 2) throw new Error('anchor ' + a.slice(0, 50)); s = s.replace(a, b); }
+      const m = { exports: {} };
+      new Function('module', 'exports', 'require', '__dirname', s)(m, m.exports, (p) => require(p.startsWith('.') ? path.join(ROOT, p) : p), ROOT);
+      return m.exports;
+    };
+    const MW = mut4([['if (drawIn || (k === signK && signIn)) {', 'if (drawIn) {'], ['if (!((s === 3 && k === signK) ? signIn : drawIn)) continue;', 'if (!drawIn) continue;']]);
+    T('mutation: the signing counted at its draw depth only (the rule before) -> a segment [17, 18] that signed sees 0 (capped short; red)', seg(MW, 17, 18) === 0 && seg(MW, 15, 15) === lv1);
   }
 }
 
