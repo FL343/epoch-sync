@@ -604,6 +604,17 @@ window.PERKS = (() => {
   function poolEntriesFor(ver) { return ((ver | 0) >= 2) ? _poolEntriesV2() : poolEntries(); }
   function candConstantsFor(ver, overlayKey) { return ((ver | 0) >= 2) ? _candConstantsV2(overlayKey || V2_DEFAULT_OVERLAY) : candConstants(); }
   function candSigOfRow(row) { return candSig((row && row.ver) | 0, row && row.overlay); }
+  const PACT_IDS = Object.freeze([18, 19, 31, 47, 64, 46, 20]);
+  function pactCodeOf(id, lv) {
+    const i = PACT_IDS.indexOf(id | 0), l = lv | 0;
+    if (i < 0 || l < 1 || l > 3) return 0;
+    return 1 + i * 3 + (l - 1);
+  }
+  function pactOfCode(code) {
+    const c = code | 0;
+    if (c < 1 || c > PACT_IDS.length * 3) return null;
+    return { id: PACT_IDS[((c - 1) / 3) | 0], lv: ((c - 1) % 3) + 1 };
+  }
   function packBuild(slots) {
     let v = 0;
     for (let k = 0; k < 3; k++) {
@@ -1394,6 +1405,7 @@ window.PERKS = (() => {
     RARITY_BY_BAND, RARITY_GATE, FALLBACK,
     cfg, get, list, validateTable, clsOfItem, clsOfCreature,
     packBuild, unpackBuild, heldOf, isEmpty, buildValid,
+    PACT_IDS, pactCodeOf, pactOfCode,
     emptyPicks, packPicks, unpackPicks, picksCount,
     drawEvery, gateEvery, maxDraws, drawIdxAt, depthOfDraw, isGateDepth, maxDrawsByDepth,
     seasonSeed, drawSeed, candidates, applyPick, replay, pickApply, restoreRun,
