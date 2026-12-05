@@ -5418,6 +5418,7 @@ function writeRunSummary() {
       '| perk replay rejects | ' + s('perkRej', 0) + ' |',
       '| co-op resumes settled without a perk replay (O922) | ' + s('perkResumeLoose', 0) + ' |',
       '| casual segments that fit a token resume not seen yet (Q425): waiting / the resume never came (not settled, nobody flagged) | ' + s('resumeLateWait', 0) + ' / ' + s('resumeLateGone', 0) + ' |',
+      '| competitive contract-slot records before the gate season (O1197-C): held matches / seats / held past the wait (not settled, nobody flagged) | ' + s('pactHold', 0) + ' / ' + s('pactHoldSeats', 0) + ' / ' + s('pactHoldGone', 0) + ' |',
       '| classic segments of a FINAL run that fit a classic token resume not seen yet (Q454): waiting / the resume never came (not settled, nobody flagged) | ' + s('classicLateWait', 0) + ' / ' + s('classicLateGone', 0) + ' |',
       '| endless co-op checks on values every writer copies from the host, nobody flagged (Q314): seat table short of the seat count (held) / reroll bitmap out of reach (rejected) | ' + s('endlessRosterShort', 0) + ' / ' + s('endlessRrRej', 0) + ' |',
       '| token resumes: replays caught / burnt-run segments / untagged settled / untagged refused | ' + s('resumeReplay', 0) + ' / ' + s('runBurnt', 0) + ' / ' + s('resumeUntagged', 0) + ' / ' + s('resumeUntaggedRej', 0) + ' |',
