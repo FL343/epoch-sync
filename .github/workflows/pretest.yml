@@ -1,0 +1,98 @@
+name: pretest
+# 2026-12-05 incident: a code push to main makes the reconcile job prove the new code version itself, inside its 10-minute
+# runs (the full-history checkout alone takes 2-4 minutes, its test step stops at 7). That day the pushed key table took
+# runs 06:55-07:25Z (cut by the job limit twice, the launch budget once) before one passed: 38 minutes without a successful
+# run, the monitor's 30-minute heartbeat raised the yield flag, and the fallback layers took over for three hours.
+# This workflow proves a code version OUTSIDE the reconcile job and leaves the very cache entry the reconcile's
+# `tests passed before?` step looks up (key tests-pass-<tools/code-hash.js>, path .tests-passed, the same pinned
+# actions/cache): the next reconcile run goes straight to the settle.
+# - a push to main runs it at once (a bot push never starts a workflow, so the 5-minute state commits do not; a handback
+#   push or a code push does, and an unchanged fingerprint ends in the key job);
+# - a manual run with `sha` proves a commit BEFORE it reaches main: push it to a staging branch, run this workflow on
+#   main with that sha, push main after it is green. The cache entry is saved in main's scope (the reconcile on main only
+#   sees main's and the default branch's entries) and keyed by that commit's fingerprint, which state commits landing in
+#   between do not change. The operators' safe-push procedure and their local pre-push gate are built on this.
+# The suite runs in four shards at once (each a full runner), largest files spread round robin; the entry is saved only
+# when every shard is green. Same image as the reconcile job (ubuntu-24.04, its own node) = the same fingerprint.
+# No secret, read-only token; nothing here settles, writes a board or touches a state file.
+# The run's title carries the commit it proves (the operators' pre-push gate looks a proved commit up by it).
+run-name: pretest ${{ github.event.inputs.sha || github.sha }}
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'commit to prove (default: the tip of main)'
+        required: false
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: pretest-${{ github.event.inputs.sha || github.sha }}
+  cancel-in-progress: false
+jobs:
+  key:
+    if: github.repository == 'FL343/epoch-sync'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      key: ${{ steps.code.outputs.key }}
+      sha: ${{ steps.code.outputs.sha }}
+      hit: ${{ steps.passed.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.sha || github.sha }}
+          fetch-depth: 1
+      - name: code hash
+        id: code
+        run: |
+          k=$(node tools/code-hash.js)
+          echo "key=tests-pass-$k" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "code $k at $(git rev-parse HEAD) (node $(node --version))"
+      - name: tests passed before?
+        id: passed
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tests-passed
+          key: ${{ steps.code.outputs.key }}
+          lookup-only: true
+  test:
+    needs: key
+    if: needs.key.outputs.hit != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.key.outputs.sha }}
+          fetch-depth: 1
+      - name: test (shard ${{ matrix.shard }} of 4)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          t="tests-$(date +%s%N)"; echo "::stop-commands::$t"
+          files=$(ls -S test/*.js | awk -v s="$SHARD" '(NR - 1) % 4 == s')
+          node tools/run-tests.js --jobs=4 --timeout-min=8 $files || exit 1
+          echo "::$t::"
+  mark:
+    needs: [key, test]
+    if: needs.key.outputs.hit != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: remember the pass
+        run: date -u +%FT%TZ > .tests-passed
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tests-passed
+          key: ${{ needs.key.outputs.key }}
+      - run: echo "proved ${{ needs.key.outputs.key }} for ${{ needs.key.outputs.sha }} - the reconcile skips its tests for this code"

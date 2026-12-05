@@ -12,11 +12,39 @@ const ROOT = path.join(__dirname, '..', '..');
 const VALIDATE = path.join(ROOT, 'validate.js');
 const SRC = fs.readFileSync(VALIDATE, 'utf8');
 const FILE_VARS = Array.from(new Set(Array.from(SRC.matchAll(/process\.env\.([A-Z0-9_]+_FILE)\b/g), (m) => m[1])));
-const SCRUB = ['PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'ALLOW_TEST', 'DEMO_APPID', 'RANKED_LB', 'LP_LB', 'XP_LB', 'STARTS_MATURITY_MS', 'CONFESS_PRUNE_MS', 'SEASON_TABLE',
+// 2026-12-05 incident: every variable the reconcile job's RUN step sets (validate.yml `- name: run` env block) is scrubbed as
+//   well. A fallback layer (GitLab epoch-ops) ran this suite with its CI variables in the env; SUPPORTER_DLC_APPID /
+//   CLASSIC_APPID (read by supporters.js / classic.js, not by validate.js itself) switched lanes on in the child, and
+//   test/guest-short-requeue.js / test/pass-xp.js went red there while the primary (whose test step has none of them) stayed
+//   green - the fallback could not settle for three days. Read from the workflow, so a variable added there is scrubbed too.
+function runStepVars(yaml) {
+  const L = String(yaml).split(/\r?\n/), out = [];
+  let i = L.findIndex((l) => /^\s*-\s+name:\s*run\s*$/.test(l));
+  if (i < 0) return out;
+  for (i++; i < L.length && !/^\s*-\s+name:/.test(L[i]); i++) if (/^\s+env:\s*$/.test(L[i])) break;
+  if (!/^\s+env:\s*$/.test(L[i] || '')) return out;
+  const ind = L[i].match(/^\s*/)[0].length;
+  for (i++; i < L.length; i++) {
+    if (!L[i].trim() || /^\s*#/.test(L[i])) continue;
+    if (L[i].match(/^\s*/)[0].length <= ind) break;
+    const m = /^\s*([A-Z0-9_]+):/.exec(L[i]); if (m) out.push(m[1]);
+  }
+  return out;
+}
+const RUN_STEP_VARS = runStepVars(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'validate.yml'), 'utf8'));
+const SCRUB_LISTED = ['PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'ALLOW_TEST', 'DEMO_APPID', 'RANKED_LB', 'LP_LB', 'XP_LB', 'STARTS_MATURITY_MS', 'CONFESS_PRUNE_MS', 'SEASON_TABLE',
   'SEEDCAP_ENFORCE', 'SEEDCAP_REJECT', 'GITHUB_STEP_SUMMARY', 'LEDGER_SHARDS', 'PT_SHARD_COUNT', 'ABSENT_GRACE_MS', 'READ_RETRY_MS', 'SANITY_MIN_START_AGE_MS',
   'SHARD_STRICT_BODY', 'CP_LB', 'TRUST_LB', 'REPORT_LB', 'START_CONFIRM_MS', 'SIG_PAIR_WINDOW_MS', 'RS_THRESHOLD', 'RS_UPSET_BONUS', 'RS_STRONG_UPSET_LOSS',
   'RS_SOLO_VS_TRIO', 'RS_TRIO_WIN', 'LEAVER_LP_PENALTY', 'CRON_PULSE_LB', 'TIERCUT_CARRIER_SID', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_EASE', 'LP_LAST_HOLD_MS', 'MSIG_BOTS', 'MSIG_PAIR',
   'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB', 'PASS_WRITES_PER_RUN', 'PASS_PROMOTE_PER_RUN', 'PASS_WRITE_BUDGET_S', 'PASS_STOP_AT_S'];   // O1014
+const SCRUB = Array.from(new Set(SCRUB_LISTED.concat(RUN_STEP_VARS)));
+// the env of the validate.js child: this process's env minus SCRUB, the stub's fixed values on top, then the run's own
+//   (exported for test/settle-stub-env.js: a polluted parent env must not reach the child)
+function childEnv(fixed, stateEnv, env, parent) {
+  const base = Object.assign({}, parent || process.env);
+  for (const k of SCRUB) delete base[k];
+  return Object.assign(base, fixed, stateEnv, env || {});
+}
 const STUB = [
   "const fs = require('fs');",
   "const FX = JSON.parse(fs.readFileSync(process.env.STUB_FIXTURE, 'utf8'));",
@@ -89,13 +117,11 @@ function runCron(boards, files, env, script, tag) {
     const stateEnv = {};
     for (const k of FILE_VARS) stateEnv[k] = path.join(dir, k.toLowerCase() + '.json');
     for (const k of Object.keys(files || {})) if (stateEnv[k]) fs.writeFileSync(stateEnv[k], JSON.stringify(files[k]));
-    const base = Object.assign({}, process.env);
-    for (const k of SCRUB) delete base[k];
-    const e = Object.assign(base, {
+    const e = childEnv({
       STEAM_PUBLISHER_KEY: 'k', APPID: '1', LB_PREFIX: 'shard_', RANKED_LB: 'rating', LP_LB: 'points', XP_LB: 'progress', STATE_SALT: 's',
       STUB_FIXTURE: fxPath, STUB_LOG: logPath, GITHUB_STEP_SUMMARY: sumPath, CONCURRENCY: '1', STRICT_BOARDS: '0', READ_RETRY_MS: '0',
       SEASON_NOW: '2026-10-01T00:00:00Z',   // preseason: points on the base board (a season start would move them to points_s<N>)
-    }, stateEnv, env || {});
+    }, stateEnv, env);
     const r = spawnSync(process.execPath, ['-r', stub, script || VALIDATE], { env: e, encoding: 'utf8', cwd: dir, timeout: 120000 });
     const posts = fs.readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const state = {};
@@ -203,5 +229,5 @@ function stubMutant(good, bad) {
   catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e2) {} throw e; }
 }
 
-module.exports = { ROOT, VALIDATE, SRC, FILE_VARS, SCRUB, runCron, advance, setPosts, postsOf, postDetails, hexLE, SID, sidPair, rec, keyOf, shardBoards,
+module.exports = { ROOT, VALIDATE, SRC, FILE_VARS, SCRUB, SCRUB_LISTED, RUN_STEP_VARS, runStepVars, childEnv, runCron, advance, setPosts, postsOf, postDetails, hexLE, SID, sidPair, rec, keyOf, shardBoards,
   NOW0, stampOf, unclock, rawUnclocked, clockEnv, toMidnightSec, stubMutant };
