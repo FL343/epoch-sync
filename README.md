@@ -369,6 +369,28 @@ confessor later settles the same match — amounts only, no identities), `pendin
 (O480: points receipts waiting for their player's next points write). Player identifiers in
 state are stored as keyed hashes, never raw IDs.
 
+## Pushing code to main
+
+Every tracked file except the state files is part of the code fingerprint (`tools/code-hash.js`): a push of
+code, a key table (`attest-keys.json`), a re-settlement list or the remote rules (`rules-cfg.json`) makes the
+reconcile job prove the new version before it settles again. Proving it inside the 10-minute reconcile runs
+took 38 minutes on 2026-12-05 (the yield flag went up and the fallback layers took over), so a code version is
+proved first by `.github/workflows/pretest.yml` (four shards at once; it saves the very cache entry the
+reconcile's `tests passed before?` step looks up):
+
+1. push the commit to a staging branch: `git push origin HEAD:refs/heads/staging/prewarm`
+2. prove it on main: `gh workflow run pretest.yml --ref main -f sha=<full commit id>` and wait for the run
+   titled `pretest <full commit id>` to go green
+3. push main (state commits landing in between do not change the fingerprint), watch the next reconcile run
+   settle at once, delete the staging branch
+4. a push that adds or changes tests: run the fallback rehearsal afterwards (the operators' runbook)
+
+The operators' local pre-push hook refuses a push to main while the primary yields, a heartbeat alert is open,
+the last successful reconcile is older than 15 minutes, fallback state is waiting to be handed back, the push
+is not a fast-forward, or the code it changes was not proved by `pretest.yml`. `GMT_EPOCH_PUSH_OK=1` lets one
+push through - only with the owner's OK. `pretest.yml` also runs on every push to main, so an unproved push
+(the emergency path) leaves the reconcile waiting about 10-15 minutes, inside the 30-minute heartbeat.
+
 ## Configuration
 
 All values are injected via environment / Actions secrets — none are committed:
