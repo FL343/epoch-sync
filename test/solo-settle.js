@@ -323,7 +323,8 @@ console.log('-- wiring pins --');
   //   run's chain memory, casual co-op without), rejects are processed like chain rejects, and the memory keeps the log
   assert('perk replay wired into the solo lane (chain memory) + team comp lane + casual lane; rejects processed',
     // knife 5.10a: every lane passes the job channel (rules v2 on EA, v1 on playtest / demo) and the run seed (team lanes fill it from d[4])
-    /perks\.verifyPerkPicks\(f, soloState\.runs\[key\], cc \? 2 : 1, PERK_CH\)/.test(src) && /perks\.verifyPerkPicks\(f, soloState\.runs\[key\], pc7, PERK_CH\)/.test(src)   // O606: a couch run = 2 seats (co-op pool)
+    //   O1197-C (2026-12-06): the two competitive lanes pass f plus the reconcile season at the first hold (f.pactSeen; test/pact-slot.js [7])
+    /perks\.verifyPerkPicks\(Object\.assign\(\{\}, f, \{ pactSeen: perks\.pactSeen\(soloState, m, seasonAt\(seasonNowMs\(\)\)\) \}\), soloState\.runs\[key\], cc \? 2 : 1, PERK_CH\)/.test(src) && /perks\.verifyPerkPicks\(Object\.assign\(\{\}, f, \{ pactSeen: perks\.pactSeen\(soloState, c\.m, seasonAt\(seasonNowMs\(\)\)\) \}\), soloState\.runs\[key\], pc7, PERK_CH\)/.test(src)   // O606: a couch run = 2 seats (co-op pool)
     && /perks\.verifyPerkPicks\(\{ build: t\.build >>> 0, picksLo: t\.picksLo \| 0, picksHi: t\.picksHi \| 0, seasonId: t\.seasonId \| 0, endDepth: t\.endDepth \| 0, runSeed: g\[0\]\.d\[4\] \| 0 \}, null, pc7, PERK_CH\)/.test(src)
     && /rerollLo: t\.rerollLo >>> 0, rerollHi: t\.rerollHi >>> 0, runSeed: g\[0\]\.d\[4\] \| 0 \};/.test(src)
     && /const PERK_CH = KEY_CHANNEL \|\| \(PT_MODE \? 'playtest' : 'ea'\);/.test(src)

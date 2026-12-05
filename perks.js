@@ -42,6 +42,11 @@ function load() {
 function modeOf(pc) { return (pc | 0) >= 2 ? 'coop' : 'solo'; }
 
 // prev log (lo, hi) is a prefix of cur log (lo, hi); upTo (optional, O903) = only the first upTo picks of prev must match
+// O1197-C (client 0.7.9, contract slot): the log's top bits carry the signing record S (0 none / 1..3 signed / 4 declined; client
+//   perks.js unpackPicks -> arr.pact). Once a run signed, every later segment carries the same S; a run that drew past the signing
+//   point without one (an old-rules run: the slot was off when it started) never grows one. Not compared on a token resume to a
+//   checkpoint at or before the signing draw (upTo <= PACT_AT_DRAW): that resumed session may sign again (the checkpoint can predate
+//   the signing), like the picks past the checkpoint (O903).
 function isPrefix(prevLo, prevHi, curLo, curHi, upTo) {
   const P = load();
   const a = P.unpackPicks(prevLo | 0, prevHi | 0), b = P.unpackPicks(curLo | 0, curHi | 0);
@@ -49,6 +54,11 @@ function isPrefix(prevLo, prevHi, curLo, curHi, upTo) {
   if (n < 0) return false;
   if (upTo != null) n = Math.min(n, Math.max(0, upTo | 0));
   for (let k = 0; k < n; k++) if ((a[k] | 0) !== (b[k] | 0)) return false;
+  if (!(upTo != null && (upTo | 0) <= P.PACT_AT_DRAW)) {
+    const sp = a.pact | 0, sc = b.pact | 0;
+    if (sp !== 0) { if (n >= P.PACT_AT_DRAW && sc !== sp) return false; }
+    else if (n > P.PACT_AT_DRAW && sc !== 0) return false;
+  }
   return true;
 }
 // O903 (2026-11-18): how much of the run's previous pick log a segment must extend. A casual token resume (SEG_RESUMED + SEG_CASUAL:
@@ -79,6 +89,47 @@ function chainCutOf(f) {
 function casualOf(f, pc) { return (pc | 0) >= 2 && !(((f && f.flags) | 0) & require('./attest.js').SEG_COMP); }
 function replayOpts(f, pc, ch) { return { mode: modeOf(pc), seasonId: (f && f.seasonId) | 0, channel: ch, runSeed: (f && f.runSeed) | 0, casual: casualOf(f, pc) }; }
 
+// ---- O1197-C (client 0.7.9): the contract slot -- a 4th build slot (build bits 27-31 = contract code) signed once at the 15th level
+//   (pick-log bits 60-62 = the signing record S), shipped off behind three remote switches (aux_64 slots 49 / 50 / 51) ----
+// Competitive endless counts the contract slot only from season PACT_SEASON_MIN on (season coordinator, 2026-12-05, four conditions):
+//   the record's own season (client-written, range-checked only) must be >= PACT_SEASON_MIN AND <= the reconcile's season at the
+//   moment this match was first held (f.pactSeen, from validate.js seasonAt(seasonNowMs()); a caller that does not pass it gets the
+//   gate closed). Gate not reached = verifyPerkPicks answers { reason: 'perk_wait' }: not a forgery, nobody flagged, not processed --
+//   the caller holds the match (pactHold) and judges it again next run; lowering PACT_SEASON_MIN (one constant, one code push) releases
+//   it. Casual endless has no gate (the slot opens with its switch once this reader is on main).
+// PACT_SEASON_MIN 1 = the first season (2026-12-31 20:00 CST). Opening competitive in the founding season = set it to 0 first.
+const PACT_SEASON_MIN = 1;
+function compOf(f, pc) {
+  const A = require('./attest.js'), fl = (f && f.flags) | 0;
+  return (pc | 0) >= 2 ? !!(fl & A.SEG_COMP) : !(fl & (A.SEG_CASUAL | A.SEG_CLASSIC));
+}
+function pactSeasonOk(f) {
+  const s = f && f.seasonId, seen = f && f.pactSeen;
+  return Number.isInteger(s) && s >= PACT_SEASON_MIN && Number.isInteger(seen) && s <= seen;
+}
+// the reconcile season to judge match m by: the one recorded when it was first held (soloState.pactWait[m].ps), else seasonNow
+function pactSeen(st, m, seasonNow) {
+  const w = st && st.pactWait && st.pactWait[m];
+  return (w && Number.isInteger(w.ps)) ? w.ps : seasonNow;
+}
+// hold match m (gate not reached): first sighting { t0, ps } in st.pactWait (own field -- st.wait[m] is reset by the chain wait and
+//   dropped on advance), counts RUN.pactHold / pactHoldSeats / pactHoldGone, one log line per match. -> 'wait' (judge again next run) |
+//   'gone' (held past maxMs: not settled, nobody flagged). Entries past maxMs + 1 day are pruned here (saveSolo writes the whole object).
+function pactHold(st, m, pv, nowMs, maxMs, RUN, seats, label) {
+  const pw = st.pactWait || (st.pactWait = {});
+  for (const k of Object.keys(pw)) if (nowMs - ((pw[k] && pw[k].t0) || 0) > maxMs + 86400000) delete pw[k];
+  const w = pw[m] || (pw[m] = { t0: nowMs, ps: (pv && Number.isInteger(pv.seen)) ? pv.seen : null });
+  const gone = nowMs - (w.t0 || 0) > maxMs;
+  if (RUN) {
+    RUN.pactHold = (RUN.pactHold | 0) + 1;
+    RUN.pactHoldSeats = (RUN.pactHoldSeats | 0) + Math.max(1, seats | 0);
+    if (gone) RUN.pactHoldGone = (RUN.pactHoldGone | 0) + 1;
+  }
+  console.log('  ' + label + ': contract slot before the competitive gate (record season ' + (pv && pv.season) + ', reconcile season at first sighting ' + w.ps + ', gate ' + PACT_SEASON_MIN + ') -- ' +
+    (gone ? 'held past the wait, not settled, nobody flagged (O1197-C)' : 'held, judged again next run (O1197-C)'));
+  return gone ? 'gone' : 'wait';
+}
+
 // f: tail fields { build, picksLo, picksHi, seasonId, endDepth, runSeed, flags?, startDepth? }; run: chain memory ({ pk: {lo, hi} } or null); pc: seats; ch: channel
 //   (flags + startDepth decide how much of run.pk the log must extend: chainCutOf, O903)
 //   -> { ok: true, n, build } | { ok: false, reason: 'perk_forge' | 'perk_chain', why }
@@ -89,6 +140,13 @@ function verifyPerkPicks(f, run, pc, ch) {
   const n = P.picksCount(arr);
   if (n < 0) return { ok: false, reason: 'perk_forge', why: 'picks-shape' };
   if (!P.buildValid(build)) return { ok: false, reason: 'perk_forge', why: 'build-shape' };
+  // O1197-C shape (before the gate: a malformed tail is a forgery whatever the season; the existing shape whys, see validate.js
+  //   PERK_SHAPE_WHY): S > 4 or a signing record on a log that never reached the signing draw -> picks-shape; a contract code
+  //   without a signing record (or a signed record without a code) -> build-shape
+  const S = arr.pact | 0, code = P.pactCodeOfBuild(build);
+  if (S > 4 || (S !== 0 && n < P.PACT_AT_DRAW)) return { ok: false, reason: 'perk_forge', why: 'picks-shape' };
+  if ((S >= 1 && S <= 3) !== (code !== 0)) return { ok: false, reason: 'perk_forge', why: 'build-shape' };
+  if ((S !== 0 || code !== 0) && compOf(f, pc) && !pactSeasonOk(f)) return { ok: false, reason: 'perk_wait', why: 'pact-season', season: f && f.seasonId, seen: f && f.pactSeen };
   if (run && run.pk && !isPrefix(run.pk.lo | 0, run.pk.hi | 0, lo, hi, chainCutOf(f))) return { ok: false, reason: 'perk_chain', why: 'prefix' };   // O903: a casual token resume extends the log up to its checkpoint
   if (n === 0) return build === 0 ? { ok: true, n: 0, build: 0 } : { ok: false, reason: 'perk_forge', why: 'build-without-picks' };
   // seasonId also selects the season window of the pool (client knife 3.5d: table entries may carry seasons {from, until};
@@ -113,6 +171,7 @@ function buildAt(f, depth, pc, ch) {
   const m = Math.min(n, P.maxDrawsByDepth(depth | 0));
   const cut = arr.slice(0, m);
   while (cut.length < 20) cut.push(0);
+  if (m >= P.PACT_AT_DRAW && (arr.pact | 0)) cut.pact = arr.pact | 0;   // O1197-C: the signing (after the signing draw) is part of the build from that depth on
   const r = P.replay(P.seasonSeed(f.seasonId | 0), cut, depth | 0, replayOpts(f, pc, ch));
   if (!r.ok) return { ok: false, reason: 'perk_forge', why: String(r.why) + (r.at != null ? '@' + r.at : '') };
   return { ok: true, build: r.build >>> 0, n: m, total: n };
@@ -137,6 +196,7 @@ function buildsOf(f, pc, ch) {
 //   whose (id, lv) changed at a draw whose passed depth lies in [fromDepth, toDepth] (both ends: the draw at a segment boundary may land
 //   on either side of the record snapshot -> counted, never missed; a chain counts it at most twice = looser, never tighter).
 //   -> { ok: true, cash } | the replay's { ok: false, ... } (the caller already steps aside on a replay error).
+function slots4(P, b) { const pc = P.pactOfBuild(b); return P.unpackBuild(b).concat([pc ? { id: pc.id, lv: pc.lv } : null]); }
 function debtCashOf(f, pc, ch, fromDepth, toDepth) {
   const P = load();
   const rl = buildsOf(f, pc, ch);
@@ -146,8 +206,8 @@ function debtCashOf(f, pc, ch, fromDepth, toDepth) {
   for (let k = 1; k <= rl.builds.length; k++) {
     const b = rl.builds[k - 1] >>> 0, at = k * every;
     if (at >= (fromDepth | 0) && at <= (toDepth | 0)) {
-      const a = P.unpackBuild(prev), c = P.unpackBuild(b);
-      for (let s = 0; s < 3; s++) {
+      const a = slots4(P, prev), c = slots4(P, b);   // O1197-C: + the contract slot (signing pays Lv1 cash, an upgrade that tier's)
+      for (let s = 0; s < 4; s++) {
         const x = c[s], y = a[s];
         if (!x || (y && y.id === x.id && y.lv === x.lv)) continue;
         cash += P.feeCashOf(x.id, x.lv) | 0;
@@ -161,4 +221,5 @@ function debtCashOf(f, pc, ch, fromDepth, toDepth) {
 //   CLI's rv= token (the high-roller coin envelope takes the table max of that version)
 function rulesVerOf(f, ch) { const P = load(); return (P.rulesVer(ch, (f && f.seasonId) | 0) | 0) || 1; }
 
-module.exports = { PERKS_CFG, VENDOR_DIR, VENDOR_FILES, load, modeOf, isPrefix, chainCutOf, casualOf, replayOpts, verifyPerkPicks, buildAt, buildsOf, debtCashOf, rulesVerOf };
+module.exports = { PERKS_CFG, VENDOR_DIR, VENDOR_FILES, load, modeOf, isPrefix, chainCutOf, casualOf, replayOpts, verifyPerkPicks, buildAt, buildsOf, debtCashOf, rulesVerOf,
+  PACT_SEASON_MIN, compOf, pactSeasonOk, pactSeen, pactHold };   // O1197-C contract slot

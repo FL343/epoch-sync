@@ -362,6 +362,18 @@ function cliSupportsRv(run) {
   const r = (run || runCli)(['V p0']);
   return !!(r && !r.fail && r.map && r.map.p0 && r.map.p0.v && /\brv=1\b/.test(r.map.p0.v));
 }
+// O1197-C (client 0.7.9, contract slot): a build word may carry a contract code in its top 5 bits (a 4th slot). A core built before it reads
+//   only the three slots (no error, the contract's income missing from the cap = an honest run over the cap = a false veto) -> groups
+//   whose build words carry the top bits are deferred until the core answers pact=1.
+function cliSupportsPact(run) {
+  const r = (run || runCli)(['V p0']);
+  return !!(r && !r.fail && r.map && r.map.p0 && r.map.p0.v && /\bpact=1\b/.test(r.map.p0.v));
+}
+function needPact(x) {
+  const p = x && x.p;
+  if (!p) return false;
+  return [p.build, p.buildEnd].concat(Array.isArray(p.builds) ? p.builds : []).some((b) => ((b >>> 0) >>> 27) !== 0);
+}
 // ---- versioned cores: window selection (pure) ----
 // live = parsed live.json | null. Returns { primary: coreId|null, extra: [coreId], why } where null primary
 // = use the root CLI. Windows are sorted by liveAt; the primary is the latest window already live at nowMs.
@@ -1247,6 +1259,11 @@ function auditPending(pendingIn, ctx) {
     pending = pending.filter(x => !needRv(x));
     console.log('seedcap: CLI ignores the rv= rules-version token -- ' + (n - pending.length) + ' rules-v2 groups deferred until the CLI is refreshed');
   }
+  if (pending.some(needPact) && !cliSupportsPact(runPrimary)) {
+    const n = pending.length;
+    pending = pending.filter(x => !needPact(x));
+    console.log('seedcap: CLI ignores the contract slot (build top bits) -- ' + (n - pending.length) + ' contract-slot groups deferred until the CLI is refreshed');
+  }
   out.deferred = pendingIn.length - pending.length;
   out.pending = pending;
   if (!pending.length) return out;
@@ -1259,12 +1276,14 @@ function auditPending(pendingIn, ctx) {
   for (const c of cores.slice(1)) {
     const run = runOf(c.exe);
     const okRr = cliSupportsRerolls(run), okBuild = cliSupportsBuild(run), okCl = cliSupportsClassic(run), caps = { builds: cliSupportsBuilds(run), fee: cliSupportsFee(run), rv: cliSupportsRv(run), chars: cliSupportsChars(run) };
+    const okPact = cliSupportsPact(run);   // O1197-C: a core without the contract slot skips those lines (the primary / window verdict stands)
     const lines = [];
     pending.forEach((x, i) => {
       if (!okRr && x.p && (x.p.rerollLo || x.p.rerollHi)) return;
       if (!okBuild && x.p && x.p.build) return;
       if (!okCl && x.p && x.p.classic) return;
       if ((!caps.fee && needFee(x)) || (!caps.rv && needRv(x))) return;
+      if (!okPact && needPact(x)) return;
       lines.push(cliLineOf('m' + i, x.p, x.runSeed, caps));
     });
     if (!lines.length) continue;
@@ -1286,6 +1305,7 @@ function auditPending(pendingIn, ctx) {
   for (const [exe, ex] of exactOf) {
     const run = runOf(exe);
     const okRr = cliSupportsRerolls(run), okBuild = cliSupportsBuild(run), okCl = cliSupportsClassic(run), caps = { builds: cliSupportsBuilds(run), fee: cliSupportsFee(run), rv: cliSupportsRv(run), chars: cliSupportsChars(run) };
+    const okPact = cliSupportsPact(run);   // O1197-C: a core without the contract slot skips those lines (the primary / window verdict stands)
     const lines = [];
     for (const i of ex.idx) {
       const x = pending[i];
@@ -1293,6 +1313,7 @@ function auditPending(pendingIn, ctx) {
       if (!okBuild && x.p && x.p.build) continue;
       if (!okCl && x.p && x.p.classic) continue;
       if ((!caps.fee && needFee(x)) || (!caps.rv && needRv(x))) continue;
+      if (!okPact && needPact(x)) continue;
       lines.push(cliLineOf('m' + i, x.p, x.runSeed, caps));
     }
     if (!lines.length) continue;
@@ -1390,7 +1411,7 @@ async function main() {
 module.exports = { STARTS_FILE, seatOnlyRecs, LEGACY_AUDITED_KEEP, FOLD_MIN, SEEN_W, SEEN_W_MIN, SEEN_MAX_BYTES, seenToken, seenValid, knownAudit, auditLossOf, pruneAudits,
   coreFirstSeen, honestSince, observationOf, observedAlerts, SC_OBS_H, SC_OBS_N, pendingOfGroup, coreOfVerdict, coreStat, coreRate24, coreAlerts, standingT1, convictedFor, replayCandidates, applyReplay, headHashOf, coreHashOf,
   REPLAY_DAYS, REPLAY_MAX, CONVICTION_KEEP, SC_RATE_PERMIL, SC_RATE_MIN_OVER, CORE_HOURS_KEEP,
-  reversedFor, selectCores, resolveCores, mergeCaps, corePathOf, OVERLAP_GRACE_MS, OVERLAP_MAX_MS, cliSupportsRerolls, cliSupportsClassic, cliSupportsBuilds, cliSupportsFee, cliSupportsRv, cliSupportsChars, charsOfGroup, charsTokOf, capParamsOf, cliLineOf, cliSupportsBuild, chainKey, chainStartBank, tailOf, coreForBuildNum, selfSeatsOf, pickAuditable, takeSkips, applyAudit, pruneState, readGroups, coresForNow, auditPending, runCli, loadState, saveState, SC_STATE_FILE, VETO_KEEP_MIN, CHAIN_LEGACY_KEEP_MIN, CHAIN_KEEP_MIN, offensePlanOf, writeOffense, mailDecision, sendAlertMail, alertMailText, rejectWindowsOf, OFFENSE_LB, OFFENSE_MAGIC, SC_MAIL_MIN_OVER, SC_MAIL_SUS_MIN };
+  reversedFor, selectCores, resolveCores, mergeCaps, corePathOf, OVERLAP_GRACE_MS, OVERLAP_MAX_MS, cliSupportsRerolls, cliSupportsClassic, cliSupportsBuilds, cliSupportsFee, cliSupportsRv, cliSupportsChars, cliSupportsPact, needPact, charsOfGroup, charsTokOf, capParamsOf, cliLineOf, cliSupportsBuild, chainKey, chainStartBank, tailOf, coreForBuildNum, selfSeatsOf, pickAuditable, takeSkips, applyAudit, pruneState, readGroups, coresForNow, auditPending, runCli, loadState, saveState, SC_STATE_FILE, VETO_KEEP_MIN, CHAIN_LEGACY_KEEP_MIN, CHAIN_KEEP_MIN, offensePlanOf, writeOffense, mailDecision, sendAlertMail, alertMailText, rejectWindowsOf, OFFENSE_LB, OFFENSE_MAGIC, SC_MAIL_MIN_OVER, SC_MAIL_SUS_MIN };
 if (require.main === module) {
   main().catch(e => { console.log('::error::seedcap run failed: ' + (e && e.stack || e)); process.exit(1); });
 }
