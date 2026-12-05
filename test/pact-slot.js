@@ -163,15 +163,17 @@ console.log('=== [4] signed runs end to end (verify / buildAt / buildsOf / debtC
 
 console.log('=== [5] pactHold / pactSeen ===');
 {
-  const st = {}, RUN = {}, DAY = 86400000, WAIT = 7 * DAY, t0 = 1700000000000;
-  eq('pactSeen without a hold = the season passed in', perks.pactSeen(st, 'm1', 0), 0);
-  eq('first hold -> wait, keeps { t0, ps }', [perks.pactHold(st, 'm1', { seen: 0, season: 0 }, t0, WAIT, RUN, 1, 'solo m1'), st.pactWait.m1], ['wait', { t0, ps: 0 }]);
-  eq('pactSeen after the hold = the season at the first hold (not the season now)', perks.pactSeen(st, 'm1', 1), 0);
-  eq('a later hold keeps the first t0 / ps', [perks.pactHold(st, 'm1', { seen: 1 }, t0 + DAY, WAIT, RUN, 1, 'solo m1'), st.pactWait.m1.t0, st.pactWait.m1.ps], ['wait', t0, 0]);
-  eq('past the chain wait -> gone', perks.pactHold(st, 'm1', { seen: 0 }, t0 + WAIT + 1, WAIT, RUN, 1, 'solo m1'), 'gone');
-  eq('team hold counts every seat', [perks.pactHold(st, 'm2', { seen: 0 }, t0 + WAIT + 2, WAIT, RUN, 3, 'team comp m2'), RUN.pactHold, RUN.pactHoldSeats, RUN.pactHoldGone], ['wait', 4, 6, 1]);
-  perks.pactHold(st, 'm3', { seen: 0 }, t0 + WAIT + 2 * DAY, WAIT, RUN, 1, 'solo m3');
-  eq('entries past the wait + 1 day are pruned (m1 gone, m2 / m3 kept)', Object.keys(st.pactWait).sort(), ['m2', 'm3']);
+  //   the clock is per run (key = chain key), not per segment (rules-season 2026-12-06)
+  const st = { runs: { r1: { max: 15 }, r2: { max: 15 } } }, RUN = {}, DAY = 86400000, WAIT = 7 * DAY, t0 = 1700000000000;
+  eq('pactSeen without a hold = the season passed in', perks.pactSeen(st, 'r1', 0), 0);
+  eq('first hold of the run -> wait, keeps { t0, ps } on the run key', [perks.pactHold(st, 'r1', { seen: 0, season: 0 }, t0, WAIT, RUN, 1, 'solo m1'), st.pactWait.r1], ['wait', { t0, ps: 0 }]);
+  eq('pactSeen after the hold = the season at the run\'s first hold (not the season now)', perks.pactSeen(st, 'r1', 1), 0);
+  eq('a later segment of the same run joins the same clock (first t0 / ps kept)', [perks.pactHold(st, 'r1', { seen: 1 }, t0 + 3 * DAY, WAIT, RUN, 1, 'solo m2'), st.pactWait.r1.t0, st.pactWait.r1.ps], ['wait', t0, 0]);
+  eq('past the chain wait from the run\'s first hold -> every segment of the run goes (the late one too)', [perks.pactHold(st, 'r1', { seen: 0 }, t0 + WAIT + 1, WAIT, RUN, 1, 'solo m1'), perks.pactHold(st, 'r1', { seen: 0 }, t0 + WAIT + 2, WAIT, RUN, 1, 'solo m2')], ['gone', 'gone']);
+  eq('team hold counts every seat', [perks.pactHold(st, 'r2', { seen: 0 }, t0 + WAIT + 2, WAIT, RUN, 3, 'team comp m3'), RUN.pactHold, RUN.pactHoldSeats, RUN.pactHoldGone], ['wait', 5, 7, 2]);
+  delete st.runs.r1;   // the run left the chain memory (run TTL)
+  perks.pactHold(st, 'r3', { seen: 0 }, t0 + WAIT + 2 * DAY, WAIT, RUN, 1, 'solo m4');
+  eq('an entry lives while its run does: r1 (run gone, held past the wait + 1 day) pruned; r2 (run kept) / r3 kept', Object.keys(st.pactWait).sort(), ['r2', 'r3']);
 }
 
 console.log('=== [6] seedcap: contract-slot groups wait for a core that reads them ===');
@@ -189,12 +191,70 @@ console.log('=== [7] validate.js wiring (only the three competitive call sites) 
 {
   const s = fs.readFileSync(path.join(ROOT, 'validate.js'), 'utf8');
   const calls = s.match(/perks\.verifyPerkPicks\([^\n]*\n/g) || [];
-  eq('five call sites, three pass pactSeen (solo lane / Q418 seat-only / team competitive lane)', [calls.length, calls.filter(l => /pactSeen: perks\.pactSeen\(soloState, (m|c\.m), seasonAt\(seasonNowMs\(\)\)\)/.test(l)).length], [5, 3]);
+  eq('five call sites, three pass pactSeen (solo lane / Q418 seat-only / team competitive lane)', [calls.length, calls.filter(l => /pactSeen: perks\.pactSeen\(soloState, key, seasonAt\(seasonNowMs\(\)\)\)/.test(l)).length], [5, 3]);
   T('casual call sites untouched (casualLateResumeAt / casual co-op lane): no pactSeen', calls.filter(l => /casualLateResumeAt|flags: fl \| attest\.SEG_RESUMED|pvC = /.test(l) || /\{ build: t\.build >>> 0/.test(l)).every(l => !/pactSeen/.test(l)));
-  T('solo lane: wait -> return false before any flag; gone -> soloDone', /if \(pv\.reason === 'perk_wait' && perks\.pactHold\(soloState, m, pv, nowMs, COMP\.CHAIN_WAIT_MS, RUN, cc \? 2 : 1, [^\n]*\) === 'wait'\) return false;\s*\/\/[^\n]*\n\s*if \(pv\.reason === 'perk_wait'\) \{ soloDone\(\); return false; \}/.test(s)
+  T('solo lane (clock per run key): wait -> return false before any flag; gone -> soloDone', /if \(pv\.reason === 'perk_wait' && perks\.pactHold\(soloState, key, pv, nowMs, COMP\.CHAIN_WAIT_MS, RUN, cc \? 2 : 1, [^\n]*\) === 'wait'\) return false;\s*\/\/[^\n]*\n\s*if \(pv\.reason === 'perk_wait'\) \{ soloDone\(\); return false; \}/.test(s)
     && s.indexOf("if (pv.reason === 'perk_wait'") < s.indexOf('recordFlag(signals, c.g, m, nowMs); sigDirty = true; trustTouched.add(sid); }   // Q425'));
-  T('team competitive lane: the whole match waits (continue); gone -> processed', /if \(pvT\.reason === 'perk_wait'\) \{ if \(perks\.pactHold\(soloState, c\.m, pvT, nowMs, COMP\.CHAIN_WAIT_MS, RUN, pc7, [^\n]*\) !== 'wait'\) processed\.add\(c\.m\); continue; \}/.test(s));
+  T('team competitive lane (clock per run key): the whole match waits (continue); gone -> processed', /if \(pvT\.reason === 'perk_wait'\) \{ if \(perks\.pactHold\(soloState, key, pvT, nowMs, COMP\.CHAIN_WAIT_MS, RUN, pc7, [^\n]*\) !== 'wait'\) processed\.add\(c\.m\); continue; \}/.test(s));
   eq('four calls still end with PERK_CH (channel-perk-rules count unchanged; casualLateResumeAt passes its own ch)', calls.filter(l => /, PERK_CH\);/.test(l)).length, 4);
+}
+
+console.log('=== [8] solo lane model: held segments release in order, a run goes together (rules-season 2026-12-06) ===');
+// The solo lane's order of checks, with the real pieces: soloChainPlan (gapSettle, one object per job run) -> verifyPerkPicks (+ f.pactSeen)
+//   -> perk_wait: pactHold (wait = skip; gone = processed, not settled) -> soloAdvance. Segments are taken in depth order, as the job
+//   sorts fresh records (validate.js freshOrder). "Gate open" = the reader with PACT_SEASON_MIN 0 (the one-constant push).
+{
+  const v = require(path.join(ROOT, 'validate.js'));
+  const SRC = fs.readFileSync(path.join(ROOT, 'perks.js'), 'utf8');
+  const m0 = { exports: {} };
+  new Function('module', 'exports', 'require', '__dirname', SRC.replace('const PACT_SEASON_MIN = 1;', 'const PACT_SEASON_MIN = 0;'))(m0, m0.exports, (p) => require(p.startsWith('.') ? path.join(ROOT, p) : p), ROOT);
+  const OPEN = m0.exports, SHUT = perks;
+  const HOUR = 3600000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 12);
+  // one signed competitive run (season 0 = the founding season: the gate N = 1 holds it); segment records 15 -> 20 and 20 -> 25
+  const r = runLog({ pc: 1, season: 0, runSeed: 777001, draws: 5, sign: 1 });
+  const arr = P.unpackPicks(r.picksLo, r.picksHi);
+  const cutRec = (k) => { const a = arr.slice(0, k); while (a.length < 20) a.push(0); a.pact = arr.pact; const pk = P.packPicks(a); return { picksLo: pk.lo, picksHi: pk.hi, build: perks.buildAt(Object.assign({}, r, { pactSeen: 0 }), k * 5, 1, 'ea').build }; };
+  const segOf = (m, sd, ed, k) => ({ m, f: Object.assign({ startDepth: sd, endDepth: ed, flags: 0, seasonId: 0, runSeed: r.runSeed }, cutRec(k)) });
+  const segs = [segOf('mA', 15, 20, 4), segOf('mB', 20, 25, 5)];
+  T('fixture: both segments carry the contract slot (build code + S) and each verifies once the gate is open', segs.every(s => P.pactCodeOfBuild(s.f.build) !== 0 && OPEN.verifyPerkPicks(Object.assign({}, s.f, { pactSeen: 0 }), null, 1, 'ea').ok));
+  // runs the model from t0 to t1 hourly; gateAt = the moment the reader opens (null = never); arrive[m] = when the segment first shows up;
+  //   keyOf = which key the hold clock uses (the run key = the fix; per segment = the mutation); order = 1 depth order / -1 reversed (mutation)
+  function model(o) {
+    const key = v.soloRunKey('p1', 0, r.runSeed);
+    const st = { runs: { [key]: { max: 15, ms: 0, saves: {}, t: T0 } }, wait: {}, held: {} };
+    const out = {}, done = new Set(), RUN = {};
+    for (let t = T0; t <= o.t1; t += HOUR) {
+      const mod = (o.gateAt != null && t >= o.gateAt) ? OPEN : SHUT;
+      const gs = { seen: {} };
+      const list = segs.filter(s => !done.has(s.m) && t >= ((o.arrive && o.arrive[s.m]) || T0));
+      if (o.order === -1) list.reverse();
+      for (const s of list) {
+        const plan = v.soloChainPlan(st, key, s.f, s.m, t, { gapSettle: gs, requireTag: false });
+        if (plan.ok === null) continue;
+        if (plan.ok === false) { done.add(s.m); out[s.m] = 'reject:' + plan.reason; continue; }
+        const hk = o.keyOf ? o.keyOf(key, s.m) : key;
+        const pv = mod.verifyPerkPicks(Object.assign({}, s.f, { pactSeen: mod.pactSeen(st, hk, 0) }), st.runs[key], 1, 'ea');
+        if (pv.reason === 'perk_wait') { if (mod.pactHold(st, hk, pv, t, v.COMP.CHAIN_WAIT_MS, RUN, 1, 'model ' + s.m) !== 'wait') { done.add(s.m); out[s.m] = 'gone'; } continue; }
+        if (!pv.ok) { done.add(s.m); out[s.m] = 'forge:' + pv.why; continue; }
+        v.soloAdvance(st, key, s.f, s.m, plan, t);
+        done.add(s.m);
+        out[s.m] = 'settled proven ' + plan.proven + (plan.gap ? ' gap' : '') + (plan.truncated ? ' truncated' : '') + (plan.waitedOut ? ' waitedOut' : '');
+      }
+    }
+    return out;
+  }
+  const log = console.log; console.log = () => {};   // the model's hold lines (one per segment per hour)
+  const a = model({ t1: T0 + 3 * DAY, gateAt: T0 + 3 * DAY });
+  const aRev = model({ t1: T0 + 3 * DAY, gateAt: T0 + 3 * DAY, order: -1 });
+  const b = model({ t1: T0 + 8 * DAY, gateAt: null });
+  const bLate = model({ t1: T0 + 9 * DAY, gateAt: T0 + 8 * DAY, arrive: { mB: T0 + 3 * DAY } });
+  const bLateSeg = model({ t1: T0 + 9 * DAY, gateAt: T0 + 8 * DAY, arrive: { mB: T0 + 3 * DAY }, keyOf: (k, m) => m });
+  console.log = log;
+  eq('(a) held two days, gate opens on day 3: both segments settle in order with full credit (no gap / truncation / waitedOut)', a, { mA: 'settled proven 15', mB: 'settled proven 20' });
+  T('(a) mutation: the later segment taken first when the gate opens -> it settles past the gap (truncated) / the earlier one is lost (red) -- ' + JSON.stringify(aRev), JSON.stringify(aRev) !== JSON.stringify(a));
+  eq('(b) the gate never opens: past the wait both go -- not settled, nobody flagged, nothing truncated in between', b, { mA: 'gone', mB: 'gone' });
+  eq('(b) the second segment arrives 3 days later, the gate opens on day 8: the run went on day 7 as a whole, neither settles', bLate, { mA: 'gone', mB: 'gone' });
+  T('(b) mutation: the clock per segment -> the late segment outlives the first, then settles past the gap when the gate opens (part of the run paid; red) -- ' + JSON.stringify(bLateSeg), JSON.stringify(bLateSeg) !== JSON.stringify(bLate) && /gap|truncated/.test(bLateSeg.mB || ''));
 }
 
 console.log(failN ? ('=== FAIL -- ' + failN + ' fail (pact-slot) ===') : '=== PASS -- 0 fail (pact-slot) ===');

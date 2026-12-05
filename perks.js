@@ -107,25 +107,30 @@ function pactSeasonOk(f) {
   const s = f && f.seasonId, seen = f && f.pactSeen;
   return Number.isInteger(s) && s >= PACT_SEASON_MIN && Number.isInteger(seen) && s <= seen;
 }
-// the reconcile season to judge match m by: the one recorded when it was first held (soloState.pactWait[m].ps), else seasonNow
-function pactSeen(st, m, seasonNow) {
-  const w = st && st.pactWait && st.pactWait[m];
+// The hold clock is kept per RUN (key = the chain key, soloRunKey), not per segment (rules-season 2026-12-06): every contract-slot segment
+//   of a run waits on the same clock and goes together -- per segment, an earlier segment going 'gone' would stop blocking a later one,
+//   which could then settle past the gap (truncated) if the gate opened in between: part of a run paid, part not.
+// the reconcile season to judge run key by: the one recorded when the run was first held (soloState.pactWait[key].ps), else seasonNow
+function pactSeen(st, key, seasonNow) {
+  const w = st && st.pactWait && st.pactWait[key];
   return (w && Number.isInteger(w.ps)) ? w.ps : seasonNow;
 }
-// hold match m (gate not reached): first sighting { t0, ps } in st.pactWait (own field -- st.wait[m] is reset by the chain wait and
-//   dropped on advance), counts RUN.pactHold / pactHoldSeats / pactHoldGone, one log line per match. -> 'wait' (judge again next run) |
-//   'gone' (held past maxMs: not settled, nobody flagged). Entries past maxMs + 1 day are pruned here (saveSolo writes the whole object).
-function pactHold(st, m, pv, nowMs, maxMs, RUN, seats, label) {
+// hold a segment of run key (gate not reached): the run's first hold { t0, ps } in st.pactWait (own field -- st.wait[m] is reset by the
+//   chain wait and dropped on advance), counts RUN.pactHold / pactHoldSeats / pactHoldGone, one log line per segment. -> 'wait' (judge
+//   again next run) | 'gone' (the run held past maxMs: not settled, nobody flagged). An entry lives while its run is in the chain memory
+//   (st.runs, pruned by the run TTL) -- a run's later segments keep going 'gone' -- and is dropped here once the run is gone (saveSolo
+//   writes the whole object).
+function pactHold(st, key, pv, nowMs, maxMs, RUN, seats, label) {
   const pw = st.pactWait || (st.pactWait = {});
-  for (const k of Object.keys(pw)) if (nowMs - ((pw[k] && pw[k].t0) || 0) > maxMs + 86400000) delete pw[k];
-  const w = pw[m] || (pw[m] = { t0: nowMs, ps: (pv && Number.isInteger(pv.seen)) ? pv.seen : null });
+  for (const k of Object.keys(pw)) if (!(st.runs && st.runs[k]) && nowMs - ((pw[k] && pw[k].t0) || 0) > maxMs + 86400000) delete pw[k];
+  const w = pw[key] || (pw[key] = { t0: nowMs, ps: (pv && Number.isInteger(pv.seen)) ? pv.seen : null });
   const gone = nowMs - (w.t0 || 0) > maxMs;
   if (RUN) {
     RUN.pactHold = (RUN.pactHold | 0) + 1;
     RUN.pactHoldSeats = (RUN.pactHoldSeats | 0) + Math.max(1, seats | 0);
     if (gone) RUN.pactHoldGone = (RUN.pactHoldGone | 0) + 1;
   }
-  console.log('  ' + label + ': contract slot before the competitive gate (record season ' + (pv && pv.season) + ', reconcile season at first sighting ' + w.ps + ', gate ' + PACT_SEASON_MIN + ') -- ' +
+  console.log('  ' + label + ': contract slot before the competitive gate (record season ' + (pv && pv.season) + ', reconcile season at the run\'s first hold ' + w.ps + ', gate ' + PACT_SEASON_MIN + ') -- ' +
     (gone ? 'held past the wait, not settled, nobody flagged (O1197-C)' : 'held, judged again next run (O1197-C)'));
   return gone ? 'gone' : 'wait';
 }

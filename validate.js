@@ -16834,8 +16834,8 @@ async function main() {
     //   A causal contradiction, not a statistical one -> reject + processed, like a chain reject.
     //   O903: a casual token resume (f.flags SEG_RESUMED + SEG_CASUAL) extends the previous log only up to its checkpoint (perks.chainCutOf),
     //   the same cut rerollChain makes above -- the dead timeline's picks past the checkpoint are not part of the resumed run.
-    const pv = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, m, seasonAt(seasonNowMs())) }), soloState.runs[key], cc ? 2 : 1, PERK_CH);   // f = attest fields (carries runSeed); O606: a couch run draws from the co-op pool with the competitive rules (SEG_COMP); O1197-C: + the reconcile season at the first hold (contract-slot gate)
-    if (pv.reason === 'perk_wait' && perks.pactHold(soloState, m, pv, nowMs, COMP.CHAIN_WAIT_MS, RUN, cc ? 2 : 1, 'solo ' + m + ' ' + plog(sid)) === 'wait') return false;   // O1197-C: competitive contract slot before the gate season -> held (not settled, nobody flagged)
+    const pv = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), soloState.runs[key], cc ? 2 : 1, PERK_CH);   // f = attest fields (carries runSeed); O606: a couch run draws from the co-op pool with the competitive rules (SEG_COMP); O1197-C: + the reconcile season at the first hold (contract-slot gate)
+    if (pv.reason === 'perk_wait' && perks.pactHold(soloState, key, pv, nowMs, COMP.CHAIN_WAIT_MS, RUN, cc ? 2 : 1, 'solo ' + m + ' ' + plog(sid)) === 'wait') return false;   // O1197-C: competitive contract slot before the gate season -> held (not settled, nobody flagged; the clock runs per run)
     if (pv.reason === 'perk_wait') { soloDone(); return false; }   // O1197-C: held past the wait -> not settled, nobody flagged
     const late = (!pv.ok && pv.reason === 'perk_chain') ? lateResume('perk_chain') : null;   // Q425
     if (late === 'wait') return false;
@@ -17042,7 +17042,7 @@ async function main() {
     if (!classic) {
       const rr = rerollChain(f, run0);
       if (rr) { console.log(tag + ': reroll chain (' + rr + ') -- not passed (Q418)'); return 'reroll'; }
-      const pv = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, m, seasonAt(seasonNowMs())) }), run0, pc, PERK_CH);   // O1197-C: a contract slot before the gate season = not passed (perk), like any perk refusal here
+      const pv = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), run0, pc, PERK_CH);   // O1197-C: a contract slot before the gate season = not passed (perk), like any perk refusal here
       if (!pv.ok) { console.log(tag + ': perk chain (' + pv.reason + ') -- not passed (Q418)'); return 'perk'; }
     }
     const pend = startsPending[m];
@@ -17495,8 +17495,8 @@ async function main() {
           processed.add(c.m);
           continue;
         }
-        const pvT = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, c.m, seasonAt(seasonNowMs())) }), soloState.runs[key], pc7, PERK_CH);   // shared team build: the co-op draw pool, same replay + chain rules; O1197-C: + the reconcile season at the first hold
-        if (pvT.reason === 'perk_wait') { if (perks.pactHold(soloState, c.m, pvT, nowMs, COMP.CHAIN_WAIT_MS, RUN, pc7, 'team comp ' + c.m) !== 'wait') processed.add(c.m); continue; }   // O1197-C: the whole match held (every seat); past the wait: processed, not settled, nobody flagged
+        const pvT = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), soloState.runs[key], pc7, PERK_CH);   // shared team build: the co-op draw pool, same replay + chain rules; O1197-C: + the reconcile season at the first hold
+        if (pvT.reason === 'perk_wait') { if (perks.pactHold(soloState, key, pvT, nowMs, COMP.CHAIN_WAIT_MS, RUN, pc7, 'team comp ' + c.m) !== 'wait') processed.add(c.m); continue; }   // O1197-C: the whole match held (every seat; the clock runs per run); past the wait: processed, not settled, nobody flagged
         if (!pvT.ok) {   // Q314: the build / pick log every writer copies from the host -- rejected as before, nobody flagged (a catch-up flagged nobody either, Q237)
           if (!catchUp) RUN.perkRej = (RUN.perkRej | 0) + 1;
           ghWarn('match=' + c.m + ': team comp segment perk REJECT (' + pvT.reason + ': ' + pvT.why + ') build ' + (f.build >>> 0) + ' depth ' + f.startDepth + '->' + f.endDepth + ' ' + rosterSids.map(plog).join('+') + (catchUp ? ' (catch-up, nobody flagged)' : ' -- nobody flagged (Q314)'));
