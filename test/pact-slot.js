@@ -257,5 +257,38 @@ console.log('=== [8] solo lane model: held segments release in order, a run goes
   T('(b) mutation: the clock per segment -> the late segment outlives the first, then settles past the gap when the gate opens (part of the run paid; red) -- ' + JSON.stringify(bLateSeg), JSON.stringify(bLateSeg) !== JSON.stringify(bLate) && /gap|truncated/.test(bLateSeg.mB || ''));
 }
 
+console.log('=== [9] seedcap: the signing segment capped with and without the contract, the larger kept (plan §3.2 / §4.4, plan-core 2026-12-06) ===');
+{
+  const sc = require(path.join(ROOT, 'seedcap.js'));
+  const r = runLog({ pc: 1, season: 1, runSeed: 515151, draws: 5, sign: 1 });
+  const arr = P.unpackPicks(r.picksLo, r.picksHi);
+  const tailOf = (sd, ed, k, S) => { const a = arr.slice(0, k); while (a.length < 20) a.push(0); const pk = P.packPicks(a, S); const t = { picksLo: pk.lo, picksHi: pk.hi, seasonId: 1, startDepth: sd, endDepth: ed, runSeed: r.runSeed, flags: 0 }; t.build = (perks.buildAt(t, ed, 1, 'ea').build) >>> 0; return t; };
+  const t1520 = tailOf(15, 20, 4, arr.pact), t2025 = tailOf(20, 25, 5, arr.pact);
+  const b15 = perks.buildAt(t1520, 15, 1, 'ea').build >>> 0, b20 = perks.buildAt(t2025, 20, 1, 'ea').build >>> 0;
+  T('fixture: the [15, 20] segment starts with the contract in its build (the signing folded in after the 3rd draw)', P.pactCodeOfBuild(b15) !== 0);
+  const alt = sc.pactAltOf(t1520, b15, null);
+  eq('pactAltOf [15, 20]: the same build without the contract code', alt && [alt.build, P.pactCodeOfBuild(alt.build)], [b15 & 0x7ffffff, 0]);
+  eq('pactAltOf [20, 25] (the 4th draw came after the signing) / no signing record / declined (S 4) -> null', [sc.pactAltOf(t2025, b20, null), sc.pactAltOf(tailOf(15, 20, 4, 0), b15 & 0x7ffffff, null), sc.pactAltOf(Object.assign({}, t1520, { picksHi: (t1520.picksHi & 0x0fffffff) | (4 << 28) }), b15 & 0x7ffffff, null)], [null, null, null]);
+  const bl = perks.buildsOf(Object.assign({}, t2025, { endDepth: 25 }), 2, 'ea');
+  const altL = sc.pactAltOf(Object.assign({}, t2025, { startDepth: 0, endDepth: 25 }), bl.builds[0], bl.builds);
+  eq('session-level list (casual co-op): only the build after the 3rd draw loses the contract', altL && altL.builds.map((b, k) => [k, P.pactCodeOfBuild(b) !== 0]), [[0, false], [1, false], [2, false], [3, true], [4, true]]);
+  // a late signer (signed at the 17th level): the CLI's cap with the contract is lower than what the levels without it paid
+  const fakeCli = (lines) => {
+    const map = {};
+    for (const l of lines) { const t = l.split(' '); const bd = (+t[8]) >>> 0; map[t[1]] = { cap: (bd >>> 27) ? 1000 : 1200 }; }
+    return map;
+  };
+  const x = { p: Object.assign({ entry: 'endless', pc: 1, startDepth: 15, endDepth: 20, startBank: 0, seasonId: 1, build: b15, builds: null, buildEnd: t1520.build, fee: 0, rv: 2 }, { pactAlt: alt }), runSeed: r.runSeed };
+  const bank = 1150;
+  const capOf = (lf, fold) => fold(fakeCli(lf(x, 0, { builds: true, fee: true, rv: true }))).m0.cap;
+  eq('a run that signed at the 17th level, banked 1150: capped max(with 1000, without 1200) = 1200 -> not vetoed', [capOf(sc.linesFor, sc.foldPactAlt), bank <= capOf(sc.linesFor, sc.foldPactAlt)], [1200, true]);
+  T('mutation: only the contract line (back to one line) -> cap 1000 < 1150 = a false veto (red)', capOf((xx, i, c) => [sc.linesFor(xx, i, c)[0]], sc.foldPactAlt) === 1000);
+  T('mutation: the two answers not folded (the m line only) -> cap 1000 (red)', capOf(sc.linesFor, (m) => m) === 1000);
+  eq('no signing record: one line, as before', sc.linesFor({ p: Object.assign({}, x.p, { pactAlt: null }), runSeed: r.runSeed }, 0, {}).length, 1);
+  const src = fs.readFileSync(path.join(ROOT, 'seedcap.js'), 'utf8');
+  T('auditPending: the primary / overlap / exact runs all send linesFor and fold before reading m<i>', /const res = runPrimary\(\[\]\.concat\(\.\.\.pending\.map\(\(x, i\) => linesFor\(x, i, capsPrimary\)\)\)\);/.test(src) && /foldPactAlt\(res\.map\);/.test(src)
+    && (src.match(/lines\.push\(\.\.\.linesFor\(x, i, caps\)\);/g) || []).length === 2 && /mergeCaps\(res\.map, foldPactAlt\(r2\.map\)\);/.test(src) && /foldPactAlt\(r3\.map\);/.test(src));
+}
+
 console.log(failN ? ('=== FAIL -- ' + failN + ' fail (pact-slot) ===') : '=== PASS -- 0 fail (pact-slot) ===');
 process.exit(failN ? 1 : 0);

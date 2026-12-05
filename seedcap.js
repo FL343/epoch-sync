@@ -240,12 +240,13 @@ function capParamsOf(mt, pc, tail) {
       else fee = dc.cash | 0;
     }
     const rv = classic ? 1 : perks.rulesVerOf(tail, PERK_CH);
+    const pactAlt = (!classic && tail && !replayErr) ? pactAltOf(tail, build, builds) : null;   // O1197-C: the signing segment, also capped without the contract
     // seasonId (2026-09-05): the run's season snapshot from the record tail (5th int; -1 when the
     // record predates it) -- the world core replays the season-keyed boards exactly, so the cap is
     // per-run exact instead of a legacy runSeed-keyed replay.
     return { entry: 'endless', pc, startDepth: tail ? tail.startDepth | 0 : 0, endDepth: tail ? tail.endDepth | 0 : 0,
       seasonId: (tail && tail.seasonId != null) ? (tail.seasonId | 0) : -1,
-      build, builds, buildEnd, replayErr, fee, rv,
+      build, builds, buildEnd, replayErr, fee, rv, pactAlt,
       // endless affix reroll bitmap (2026-09-11, 10th/11th tail ints): rerolled depths derive their world with it (exact cap); absent = 0
       rerollLo: (!classic && tail && tail.rerollLo != null) ? (tail.rerollLo >>> 0) : 0,
       rerollHi: (!classic && tail && tail.rerollHi != null) ? (tail.rerollHi >>> 0) : 0,
@@ -373,6 +374,42 @@ function needPact(x) {
   const p = x && x.p;
   if (!p) return false;
   return [p.build, p.buildEnd].concat(Array.isArray(p.builds) ? p.builds : []).some((b) => ((b >>> 0) >>> 27) !== 0);
+}
+// O1197-C (plan KNIFE_O1197C_SLOT_CONTRACT_PLAN §3.2 / §4.4, plan-core 2026-12-06): the client signs when its state allows (slot on, the 3rd
+//   draw settled, no signing yet, a level just passed) -- a fresh run at the 15th level, a resumed one (a casual save taken after the 15th
+//   level's draw, a host handover) as late as the 19th. The log only says the contract came between the 3rd and the 4th draw, so the
+//   levels lo+1..hi (16..20) may have been played without it -- and every contract carries a cost (the debt contract's per-level fee, the
+//   greed contract's shorter levels): capping those levels with the contract only could veto a late signer (architecture decision 10).
+//   pactAltOf -> the same group's build words with the contract taken off for those levels (null = the record has no signing record or
+//   does not cover them); the CLI answers both lines and foldPactAlt keeps the larger cap. No signing record = one line as before.
+function pactAltOf(tail, build, builds) {
+  const P = perks.load();
+  const S = P.unpackPicks((tail && tail.picksLo) | 0, (tail && tail.picksHi) | 0).pact | 0;
+  if (!(S >= 1 && S <= 3)) return null;
+  const lo = P.depthOfDraw(P.PACT_AT_DRAW - 1), hi = P.depthOfDraw(P.PACT_AT_DRAW);
+  const sd = (tail.startDepth | 0), ed = (tail.endDepth | 0);
+  if (!(sd < hi && ed > lo)) return null;
+  const strip = (b) => ((b >>> 0) & 0x7ffffff) >>> 0;
+  const altBuild = (sd >= lo && sd < hi) ? strip(build) : (build >>> 0);
+  const altBuilds = Array.isArray(builds) ? builds.map((b, k) => (k === P.PACT_AT_DRAW - 1 ? strip(b) : (b >>> 0))) : builds;
+  const same = altBuild === (build >>> 0) && (!Array.isArray(builds) || altBuilds.every((b, k) => b === (builds[k] >>> 0)));
+  return same ? null : { build: altBuild, builds: altBuilds };
+}
+// the CLI lines of pending item i: its own line (tag m<i>) + the no-contract variant (tag a<i>) when it has one
+function linesFor(x, i, caps) {
+  const out = [cliLineOf('m' + i, x.p, x.runSeed, caps)];
+  if (x.p && x.p.pactAlt) out.push(cliLineOf('a' + i, Object.assign({}, x.p, x.p.pactAlt), x.runSeed, caps));
+  return out;
+}
+// fold each a<i> answer into m<i> (the larger cap wins) and drop the a<i> keys -- every caller then reads m<i> only
+function foldPactAlt(map) {
+  for (const k of Object.keys(map || {})) {
+    if (!/^a\d+$/.test(k)) continue;
+    const mk = 'm' + k.slice(1), m = map[mk], a = map[k];
+    if (m && m.cap != null && a && a.cap != null && a.cap > m.cap) map[mk] = Object.assign({}, m, { cap: a.cap, pactAlt: true });
+    delete map[k];
+  }
+  return map;
 }
 // ---- versioned cores: window selection (pure) ----
 // live = parsed live.json | null. Returns { primary: coreId|null, extra: [coreId], why } where null primary
@@ -1268,8 +1305,9 @@ function auditPending(pendingIn, ctx) {
   out.pending = pending;
   if (!pending.length) return out;
   const capsPrimary = { builds: cliSupportsBuilds(runPrimary), fee: cliSupportsFee(runPrimary), rv: cliSupportsRv(runPrimary), chars: cliSupportsChars(runPrimary) };
-  const res = runPrimary(pending.map((x, i) => cliLineOf('m' + i, x.p, x.runSeed, capsPrimary)));
+  const res = runPrimary([].concat(...pending.map((x, i) => linesFor(x, i, capsPrimary))));   // O1197-C: + the no-contract variant of a signing segment
   if (res.fail) return Object.assign(out, { fail: 'CLI run failed ' + res.fail });
+  foldPactAlt(res.map);
   out.head = res.head;
   // overlap cores: each answers only the groups it can read (capability probes per core); a failed overlap run
   //   costs nothing but the extra headroom (the primary verdicts stand)
@@ -1284,12 +1322,12 @@ function auditPending(pendingIn, ctx) {
       if (!okCl && x.p && x.p.classic) return;
       if ((!caps.fee && needFee(x)) || (!caps.rv && needRv(x))) return;
       if (!okPact && needPact(x)) return;
-      lines.push(cliLineOf('m' + i, x.p, x.runSeed, caps));
+      lines.push(...linesFor(x, i, caps));
     });
     if (!lines.length) continue;
     const r2 = run(lines);
     if (r2.fail) { v.ghWarn('seedcap: overlap core ' + c.label + ' run failed ' + r2.fail + ' -- primary caps stand'); continue; }
-    mergeCaps(res.map, r2.map);
+    mergeCaps(res.map, foldPactAlt(r2.map));
   }
   // exact core by keyId (solo records): grouped per core exe; a core that cannot read a field skips that line (primary verdict stands)
   const exactOf = new Map();
@@ -1314,11 +1352,12 @@ function auditPending(pendingIn, ctx) {
       if (!okCl && x.p && x.p.classic) continue;
       if ((!caps.fee && needFee(x)) || (!caps.rv && needRv(x))) continue;
       if (!okPact && needPact(x)) continue;
-      lines.push(cliLineOf('m' + i, x.p, x.runSeed, caps));
+      lines.push(...linesFor(x, i, caps));
     }
     if (!lines.length) continue;
     const r3 = run(lines);
     if (r3.fail) { v.ghWarn('seedcap: exact core ' + ex.label + ' run failed ' + r3.fail + ' -- window caps stand'); continue; }
+    foldPactAlt(r3.map);
     for (const k of Object.keys(r3.map)) { if (r3.map[k] && r3.map[k].cap != null) { res.map[k] = Object.assign({}, r3.map[k], { via: 'exact:' + ex.label }); out.exact++; } }
   }
   out.map = res.map;
@@ -1411,7 +1450,7 @@ async function main() {
 module.exports = { STARTS_FILE, seatOnlyRecs, LEGACY_AUDITED_KEEP, FOLD_MIN, SEEN_W, SEEN_W_MIN, SEEN_MAX_BYTES, seenToken, seenValid, knownAudit, auditLossOf, pruneAudits,
   coreFirstSeen, honestSince, observationOf, observedAlerts, SC_OBS_H, SC_OBS_N, pendingOfGroup, coreOfVerdict, coreStat, coreRate24, coreAlerts, standingT1, convictedFor, replayCandidates, applyReplay, headHashOf, coreHashOf,
   REPLAY_DAYS, REPLAY_MAX, CONVICTION_KEEP, SC_RATE_PERMIL, SC_RATE_MIN_OVER, CORE_HOURS_KEEP,
-  reversedFor, selectCores, resolveCores, mergeCaps, corePathOf, OVERLAP_GRACE_MS, OVERLAP_MAX_MS, cliSupportsRerolls, cliSupportsClassic, cliSupportsBuilds, cliSupportsFee, cliSupportsRv, cliSupportsChars, cliSupportsPact, needPact, charsOfGroup, charsTokOf, capParamsOf, cliLineOf, cliSupportsBuild, chainKey, chainStartBank, tailOf, coreForBuildNum, selfSeatsOf, pickAuditable, takeSkips, applyAudit, pruneState, readGroups, coresForNow, auditPending, runCli, loadState, saveState, SC_STATE_FILE, VETO_KEEP_MIN, CHAIN_LEGACY_KEEP_MIN, CHAIN_KEEP_MIN, offensePlanOf, writeOffense, mailDecision, sendAlertMail, alertMailText, rejectWindowsOf, OFFENSE_LB, OFFENSE_MAGIC, SC_MAIL_MIN_OVER, SC_MAIL_SUS_MIN };
+  reversedFor, selectCores, resolveCores, mergeCaps, corePathOf, OVERLAP_GRACE_MS, OVERLAP_MAX_MS, cliSupportsRerolls, cliSupportsClassic, cliSupportsBuilds, cliSupportsFee, cliSupportsRv, cliSupportsChars, cliSupportsPact, needPact, pactAltOf, linesFor, foldPactAlt, charsOfGroup, charsTokOf, capParamsOf, cliLineOf, cliSupportsBuild, chainKey, chainStartBank, tailOf, coreForBuildNum, selfSeatsOf, pickAuditable, takeSkips, applyAudit, pruneState, readGroups, coresForNow, auditPending, runCli, loadState, saveState, SC_STATE_FILE, VETO_KEEP_MIN, CHAIN_LEGACY_KEEP_MIN, CHAIN_KEEP_MIN, offensePlanOf, writeOffense, mailDecision, sendAlertMail, alertMailText, rejectWindowsOf, OFFENSE_LB, OFFENSE_MAGIC, SC_MAIL_MIN_OVER, SC_MAIL_SUS_MIN };
 if (require.main === module) {
   main().catch(e => { console.log('::error::seedcap run failed: ' + (e && e.stack || e)); process.exit(1); });
 }
