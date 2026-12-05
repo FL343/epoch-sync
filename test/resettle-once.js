@@ -799,17 +799,22 @@ T('[12] one segment of a run that cannot be reopened holds the whole run', U12.w
 //   rejects the second (perk lane), the third then waits at the chain (wait entry, refused after 7 days). The tool's dry run on
 //   the live boards + state, apply, and the new rule live: each segment settles once, no continue charged, the run ends where
 //   the new rule from the start ends it. The state history is real git (a commit per reconcile run, as the job's).
-const OLD_RULE = (s) => s.replace("const pv = perks.verifyPerkPicks(f, soloState.runs[key], cc ? 2 : 1, PERK_CH);",
-  "const pv = (process.env.RESETTLE_TEST_OLD_RULE === '1' && (f.startDepth | 0) === 5) ? { ok: false, reason: 'perk_chain', why: 'prefix (test: the old rule)' } : perks.verifyPerkPicks(f, soloState.runs[key], cc ? 2 : 1, PERK_CH);")
-  .replace("? lateResume('perk_chain') : null;   // Q425", "? (process.env.RESETTLE_TEST_OLD_RULE === '1' ? null : lateResume('perk_chain')) : null;   // Q425 (the old rule had no wait)");
+//   (O1197-C 2026-12-06: the solo perk call carries the contract-slot gate season now; each swap is checked on its own -- OLD_RULE_MISS)
+const OLD_RULE_CALL = "const pv = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), soloState.runs[key], cc ? 2 : 1, PERK_CH);";
+const OLD_RULE_MARK = "why: 'prefix (test: the old rule)'", OLD_RULE_Q425 = '(the old rule had no wait)';
+const OLD_RULE = (s) => s.replace(OLD_RULE_CALL,
+  "const pv = (process.env.RESETTLE_TEST_OLD_RULE === '1' && (f.startDepth | 0) === 5) ? { ok: false, reason: 'perk_chain', " + OLD_RULE_MARK + " } : perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), soloState.runs[key], cc ? 2 : 1, PERK_CH);")
+  .replace("? lateResume('perk_chain') : null;   // Q425", "? (process.env.RESETTLE_TEST_OLD_RULE === '1' ? null : lateResume('perk_chain')) : null;   // Q425 " + OLD_RULE_Q425);
+// which of the two swaps did not land (null = both did): a swap that misses leaves the test running the new rule while it thinks it runs the old
+const OLD_RULE_MISS = (s1) => (s1.indexOf(OLD_RULE_MARK) < 0 ? 'the old-rule anchor is gone from validate.js (perk lane, verifyPerkPicks)'
+  : s1.indexOf(OLD_RULE_Q425) < 0 ? 'the Q425 anchor is gone from validate.js (perk lane, lateResume) -- the simulated old rule would wait, not reject' : null);
 function liveRepo(tag) {
   const dir = fs.mkdtempSync(path.join(TMP, 'live-' + tag + '-'));
   const files = spawnSync('git', ['-C', ROOT, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout.split('\0').filter((f) => f && !f.startsWith('test/') && (!/^[^/]+\.json$/.test(f) || /^(attest-keys|recover-shards|gr-caps|rfduo-caps|confirmed-errors|feedback-mod|feedback-wordlist|campaign-endless|classic|chat-mute)\.json$/.test(f)));
   for (const f of files) { const s = path.join(ROOT, f); if (!fs.existsSync(s)) continue; fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.copyFileSync(s, path.join(dir, f)); }
   for (const f of ['tools/resettle-once.js', 'tools/resettle-steam.js']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   const vf = path.join(dir, 'validate.js'), s0 = fs.readFileSync(vf, 'utf8'), s1 = OLD_RULE(s0);
-  if (s1 === s0) throw new Error('[13] the old-rule anchor is gone from validate.js (perk lane, verifyPerkPicks)');
-  if (s1.indexOf('(the old rule had no wait)') < 0) throw new Error('[13] the Q425 anchor is gone from validate.js (perk lane, lateResume) -- the simulated old rule would wait, not reject');   // Q425 review P3-c
+  if (OLD_RULE_MISS(s1)) throw new Error('[13] ' + OLD_RULE_MISS(s1));   // Q425 review P3-c; O1197-C: each swap on its own
   fs.writeFileSync(vf, s1);
   const kf = path.join(dir, 'attest-keys.json'), j = JSON.parse(fs.readFileSync(kf, 'utf8'));
   j.keys[String(KEY_ID)] = { pubs: [PUB], sealed: true, at: '2026-10-01T00:00:00.000Z' }; fs.writeFileSync(kf, JSON.stringify(j, null, 2));
@@ -880,6 +885,13 @@ function dry13(TT, live, tag) {
   finally { for (const k of ['APPID', 'LB_PREFIX', 'RANKED_LB', 'LP_LB', 'XP_LB']) delete process.env[k]; process.env.STATE_SALT = 's'; }
 }
 {
+  // O1197-C: the old-rule swap checked on its own (the live validate.js takes both swaps; the solo call text from before the contract-slot
+  //   gate -> the perk-lane swap misses while the Q425 swap still lands: the combined s1 === s0 check before stayed quiet, this one names it)
+  const V0 = fs.readFileSync(path.join(ROOT, 'validate.js'), 'utf8');
+  T('[13] the old-rule swaps both land on the live validate.js', OLD_RULE_MISS(OLD_RULE(V0)) === null, OLD_RULE_MISS(OLD_RULE(V0)));
+  const Vprev = V0.replace(OLD_RULE_CALL, 'const pv = perks.verifyPerkPicks(f, soloState.runs[key], cc ? 2 : 1, PERK_CH);');
+  T('[13] mutant: the solo perk call as it read before (only the Q425 swap lands) -> the guard names the perk-lane anchor (the combined check missed it)',
+    Vprev !== V0 && OLD_RULE(Vprev) !== Vprev && /perk lane, verifyPerkPicks/.test(OLD_RULE_MISS(OLD_RULE(Vprev)) || ''), OLD_RULE_MISS(OLD_RULE(Vprev)));
   const OLD13 = live13('old', true), BASE13 = live13('base', false);
   if (OLD13.err || BASE13.err) bad('[13] the live runs did not complete: ' + (OLD13.err || BASE13.err));
   else {
