@@ -749,7 +749,7 @@ window.PERKS = (() => {
     let n = 0, ended = false;
     for (let k = 0; k < 20; k++) {
       const v = (arr && arr[k]) | 0;
-      if (v < 0 || v > 5) return -1;
+      if (v < 0 || v > 7) return -1;
       if (v) { if (ended) return -1; n++; } else ended = true;
     }
     return n;
@@ -887,9 +887,37 @@ window.PERKS = (() => {
     }
     return seen;
   }
+  const _POS_RANK = { A: 0, B: 1, C: 2, X: 3 };
+  function selfPickIdx(cards) {
+    let best = -1, br = 99;
+    (cards || []).forEach((c, i) => {
+      if (!c || c.tag !== 'replace' || _POS_RANK[c.pos] == null) return;
+      if (_POS_RANK[c.pos] < br) { br = _POS_RANK[c.pos]; best = i; }
+    });
+    return best;
+  }
+  function swapSlotOf(build, cards, choice) {
+    const c = choice | 0, si = selfPickIdx(cards);
+    if ((c !== 6 && c !== 7) || si < 0) return -1;
+    const slots = unpackBuild(build);
+    if (!slots.every(Boolean)) return -1;
+    const def = cards[si].slot | 0;
+    const others = [0, 1, 2].filter(k => k !== def && !isLocked(slots[k].id));
+    const t = others[c - 6];
+    return t == null ? -1 : t;
+  }
   function applyPick(build, cards, choice) {
     const c = choice | 0;
     if (c === 5) return build >>> 0;
+    if (c === 6 || c === 7) {
+      const t = swapSlotOf(build, cards, c);
+      if (t < 0) return null;
+      const card = cards[selfPickIdx(cards)];
+      const slots = unpackBuild(build);
+      if ((card.lv | 0) !== 1 || isFusion(card.id) || slots.some(x => x && x.id === (card.id | 0)) || _pactIdOf(build) === (card.id | 0)) return null;
+      slots[t] = { id: card.id | 0, lv: 1, slot: t };
+      return _keepPact(packBuild(slots), build);
+    }
     if (c < 1 || c > 4 || c > cards.length) return null;
     const card = cards[c - 1];
     const slots = unpackBuild(build);
@@ -933,11 +961,18 @@ window.PERKS = (() => {
     if (!E) return false;
     const di = drawIdx | 0, c = choice | 0;
     if (di !== (E.drawIdx | 0) || di < 0 || di >= maxDraws()) return false;
-    if (c < 1 || c > 5) return false;
+    if (c < 1 || c > 7) return false;
     let nb = E.build >>> 0;
     const cl = (clr == null) ? -1 : (clr | 0);
     if (c === 5) {
       if ((slot | 0) !== -1 || (id | 0) !== 0 || (lv | 0) !== 0 || cl !== -1) return false;
+    } else if (c === 6 || c === 7) {
+      const s = slot | 0, pid = id | 0;
+      if (!((E.gates | 0) & 2) || cl !== -1 || isFusion(pid) || s < 0 || s > 2 || !get(pid) || (lv | 0) !== 1) return false;
+      const slots = unpackBuild(nb);
+      if (!slots.every(Boolean) || isLocked(slots[s].id) || slots.some(x => x.id === pid) || _pactIdOf(nb) === pid) return false;
+      slots[s] = { id: pid, lv: 1, slot: s };
+      nb = _keepPact(packBuild(slots), nb);
     } else if (cl >= 0 || isFusion(id)) {
       if (cl < 0) return false;
       const f = _fuseApply(unpackBuild(nb), id | 0, slot | 0, cl, lv | 0);
@@ -1122,7 +1157,8 @@ window.PERKS = (() => {
       if (choice === 4 && !skipBank) { if (strict) return { ok: false, why: 'pick-4-nobank', at: j }; halted = true; break; }
       const nb = applyPick(build, cards, choice);
       if (nb == null) { if (strict) return { ok: false, why: 'pick-range', at: j }; halted = true; break; }
-      const picked = cards[choice - 1] ? cards[choice - 1].id : 0;
+      const pIdx = (choice === 6 || choice === 7) ? selfPickIdx(cards) : choice - 1;
+      const picked = cards[pIdx] ? cards[pIdx].id : 0;
       prevShown = cards.filter(c => c.id !== picked).map(c => c.id);
       build = nb; skipBank = 0;
     }
@@ -1563,6 +1599,7 @@ window.PERKS = (() => {
     packBuild, unpackBuild, heldOf, isEmpty, buildValid,
     PACT_IDS, pactCodeOf, pactOfCode,
     PACT_VER, PACT_AT_DRAW, pactCodeOfBuild, pactOfBuild, pactCandidates, pactApply,
+    selfPickIdx, swapSlotOf,
     emptyPicks, packPicks, unpackPicks, picksCount,
     drawEvery, gateEvery, maxDraws, drawIdxAt, depthOfDraw, isGateDepth, maxDrawsByDepth,
     seasonSeed, drawSeed, candidates, applyPick, replay, pickApply, restoreRun,
