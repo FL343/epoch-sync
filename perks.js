@@ -134,6 +134,9 @@ function pactSeen(st, key, seasonNow) {
 //   contract segment first judged after its run already went 'gone' (parked, resumed on day 9) with the gate open by then is not held:
 //   it verifies, and the chain's gap rule (Q428) settles it past the gone segments -- part of the run paid. It only ever pays more, and
 //   architecture decision 10 names a whole run left unsettled as the harm, so this stays; do not make it all-or-nothing.
+// O1197-C watch (FU10 + FU6 12-06): does this record carry the contract slot -- a contract code in the build word (bits 27-31) or a
+//   signing record in the pick log (picksHi bits 28-31; 4 = declined, no code)? Counting only (validate.js pactCount), never a verdict.
+function pactRec(f) { return !!f && (((((f.build >>> 0) >>> 27) & 31) !== 0) || ((((f.picksHi | 0) >>> 28) & 0xf) !== 0)); }
 function pactHold(st, key, pv, nowMs, maxMs, RUN, seats, label) {
   pactWaitPrune(st, nowMs, maxMs);
   const pw = st.pactWait || (st.pactWait = {});
@@ -249,4 +252,4 @@ function debtCashOf(f, pc, ch, fromDepth, toDepth) {
 function rulesVerOf(f, ch) { const P = load(); return (P.rulesVer(ch, (f && f.seasonId) | 0) | 0) || 1; }
 
 module.exports = { PERKS_CFG, VENDOR_DIR, VENDOR_FILES, load, modeOf, isPrefix, chainCutOf, casualOf, replayOpts, verifyPerkPicks, buildAt, buildsOf, debtCashOf, rulesVerOf,
-  PACT_SEASON_MIN, compOf, pactSeasonOk, pactSeen, pactHold, pactWaitPrune };   // O1197-C contract slot
+  PACT_SEASON_MIN, compOf, pactSeasonOk, pactSeen, pactRec, pactHold, pactWaitPrune };   // O1197-C contract slot

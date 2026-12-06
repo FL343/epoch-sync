@@ -5346,7 +5346,17 @@ const strictBoard = m => { if (STRICT_BOARDS) { ghErr(m + ' -- STRICT_BOARDS=1 f
 // dashboard for a repo with issues disabled, and the scale-trigger telemetry (duration /
 // fresh backlog / page-cap hits) that says when to raise CONCURRENCY or split shard reads.
 const RUN = { cap: 0 };
+// O1197-C watch (FU10 + FU6 12-06, the contract-slot opening watch): records carrying a contract code or a signing record
+//   (perks.pactRec), counted by what this run did with them -- counting only, no verdict reads it. Kinds: forge (perk_forge) /
+//   chain (perk_chain) / veto (seedcap over-cap veto) / held (perk_wait: the competitive season gate) / settled / loose (a resumed
+//   casual co-op session settled despite a failed replay, O922). A vetoed or held record comes back every run until it goes, so
+//   those two count once per run it is seen; at those two points (m given) a line names the match, so a watch can count each
+//   match once (rules-season 12-07). Not counted: the seat-only pass (Q418) and the quit-lone late veto (W113).
+const PACT_WATCH_KINDS = Object.freeze(['forge', 'chain', 'veto', 'held', 'settled', 'loose']);
+function pactCount(kind, f, m) { if (perks.pactRec(f)) { const k = 'pactW_' + kind; RUN[k] = (RUN[k] | 0) + 1; if (m != null) console.log('  contract-slot ' + kind + ' match=' + m + ' (O1197-C watch)'); } }
+function pactWatchLine() { const v = PACT_WATCH_KINDS.map((k) => RUN['pactW_' + k] | 0); return v.some((x) => x > 0) ? 'contract-slot records (O1197-C watch): ' + PACT_WATCH_KINDS.map((k, i) => k + ' ' + v[i]).join(' / ') : null; }
 function writeRunSummary() {
+  { const l = pactWatchLine(); if (l) console.log(l); }   // one greppable line per run (the step summary is not in the job log)
   const p = process.env.GITHUB_STEP_SUMMARY;
   if (!p) return;
   try {
@@ -5419,6 +5429,7 @@ function writeRunSummary() {
       '| co-op resumes settled without a perk replay (O922) | ' + s('perkResumeLoose', 0) + ' |',
       '| casual segments that fit a token resume not seen yet (Q425): waiting / the resume never came (not settled, nobody flagged) | ' + s('resumeLateWait', 0) + ' / ' + s('resumeLateGone', 0) + ' |',
       '| competitive contract-slot records before the gate season (O1197-C): held matches / seats / held past the wait (not settled, nobody flagged) | ' + s('pactHold', 0) + ' / ' + s('pactHoldSeats', 0) + ' / ' + s('pactHoldGone', 0) + ' |',
+      '| records carrying a contract code or a signing record (O1197-C watch, counting only): perk_forge / perk_chain / seedcap veto / held / settled / co-op resume-loose settled (veto and held come back every run) | ' + PACT_WATCH_KINDS.map((k) => s('pactW_' + k, 0)).join(' / ') + ' |',
       '| classic segments of a FINAL run that fit a classic token resume not seen yet (Q454): waiting / the resume never came (not settled, nobody flagged) | ' + s('classicLateWait', 0) + ' / ' + s('classicLateGone', 0) + ' |',
       '| endless co-op checks on values every writer copies from the host, nobody flagged (Q314): seat table short of the seat count (held) / reroll bitmap out of reach (rejected) | ' + s('endlessRosterShort', 0) + ' / ' + s('endlessRrRej', 0) + ' |',
       '| token resumes: replays caught / burnt-run segments / untagged settled / untagged refused | ' + s('resumeReplay', 0) + ' / ' + s('runBurnt', 0) + ' / ' + s('resumeUntagged', 0) + ' / ' + s('resumeUntaggedRej', 0) + ' |',
@@ -16778,6 +16789,7 @@ async function main() {
     // O124 seedcap veto: not settled, nobody flagged here (Q333) -- see the main-path veto below
     if (SEEDCAP_ENFORCE && seedcap && seedcap.veto && seedcap.veto[m]) {
       RUN.seedcapVeto = (RUN.seedcapVeto | 0) + 1;
+      pactCount('veto', f, m);   // O1197-C watch (counting only)
       ghWarn('match=' + m + ': ' + laneTag + ' segment seedcap over-cap veto -- not settled');
       return false;
     }
@@ -16836,6 +16848,7 @@ async function main() {
     //   O903: a casual token resume (f.flags SEG_RESUMED + SEG_CASUAL) extends the previous log only up to its checkpoint (perks.chainCutOf),
     //   the same cut rerollChain makes above -- the dead timeline's picks past the checkpoint are not part of the resumed run.
     const pv = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), soloState.runs[key], cc ? 2 : 1, PERK_CH);   // f = attest fields (carries runSeed); O606: a couch run draws from the co-op pool with the competitive rules (SEG_COMP); O1197-C: + the reconcile season at the first hold (contract-slot gate)
+    if (pv.reason === 'perk_wait') pactCount('held', f, m);   // O1197-C watch (counting only)
     if (pv.reason === 'perk_wait' && perks.pactHold(soloState, key, pv, nowMs, COMP.CHAIN_WAIT_MS, RUN, cc ? 2 : 1, 'solo ' + m + ' ' + plog(sid)) === 'wait') { elpHold(false); return false; }   // O1197-C: competitive contract slot before the gate season -> held (not settled, nobody flagged; the clock runs per run); the run noted like any deferral (Q433: not settled at its chain head meanwhile)
     if (pv.reason === 'perk_wait') { soloDone(); return false; }   // O1197-C: held past the wait -> not settled, nobody flagged
     const late = (!pv.ok && pv.reason === 'perk_chain') ? lateResume('perk_chain') : null;   // Q425
@@ -16843,6 +16856,7 @@ async function main() {
     if (!pv.ok) {
       if (late !== 'gone') { recordFlag(signals, c.g, m, nowMs); sigDirty = true; trustTouched.add(sid); }   // Q425: the token resume it fits never came -- nobody flagged (the record may have been lost)
       RUN.perkRej = (RUN.perkRej | 0) + 1;
+      pactCount(pv.reason === 'perk_chain' ? 'chain' : 'forge', f);   // O1197-C watch (counting only)
       ghWarn('match=' + m + ': solo segment ' + plog(sid) + ' perk REJECT (' + pv.reason + ': ' + pv.why + ') build ' + (f.build >>> 0) + ' depth ' + f.startDepth + '->' + f.endDepth + (late === 'gone' ? ' -- fits a token resume that never came, nobody flagged (Q425)' : ''));
       soloDone();
       return false;
@@ -16974,6 +16988,7 @@ async function main() {
     // 5.4a career: solo endless = the default miner (forced); one game per session end; an overlap segment with no new depth adds nothing
     //   O606: a couch run's character block (the guard writes each seat's character) -> P1's own seat (forced: false)
     if (xpId && (plan.overlap == null || (f.endDepth | 0) > (plan.proven | 0))) creditCareerEndless(c.g, { startDepth: Math.max(f.startDepth | 0, plan.proven | 0), endDepth: f.endDepth | 0, flags: f.flags | 0 }, xpState, careerTouched, { segmented: true, forced: !cc });
+    pactCount('settled', f);   // O1197-C watch (counting only)
     console.log('  ' + laneTag + ' settle ' + m + ': ' + plog(sid) + (cc ? ' couch pc ' + f.N + (ccCas ? ' casual' : '') : classic ? ' classic' : (casual ? ' casual' : '')) + ' depth ' + f.startDepth + '->' + f.endDepth + ' bank ' + f.score + ' flags ' + f.flags + ((f.dispCode | 0) === attest.DISP_USER_QUIT ? ' (quit)' : '') + ' key=' + f.keyName + (v.sealed ? '' : ' [dev]') + (plan.overlap != null ? ' (overlap from ' + plan.overlap + ', proven ' + plan.proven + ')' : '') + (plan.gap ? ' (chain gap waited out: settled on its own, head ' + plan.proven + ', Q428)' : plan.truncated ? ' (recovered pool segment: truncated chain, head ' + plan.proven + ')' : '') + (plan.revive ? (classic ? ' (revived by a classic token resume)' : ' (revived by a casual token resume)') : ''));
     soloDone();
     return true;
@@ -17249,6 +17264,7 @@ async function main() {
     //   trust_tier and a lifetime fl in the trust ledger, never taken back (architecture decision 10).
     if (SEEDCAP_ENFORCE && seedcap && seedcap.veto && seedcap.veto[c.m]) {
       RUN.seedcapVeto = (RUN.seedcapVeto | 0) + 1;
+      try { if (isEndlessMt(matchType)) pactCount('veto', endlessTail(g[0].d), c.m); } catch (e) {}   // O1197-C watch (counting only)
       ghWarn('match=' + c.m + ': seedcap over-cap veto (seats ' + ((seedcap.veto[c.m].seats || []).join(',') || '?') + ') -- not settled');
       continue;
     }
@@ -17497,9 +17513,11 @@ async function main() {
           continue;
         }
         const pvT = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), soloState.runs[key], pc7, PERK_CH);   // shared team build: the co-op draw pool, same replay + chain rules; O1197-C: + the reconcile season at the first hold
+        if (pvT.reason === 'perk_wait') pactCount('held', f, c.m);   // O1197-C watch (counting only)
         if (pvT.reason === 'perk_wait') { if (perks.pactHold(soloState, key, pvT, nowMs, COMP.CHAIN_WAIT_MS, RUN, pc7, 'team comp ' + c.m) !== 'wait') processed.add(c.m); continue; }   // O1197-C: the whole match held (every seat; the clock runs per run); past the wait: processed, not settled, nobody flagged
         if (!pvT.ok) {   // Q314: the build / pick log every writer copies from the host -- rejected as before, nobody flagged (a catch-up flagged nobody either, Q237)
           if (!catchUp) RUN.perkRej = (RUN.perkRej | 0) + 1;
+          pactCount(pvT.reason === 'perk_chain' ? 'chain' : 'forge', f);   // O1197-C watch (counting only)
           ghWarn('match=' + c.m + ': team comp segment perk REJECT (' + pvT.reason + ': ' + pvT.why + ') build ' + (f.build >>> 0) + ' depth ' + f.startDepth + '->' + f.endDepth + ' ' + rosterSids.map(plog).join('+') + (catchUp ? ' (catch-up, nobody flagged)' : ' -- nobody flagged (Q314)'));
           processed.add(c.m);
           continue;
@@ -17572,6 +17590,7 @@ async function main() {
         if (catchUp) console.log('  endless-comp catch-up ' + c.m + ': pc ' + pc7 + ' depth ' + f.startDepth + '->' + f.endDepth + ' at the head ' + plan.proven + ' (' + plan0.reason + ') for ' + [...catchUp].map(plog).join('+') + ' -- chain left as it is');
         else console.log('  endless-comp settle ' + c.m + ': pc ' + pc7 + ' depth ' + f.startDepth + '->' + f.endDepth + ' team ' + teamT + ' flags ' + f.flags + ' proven ' + plan.proven + (plan.overlap != null ? ' (overlap from ' + plan.overlap + ')' : '') + (c.enLone ? ' (one writer, the other seat(s) wrote no result: for him alone, Q406)' : ''));
         if (c.enLone) RUN.enLonePaid = (RUN.enLonePaid | 0) + 1;
+        pactCount('settled', f);   // O1197-C watch (counting only)
         processed.add(c.m); settledEndlessComp++;
         continue;
       }
@@ -17599,6 +17618,7 @@ async function main() {
         perkLoose = true;
         console.log('  endless perk resume-loose ' + c.m + ': ' + pvC.reason + ': ' + pvC.why + ' build ' + (t.build >>> 0) + ' depth ' + t.startDepth + '->' + t.endDepth + ' (chain ' + chainMax + ') -- perk build not verified, on to the chain rule (O922)');
       } else if (!pvC.ok) {   // Q314: the build / pick log every writer copies from the host -- rejected as before, nobody flagged
+        pactCount('forge', t);   // O1197-C watch (counting only; above the RUN.perkRej line, which test/endless-host-copied.js [8] anchors together with the ghWarn below it)
         RUN.perkRej = (RUN.perkRej | 0) + 1;
         ghWarn('match=' + c.m + ': endless perk REJECT (' + pvC.reason + ': ' + pvC.why + ') build ' + (t.build >>> 0) + ' depth ' + t.startDepth + '->' + t.endDepth + ' -- nobody flagged (Q314)');
         processed.add(c.m);
@@ -17735,6 +17755,7 @@ async function main() {
         }
       }
       if (perkLoose) RUN.perkResumeLoose = (RUN.perkResumeLoose | 0) + 1;   // O922: this session settles below
+      pactCount(perkLoose ? 'loose' : 'settled', t);   // O1197-C watch (counting only)
       // progress XP (2026-09-05): writers only, depth gain of THIS session; the pacing gate above already
       //   made the claimed gain cost real time, so the rate is bounded without a day cap.
       if (xpId) creditXpEndless(g, t, xp, changedXp, spSet);

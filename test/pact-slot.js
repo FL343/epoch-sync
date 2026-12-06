@@ -17,6 +17,10 @@
 //     notes its run, elpHold(false): review A -- its main() test is test/elp-gap-hold.js [3] / [4]); pruneSolo prunes; casual untouched.
 // [8] solo lane model: (a) / (b) in order, a run goes together; (c) ACCEPTED edge (review C): a segment first seen after its run went
 //     and the gate opened settles by the gap rule (part paid, only ever more).
+// [10] watch counter (FU10 + FU6 12-06, the opening watch; counting only): pactRec (code or signing record) + every call site of
+//     validate.js pactCount pinned (veto / held name the match: one line each, so a watch counts each match once), nothing else reads
+//     the counts, the log line comes before the summary path check; mutation: pactRec
+//     without the signing record -> red. The real job's counts: test/elp-gap-hold.js [3] (held / settled).
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
@@ -357,6 +361,36 @@ console.log('=== [9] seedcap: the signing segment capped with and without the co
   T('mutation: the old [].concat(...list) on the same backlog -> RangeError (call stack; red)', spreadThrew);
   const code9 = src.replace(/\/\/[^\n]*/g, '');   // comments may name the old form
   T('seedcap.js spreads no per-group list into a call (no concat(...); the only push(...) are the two linesFor ones, <= 2 lines each)', !/concat\(\.\.\./.test(code9) && (code9.match(/push\(\.\.\./g) || []).length === 2);
+}
+
+console.log('=== [10] watch counter (FU10 + FU6 12-06): counting only ===');
+{
+  eq('pactRec: code only / declined S 4 only / both / neither / null', [perks.pactRec({ build: (4 << 27) >>> 0, picksHi: 0 }), perks.pactRec({ build: 5, picksHi: 4 << 28 }), perks.pactRec({ build: (13 << 27) >>> 0, picksHi: 1 << 28 }), perks.pactRec({ build: 0x7ffffff, picksHi: 0x0fffffff }), perks.pactRec(null)], [true, true, true, false, false]);
+  const V = fs.readFileSync(path.join(ROOT, 'validate.js'), 'utf8');
+  const sites = [
+    ['solo veto', /RUN\.seedcapVeto = \(RUN\.seedcapVeto \| 0\) \+ 1;\n      pactCount\('veto', f, m\);/],
+    ['solo held', /    if \(pv\.reason === 'perk_wait'\) pactCount\('held', f, m\);[^\n]*\n    if \(pv\.reason === 'perk_wait' && perks\.pactHold\(/],
+    ['solo forge / chain', /      RUN\.perkRej = \(RUN\.perkRej \| 0\) \+ 1;\n      pactCount\(pv\.reason === 'perk_chain' \? 'chain' : 'forge', f\);/],
+    ['solo settled', /    pactCount\('settled', f\);[^\n]*\n    console\.log\('  ' \+ laneTag \+ ' settle '/],
+    ['main-path veto (team endless lanes)', /try \{ if \(isEndlessMt\(matchType\)\) pactCount\('veto', endlessTail\(g\[0\]\.d\), c\.m\); \} catch \(e\) \{\}/],
+    ['team competitive held', /        if \(pvT\.reason === 'perk_wait'\) pactCount\('held', f, c\.m\);/],
+    ['team competitive forge / chain', /pactCount\(pvT\.reason === 'perk_chain' \? 'chain' : 'forge', f\);/],
+    ['team competitive settled', /        pactCount\('settled', f\);[^\n]*\n        processed\.add\(c\.m\); settledEndlessComp\+\+;/],
+    ['casual co-op forge (above RUN.perkRej: endless-host-copied [8] anchors RUN.perkRej + the ghWarn as one two-line block)', /        pactCount\('forge', t\);[^\n]*\n        RUN\.perkRej = \(RUN\.perkRej \| 0\) \+ 1;\n        ghWarn\('match=' \+ c\.m \+ ': endless perk REJECT/],
+    ['casual co-op settled / resume-loose', /pactCount\(perkLoose \? 'loose' : 'settled', t\);/],
+  ];
+  for (const [n, re] of sites) T('call site: ' + n, re.test(V));
+  eq('pactCount: 10 call sites + its definition', (V.match(/pactCount\(/g) || []).length, 11);
+  T('nothing reads the counts but the log line and the summary row (pactW_ only in pactCount / pactWatchLine / the summary)', (V.match(/pactW_/g) || []).length === 3);
+  T('pactCount only adds to RUN (and, given a match key, logs it -- veto / held only)', /function pactCount\(kind, f, m\) \{ if \(perks\.pactRec\(f\)\) \{ const k = 'pactW_' \+ kind; RUN\[k\] = \(RUN\[k\] \| 0\) \+ 1; if \(m != null\) console\.log\('  contract-slot ' \+ kind \+ ' match=' \+ m \+ ' \(O1197-C watch\)'\); \} \}/.test(V)
+    && (V.match(/pactCount\('(veto|held)', (?:f|endlessTail\(g\[0\]\.d\)), (m|c\.m)\)/g) || []).length === 4 && !/pactCount\('(forge|chain|settled|loose)'[^;]*, (m|c\.m)\)/.test(V) && !/pactCount\(pv[CT]?\.reason[^;]*, (m|c\.m)\)/.test(V));
+  T('the log line is printed before the summary path check (the step summary is not in the job log)', /function writeRunSummary\(\) \{\n  \{ const l = pactWatchLine\(\); if \(l\) console\.log\(l\); \}/.test(V));
+  // mutation: pactRec without the signing record -> a declined run (S 4, no contract code) is missed (the first eq above goes red)
+  const PS = fs.readFileSync(path.join(ROOT, 'perks.js'), 'utf8');
+  const recLine = 'function pactRec(f) { return !!f && (((((f.build >>> 0) >>> 27) & 31) !== 0) || ((((f.picksHi | 0) >>> 28) & 0xf) !== 0)); }';
+  T('mutation anchor: pactRec is that one line', PS.split(recLine).length === 2);
+  const mut = new Function('return ' + recLine.replace(' || ((((f.picksHi | 0) >>> 28) & 0xf) !== 0)', '').replace('function pactRec(f) {', '(function (f) {') + ')')();
+  T('mutation: pactRec without the signing record -> a declined run (S 4) is missed (red)', mut({ build: 5, picksHi: 4 << 28 }) === false && mut({ build: (4 << 27) >>> 0 }) === true);
 }
 
 console.log(failN ? ('=== FAIL -- ' + failN + ' fail (pact-slot) ===') : '=== PASS -- 0 fail (pact-slot) ===');

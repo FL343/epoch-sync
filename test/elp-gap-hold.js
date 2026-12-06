@@ -487,6 +487,10 @@ function judge(tree, which) {
       const ctl = playT(pactSteps(open, open)), r = playT(pactSteps(tree, open)), ctlEnd = snap(ctl[ctl.length - 1], RS_P);
       o.pact = { codes: codes(r) + '/' + codes(ctl), held: /contract slot before the competitive gate/.test(r[6].out), at24: snap(r[7], RS_P), hold24: holdOf(r[7]).indexOf(runIdOf(RS_P)) >= 0,
         end: snap(r[r.length - 1], RS_P), ctl: ctlEnd };
+      // O1197-C watch counter (FU10 + FU6 12-06): the job's per-run line, summed over the runs (counting only)
+      const W = (rr) => rr.map((x) => /contract-slot records \(O1197-C watch\): forge (\d+) \/ chain (\d+) \/ veto (\d+) \/ held (\d+) \/ settled (\d+) \/ loose (\d+)/.exec(x.out)).filter(Boolean).reduce((a, m) => a.map((v, i) => v + Number(m[i + 1])), [0, 0, 0, 0, 0, 0]);
+      o.pact.watch = W(r); o.pact.watchCtl = W(ctl);
+      o.pact.heldLines = r.map((x) => (x.out.match(/  contract-slot held match=\S+ \(O1197-C watch\)/g) || []).length); o.pact.heldLinesCtl = ctl.reduce((a, x) => a + (x.out.match(/contract-slot held match=/g) || []).length, 0);
       o.pact.ok = o.pact.held && !!o.pact.at24 && !o.pact.at24.settled && !!ctlEnd && ctlEnd.settled === 2 && ctlEnd.depth === 20 && ctlEnd.d > 0 && !!o.pact.end && o.pact.end.settled === 2 &&
         o.pact.end.depth === 20 && o.pact.end.d === ctlEnd.d && o.pact.end.T === ctlEnd.T;
     } finally { fs.rmSync(open, { recursive: true, force: true }); }
@@ -507,6 +511,7 @@ T('[3] a segment deferred by pacing over the idle instant holds the run; it then
 T('[3] a segment left pending (the CP board missing) over the idle instant holds the run; it then settles at 10', /^0+$/.test(J.board.codes) && J.board.ok, js(J.board));
 T('[3] a deferral that ended (pacing, then settled) leaves no hold: the newer run gives the run up at 10 as before -- once its grace passed (second draft), not in the pass that first saw it', /^0+$/.test(J.ended.codes) && J.ended.ok, js(J.ended));
 T('[3] O1197-C: a signed competitive run held by the season gate 25 h (over the idle instant) is not settled at its chain head meanwhile (noted); the gate opens: it settles at 20 (passing its line) exactly as with the gate open from the start (rules-season review A)', /^[0/]+$/.test(J.pact.codes) && J.pact.held && J.pact.hold24 && J.pact.ok, js(J.pact));
+T('[3] O1197-C watch counter (counting only): the gated run counts its contract segment held (>= 1) then settled (>= 1), nothing forged / chained / vetoed / loose; gate open from the start: never held, settled (>= 1)', !!J.pact && !!J.pact.watch && J.pact.watch[3] >= 1 && J.pact.watch[4] >= 1 && J.pact.watch[0] + J.pact.watch[1] + J.pact.watch[2] + J.pact.watch[5] === 0 && J.pact.watchCtl[3] === 0 && J.pact.watchCtl[4] >= 1 && J.pact.heldLines.reduce((a, b) => a + b, 0) === J.pact.watch[3] && J.pact.heldLinesCtl === 0, JSON.stringify(J.pact && [J.pact.watch, J.pact.watchCtl, J.pact.heldLines]));
 T('[3] a resume whose save point never came: held inside the gap window and RATING.HOLD_MS after, then the run settles at its head 5 as before', /^0+$/.test(J.orphan.codes) && J.orphan.ok, js(J.orphan));
 
 // ---- [4] mutations ----
