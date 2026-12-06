@@ -5519,6 +5519,7 @@ function writeRunSummary() {
       '| points rows read without the last write of this job, that write taken instead ([stale-read], O481) | ' + s('staleRead', 0) + ' |',
       '| XP / CP rows read behind the last write of this job, that write taken instead ([stale-read], O1220) | ' + s('staleXp', 0) + ' / ' + s('staleCp', 0) + ' |',
       '| endless best rows read behind the last write of this job, that write taken instead ([stale-read] endless, O1224) | ' + s('staleEb', 0) + ' |',
+      '| campaign ladder rows (campaign endless / story, couch classic duo) read behind the last write of this job, that write taken instead ([stale-read], O1224) | ' + s('staleLane', 0) + ' |',
       '| XP / CP rows missing from a complete bulk read, found by the player\'s own read ([missed-row], O1220; off unless ROW_MISS_READ=1) / such reads that failed | ' + s('rowMissXp', 0) + ' / ' + s('rowMissCp', 0) + ' / ' + s('rowMissFail', 0) + ' |',
       '| give-back list (GIVEBACK_FILE, O1220): rows paid this run / waiting; paid so far / listed | ' + s('giveback', '0 / 0') + '; ' + s('givebackDone', '0 / 0') + ' |',
       '| settle XP / CP writes that failed, waiting for a later run / waiting writes that landed (Q318) | ' + s('rowQueued', 0) + ' / ' + s('rowRetried', 0) + ' |',
@@ -11614,8 +11615,40 @@ function saveCe(st, nowMs) {
     for (const k of Object.keys(s0.settled)) if (nowMs - (s0.settled[k] | 0) * 60000 > CE_SETTLED_TTL_MS) delete s0.settled[k];
     for (const k of Object.keys(s0.runs)) if (nowMs - ((s0.runs[k] && s0.runs[k].t) | 0) * 60000 > CE_SETTLED_TTL_MS) delete s0.runs[k];
     s0.rejects = campaignEndless.pruneRejects(s0.rejects, Math.floor(nowMs / 3600000));
+    laneLastPrune(s0, nowMs);   // O1224
   }
+  laneLastPrune(st, nowMs);   // O1224
   try { writeStateFile(CAMPAIGN_ENDLESS_FILE, JSON.stringify(st, null, 0)); } catch (e) { ghWarn('write ' + CAMPAIGN_ENDLESS_FILE + ' failed: ' + (e && e.message)); }
+}
+// O1224 (2026-12-06): the campaign endless / story ladders (d1..d3) and the couch classic duo ladder (rfduo) write a record's score
+//   only above the row they read -- a read behind this job's last write of the player (two records of his settled in consecutive
+//   runs, the second worse than the first and better than the copy) wrote the worse one over the better. Each lane's state keeps
+//   his last landed write per ladder (lw = { 'pid|ce1' / 'pid|cs2' / 'pid|rf': { v, t } }, EB_LAST_HOLD_MS); the row read below it
+//   (or none) gives way to it for the lane's comparison -- the bar only, nothing is written from it. test/stale-campaign-read.js
+function laneLastKeep(st, key, v, nowMs) {
+  if (!(EB_LAST_HOLD_MS > 0) || !st) return;
+  st.lw = (st.lw && typeof st.lw === 'object' && !Array.isArray(st.lw)) ? st.lw : {};
+  st.lw[key] = { v: v | 0, t: nowMs };
+}
+// the box rows' owners (ents) whose kept write on this ladder (tag) is above the row read into best: the kept value is their row
+function laneLastLay(st, best, ents, tag, nowMs, label) {
+  const lw = st && st.lw;
+  if (!lw || typeof lw !== 'object') return 0;
+  let n = 0;
+  for (const e of ents || []) {
+    const sid = String(e.steamID), l = lw[pid(sid) + '|' + tag];
+    if (!ebLastLive(l, nowMs) || (best[sid] != null && best[sid] >= (l.v | 0))) continue;
+    console.log('  [stale-read] ' + label + ' ' + plog(sid) + ': read ' + (best[sid] == null ? 'no row' : best[sid]) + ' without the last write of this job (' + (l.v | 0) + ') -> that write is his row (O1224)');
+    best[sid] = l.v | 0; n++;
+    RUN.staleLane = (RUN.staleLane | 0) + 1;
+  }
+  return n;
+}
+function laneLastPrune(st, nowMs) {
+  if (!st || st.lw == null) return;
+  if (typeof st.lw !== 'object' || Array.isArray(st.lw)) { delete st.lw; return; }
+  for (const k of Object.keys(st.lw)) if (!ebLastLive(st.lw[k], nowMs)) delete st.lw[k];
+  if (!Object.keys(st.lw).length) delete st.lw;
 }
 // Ops mail (Resend; same env as the seedcap alert). Not shared with seedcap.js: that module requires this one, so a top-level
 //   import here would be circular. Unconfigured -> false (decision stays pending, retried next run).
@@ -11651,6 +11684,7 @@ function saveRfduo(st, nowMs) {
   for (const k of Object.keys(st.settled)) if (nowMs - (st.settled[k] | 0) * 60000 > CE_SETTLED_TTL_MS) delete st.settled[k];
   for (const k of Object.keys(st.forks)) if (nowMs - ((st.forks[k] && st.forks[k].t) | 0) * 60000 > CE_SETTLED_TTL_MS) delete st.forks[k];
   st.rejects = rfduo.pruneRejects(st.rejects, Math.floor(nowMs / 3600000));
+  laneLastPrune(st, nowMs);   // O1224
   try { writeStateFile(RFDUO_FILE, JSON.stringify(st, null, 0)); } catch (e) { ghWarn('write ' + RFDUO_FILE + ' failed: ' + (e && e.message)); }
 }
 const REDEEM_MAGIC = 0xCE, GRANT_MAGIC = 0xCF, GRANT_VER = 1;
@@ -15512,6 +15546,7 @@ async function main() {
         const lb = await readBoardAll(lbId, 'campaign endless ladder d' + dif);
         const best = {};
         for (const e of lb.ents) best[String(e.steamID)] = e.score | 0;
+        laneLastLay(st, best, box.ents, 'ce' + dif, nowMs, 'campaign endless ladder d' + dif);   // O1224: his last landed write over a row read behind it
         for (const e of box.ents) {
           const sid = String(e.steamID);
           const d = decodeDetails(e.detailData);
@@ -15544,7 +15579,7 @@ async function main() {
           const w = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: lbId, steamid: sid, score: f.score | 0, scoremethod: 'ForceUpdate', format: 'json' }, ce.ladderDetails(f));
           const wOk = w.ok && !(w.json && w.json.result && w.json.result.result && w.json.result.result !== 1);
           if (!wOk) { ghWarn('campaign endless ladder write failed ' + plog(sid) + ': HTTP ' + w.status + ' (deferred)'); if (sig) delete st.settled[sig]; continue; }
-          best[sid] = f.score | 0; nUp++;
+          best[sid] = f.score | 0; nUp++; laneLastKeep(st, pid(sid) + '|' + 'ce' + dif, f.score, nowMs);   // O1224
           console.log('  campaign endless d' + dif + ' ' + plog(sid) + ': best ' + f.score + ' (passes ' + f.passes + ', key ' + f.keyName + (plan.flags.length ? ', signal ' + plan.flags.join('+') : '') + ')');
         }
       }
@@ -15597,6 +15632,7 @@ async function main() {
         const lb = await readBoardAll(lbId, 'campaign story ladder d' + dif);
         const best = {};
         for (const e of lb.ents) best[String(e.steamID)] = e.score | 0;
+        laneLastLay(sst, best, box.ents, 'cs' + dif, nowMs, 'campaign story ladder d' + dif);   // O1224: his last landed write over a row read behind it
         for (const e of box.ents) {
           const sid = String(e.steamID);
           const d = decodeDetails(e.detailData);
@@ -15627,7 +15663,7 @@ async function main() {
           const w = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: lbId, steamid: sid, score: f.score | 0, scoremethod: 'ForceUpdate', format: 'json' }, cs.storyLadderDetails(f));
           const wOk = w.ok && !(w.json && w.json.result && w.json.result.result && w.json.result.result !== 1);
           if (!wOk) { ghWarn('campaign story ladder write failed ' + plog(sid) + ': HTTP ' + w.status + ' (deferred)'); if (sig) delete sst.settled[sig]; if (rp.first) delete sst.runs[rp.key]; continue; }
-          best[sid] = f.score | 0; nUp++;
+          best[sid] = f.score | 0; nUp++; laneLastKeep(sst, pid(sid) + '|' + 'cs' + dif, f.score, nowMs);   // O1224
           console.log('  campaign story d' + dif + ' ' + plog(sid) + ': best ' + f.score + ' (key ' + f.keyName + ', fails ' + f.fails + (plan.flags.length ? ', signal ' + plan.flags.join('+') : '') + ')');
         }
       }
@@ -15679,6 +15715,7 @@ async function main() {
         const lb = box.ents.length ? await readBoardAll(lbId, 'rfduo ladder') : { ents: [] };
         const best = {};
         for (const e of lb.ents) best[String(e.steamID)] = e.score | 0;
+        laneLastLay(st, best, box.ents, 'rf', nowMs, 'rfduo ladder');   // O1224: his last landed write over a row read behind it
         for (const e of box.ents) {
           const sid = String(e.steamID);
           const d = decodeDetails(e.detailData);
@@ -15710,7 +15747,7 @@ async function main() {
           const w = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: lbId, steamid: sid, score: f.score | 0, scoremethod: 'ForceUpdate', format: 'json' }, rf.ladderDetails(f));
           const wOk = w.ok && !(w.json && w.json.result && w.json.result.result && w.json.result.result !== 1);
           if (!wOk) { ghWarn('rfduo ladder write failed ' + plog(sid) + ': HTTP ' + w.status + ' (deferred)'); delete st.settled[sig]; continue; }
-          best[sid] = f.score | 0; nUp++;
+          best[sid] = f.score | 0; nUp++; laneLastKeep(st, pid(sid) + '|' + 'rf', f.score, nowMs);   // O1224
           console.log('  rfduo ' + plog(sid) + ': best ' + f.score + ' (passes ' + f.passes + ', key ' + f.keyName + ', end ' + f.endWhy + ')');
         }
       }
@@ -19921,3 +19958,4 @@ Object.assign(module.exports, { ratingBanFilter });   // O827 a fully banned acc
 Object.assign(module.exports, { PASS_ON, PASS_XP_FILE, PASS_APPID, PASS_DAY_CAP, PASS_GONE_RETRY_MS, passPlan, passBoardName, passSeatsOfRec, passSeatsOf, passLoneShape, passCredit, passCreditMatch, passPrivateOf, passCreditPrivate, creditXpPrivateWith, loadPass, savePass });   // O1014 the friend's pass (test/pass-xp.js)
 Object.assign(module.exports, { GRANT_FLOOR_FILE, loadGrantFloor, grantMaskFrom });   // O1152 H3 piece A: the grant floor (test/grant-floor.js)
 Object.assign(module.exports, { EB_LAST_HOLD_MS, ebLastLive });   // O1224 the endless bests' last write against a lagging read (test/stale-endless-read.js)
+Object.assign(module.exports, { laneLastKeep, laneLastLay, laneLastPrune });   // O1224 the campaign ladders' last write against a lagging read (test/stale-campaign-read.js)
