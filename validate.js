@@ -15949,14 +15949,30 @@ async function main() {
       const targets = Array.from(new Set(h.fresh.map(f => f.target)));
       const p = chatMute.plan(st, boardRows, targets, CHAT_KEYS.of, nowUnixMin);
       let nW = 0, nD = 0;
+      // O1224: the ops tool writes manual mutes on this board too; a bulk read from a copy behind such a write planned a shorter
+      //   automatic mute over it, or the delete of a row just renewed. His own row is read again right before each write / delete:
+      //   the same as the bulk read showed, or nothing is done for him this run (a failed read too: the next run plans again)
+      const bulkUntil = new Map(boardRows.map((r) => [r.sid, r.until]));
+      const muteSame = async (sid) => {
+        let e;
+        try { e = await readUserEntry(muteId, sid, 'chat mute (his row)'); }
+        catch (err) { RUN.muteHeld = (RUN.muteHeld | 0) + 1; console.log('chat-mute: ' + plog(sid) + ': his own row read failed -- left for the next run (O1224)'); return false; }
+        const now = e ? (e.score | 0) : null, was = bulkUntil.has(String(sid)) ? bulkUntil.get(String(sid)) : null;
+        if (now === was) return true;
+        RUN.muteHeld = (RUN.muteHeld | 0) + 1;
+        console.log('chat-mute: ' + plog(sid) + ': his row read again (' + (now == null ? 'none' : now) + ') is not the one the board read showed (' + (was == null ? 'none' : was) + ') -- left for the next run (O1224)');
+        return false;
+      };
       if (APPLY_MMR) {
         for (const w of p.writes) {
+          if (!(await muteSame(w.sid))) continue;   // O1224
           const r = await postForm('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: muteId, steamid: w.sid, score: w.until, scoremethod: 'ForceUpdate', format: 'json' });
           const okW = r.ok && !(r.json && r.json.result && r.json.result.result && r.json.result.result !== 1);
           if (okW) { st.auto[CHAT_KEYS.of(w.sid)] = w.until; nW++; console.log('chat-mute: auto mute ' + plog(w.sid) + ' until=' + w.until + ' (' + w.why + ')'); }
           else ghWarn('chat-mute: write failed ' + plog(w.sid) + ' HTTP ' + r.status);
         }
         for (const d of p.deletes) {
+          if (!(await muteSame(d.sid))) continue;   // O1224
           const r = await postForm('/ISteamLeaderboards/DeleteLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: muteId, steamid: d.sid, format: 'json' });
           if (r.ok) nD++; else ghWarn('chat-mute: delete failed ' + plog(d.sid) + ' HTTP ' + r.status);
         }
