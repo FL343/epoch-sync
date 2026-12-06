@@ -7284,6 +7284,28 @@ function saveSupporters(s) { try { writeStateFile(SUPPORTERS_FILE, JSON.stringif
 const CLASSIC_FILE = process.env.CLASSIC_FILE || 'classic.json';
 function loadClassic() { try { return JSON.parse(fs.readFileSync(CLASSIC_FILE, 'utf8')) || {}; } catch (e) { return {}; } }
 function saveClassic(s) { try { writeStateFile(CLASSIC_FILE, JSON.stringify(s, null, 0)); } catch (e) { ghWarn('write ' + CLASSIC_FILE + ' failed: ' + (e && e.message)); } }
+// O1152 H3 (piece A, 2026-12-03): the grant box's PERMANENT word as this job last knew it -- GRANT_FLOOR_FILE { pid: word 0 }.
+//   Every grant-box lane reads the whole board and writes a player's row back as [word 0, word 1] with its own bits added. A read
+//   is a copy of the board that can lag a write made minutes earlier (Steam's read lag after a write: 3 of 7 reads still old
+//   after minutes, measured 2026-11-30), and grantSeen remembers this run's writes only: a lane of the NEXT run reading such a
+//   copy wrote the player's row back without the bit just written (gone until its own lane wrote it again), and the redeem lane
+//   took a bit missing from the copy as not granted -- a second CP debit for the same item. The season rewards (H3) write a few
+//   thousand rows in an afternoon, so the lag stops being rare. The floor: every bit of word 0 this job wrote or read is kept;
+//   every lane ORs it into the row it writes and the redeem lane reads "granted" through it (grantMaskOf in main). Word 0 is the
+//   permanent part of the row (never revoked); word 1 (the classic crate's revocable bit) is not kept here. Main app only: every
+//   grant lane is hard-off under PT_MODE, so is this file (test/channel-workflows.js PT_OFF_LANES).
+const GRANT_FLOOR_FILE = process.env.GRANT_FLOOR_FILE || 'grant-floor.json';
+function loadGrantFloor() { try { const o = JSON.parse(fs.readFileSync(GRANT_FLOOR_FILE, 'utf8')); return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {}; } catch (e) { return {}; } }
+function saveGrantFloor(f) {
+  if (PT_MODE) return;
+  try { writeStateFile(GRANT_FLOOR_FILE, JSON.stringify(f, null, 0)); } catch (e) { ghWarn('write ' + GRANT_FLOOR_FILE + ' failed: ' + (e && e.message)); }
+}
+// pure: the mask a lane starts from -- word 0 = the row read | the floor | this run's earlier writes; word 1 = this run's write
+//   of it when there was one (the classic lane moved it), else the row read
+function grantMaskFrom(read, floorW0, seen) {
+  const r = Array.isArray(read) ? read : [0, 0], s = Array.isArray(seen) ? seen : null;
+  return [((r[0] | 0) | (floorW0 | 0) | (s ? (s[0] | 0) : 0)) | 0, (s ? (s[1] | 0) : (r[1] | 0)) | 0];
+}
 const SUPPORTER_WALL_LB = process.env.SUPPORTER_WALL_LB || supporters.SUPPORTER.WALL_LB;
 const SUPPORTER_OPTOUT_LB = process.env.SUPPORTER_OPTOUT_LB || supporters.SUPPORTER.OPTOUT_LB;
 // chat moderation lane state (HMAC keyed by the lane's own pseudonyms CHAT_KEYS, Q190; Q209: tokens per harvested row and per
@@ -15241,6 +15263,18 @@ async function main() {
   //   word 0 from here into its board read: the permanent bits only ever grow, and a read that lags a write made seconds
   //   earlier must not hand a stale word 0 back to the board.
   const grantSeen = {};
+  // O1152 H3 piece A: the grant floor (GRANT_FLOOR_FILE, see loadGrantFloor) -- across runs what grantSeen is within one.
+  //   grantMaskOf(sid, read): the mask a lane starts from for that player (grantMaskFrom: the row read | the floor | this run's
+  //   writes); grantNote(sid, mask): a row read or a write that landed -> its word 0 joins the floor; grantFloorSave() at the end
+  //   of a lane when anything joined.
+  const grantFloor = PT_MODE ? {} : loadGrantFloor();
+  let grantFloorDirty = false;
+  const grantMaskOf = (sid, read) => grantMaskFrom(read, grantFloor[pid(String(sid))] | 0, grantSeen[String(sid)]);
+  const grantNote = (sid, mask) => {
+    const k = pid(String(sid)), w0 = (Array.isArray(mask) ? mask[0] : 0) | 0, was = grantFloor[k] | 0;
+    if ((was | w0) !== was) { grantFloor[k] = (was | w0) | 0; grantFloorDirty = true; }
+  };
+  const grantFloorSave = () => { if (grantFloorDirty) { saveGrantFloor(grantFloor); grantFloorDirty = false; } };
   const processRedeems = async (cpVals) => {
     // playtest channel: the redeem/entitlement surface does not exist (lock layer 3) and this
     // resolver would otherwise CREATE its boards via find-or-create -- hard-disabled first.
@@ -15284,11 +15318,11 @@ async function main() {
       const grantedBy = {};
       for (const e of gb.ents) {
         const m = decodeGrantMask(decodeDetails(e.detailData));
-        if (m) grantedBy[String(e.steamID)] = m;
+        if (m) { grantedBy[String(e.steamID)] = m; grantNote(e.steamID, m); }
       }
       let nBits = 0, nPlayers = 0;
       for (const w of wants) {
-        const granted = grantedBy[w.sid] || [0, 0];
+        const granted = grantMaskOf(w.sid, grantedBy[w.sid]);   // O1152 H3 piece A: a bit the floor holds is granted (no second debit off a lagging copy)
         let anyNew = false;
         for (let bit = 0; bit < GRANT_WORDS * 32; bit++) {
           if (grantBit(w.want, bit) && !grantBit(granted, bit) && REDEEM_CATALOG[bit]) { anyNew = true; break; }
@@ -15316,7 +15350,7 @@ async function main() {
         const gw = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: gtLb.id || gtLb.ID, steamid: w.sid, score: popcountWords(newMask), scoremethod: 'ForceUpdate', format: 'json' }, det);
         const gOk = gw.ok && !(gw.json && gw.json.result && gw.json.result.result && gw.json.result.result !== 1);
         if (!gOk) { ghWarn('grant write failed ' + plog(w.sid) + ': HTTP ' + gw.status + ' (deferred, no debit)'); continue; }
-        grantedBy[w.sid] = newMask; grantSeen[w.sid] = newMask;
+        grantedBy[w.sid] = newMask; grantSeen[w.sid] = newMask; grantNote(w.sid, newMask);
         nBits += plan.bits.length; nPlayers++;
         rowAhead('cw', w.sid, plan.balance);   // Q318: a waiting settle CP write moves to the balance this debit leaves, on disk ahead of it
         const dw = await postForm('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: cpIdF, steamid: w.sid, score: plan.balance, scoremethod: 'ForceUpdate', format: 'json' });
@@ -15327,6 +15361,7 @@ async function main() {
       }
       if (nPlayers) { RUN.redeems = nPlayers + 'p/' + nBits + 'b'; console.log('redeems: ' + nBits + ' bits across ' + nPlayers + ' players'); }
     } catch (e) { ghWarn('redeem channel failed: ' + (e && e.message)); }
+    grantFloorSave();
   };
   // O159 knife-7d: campaign clear attestation -> exclusive cosmetics. The guard sidecar wrote a signed record
   //   (campaign.js layout) to CAMPAIGN_LB; verify (registered build key, owner binding, internal tier proof)
@@ -15348,14 +15383,14 @@ async function main() {
       const allowDevKey = /_test$/.test(CAMPAIGN_LB);
       const gb = await readBoardAll(gtId, 'grant box');
       const grantedBy = {};
-      for (const e of gb.ents) { const m = decodeGrantMask(decodeDetails(e.detailData)); if (m) grantedBy[String(e.steamID)] = m; }
+      for (const e of gb.ents) { const m = decodeGrantMask(decodeDetails(e.detailData)); if (m) { grantedBy[String(e.steamID)] = m; grantNote(e.steamID, m); } }
       let nBits = 0, nPlayers = 0, nPend = 0, nRej = 0, nHeld = 0;
       for (const e of cb.ents) {
         const sid = String(e.steamID);
         const v = campaign.verifyCampaignRecord(decodeDetails(e.detailData), pubTable);
         const plan = campaign.campaignGrantPlan(v, { owner: sid, allowDevKey });
         if (!plan.bits.length) { if (plan.pending) { if (keyHeld(plan.reason)) nHeld++; else nPend++; } else { nRej++; console.log('  campaign ' + plog(sid) + ': rejected (' + plan.reason + ')'); } continue; }
-        const granted = grantedBy[sid] || [0, 0];
+        const granted = grantMaskOf(sid, grantedBy[sid]);   // O1152 H3 piece A: + the floor (never writes back a lagging copy's word 0)
         const newBits = plan.bits.filter(b => !grantBit(granted, b));
         if (!newBits.length) continue;
         if (!APPLY_MMR) { console.log('  campaign ' + plog(sid) + ': dry-run, would grant bits [' + newBits.join(' ') + ']'); continue; }
@@ -15366,7 +15401,7 @@ async function main() {
         const gw = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: gtId, steamid: sid, score: popcountWords(newMask), scoremethod: 'ForceUpdate', format: 'json' }, det);
         const gOk = gw.ok && !(gw.json && gw.json.result && gw.json.result.result && gw.json.result.result !== 1);
         if (!gOk) { ghWarn('campaign grant write failed ' + plog(sid) + ': HTTP ' + gw.status + ' (deferred)'); continue; }
-        grantedBy[sid] = newMask; grantSeen[sid] = newMask;
+        grantedBy[sid] = newMask; grantSeen[sid] = newMask; grantNote(sid, newMask);
         nBits += newBits.length; nPlayers++;
         console.log('  campaign ' + plog(sid) + ': granted bits [' + newBits.join(' ') + '] tier=' + v.fields.tierBits + ' lastU=' + v.fields.lastU + ' credited=' + v.fields.credited + ' key=' + v.fields.keyName);
       }
@@ -15374,6 +15409,7 @@ async function main() {
       //   shows up here every run, so it would drown the solo lane's summary row)
       if (nPlayers || nPend || nRej || nHeld) { RUN.campaign = nPlayers + 'p/' + nBits + 'b' + (nPend ? '/' + nPend + 'pend' : '') + (nHeld ? '/' + nHeld + 'held' : '') + (nRej ? '/' + nRej + 'rej' : ''); console.log('campaign grants: ' + nBits + ' bits across ' + nPlayers + ' players (pending ' + nPend + ', key-held ' + nHeld + ', rejected ' + nRej + ')'); }
     } catch (e) { ghWarn('campaign channel failed: ' + (e && e.message)); }
+    grantFloorSave();
   };
   // Campaign endless (Gold Rush) lane: per-difficulty box -> verify + boundary plan (campaign-endless.js) -> best-only ladder;
   //   rejected records -> permanent offense ledger + hourly histogram (mass-anomaly mail). Same signature never settles twice.
@@ -15661,7 +15697,7 @@ async function main() {
         const optOut = new Set();
         if (optId) { const ob = await readBoardAll(optId, 'supporter opt-out'); for (const e of ob.ents) if ((e.score | 0) === 1) optOut.add(String(e.steamID)); }
         const grantedBy = {};
-        if (gtId) { const gb = await readBoardAll(gtId, 'grant box'); for (const e of gb.ents) { const m = decodeGrantMask(decodeDetails(e.detailData)); if (m) grantedBy[String(e.steamID)] = m; } }
+        if (gtId) { const gb = await readBoardAll(gtId, 'grant box'); for (const e of gb.ents) { const m = decodeGrantMask(decodeDetails(e.detailData)); if (m) { grantedBy[String(e.steamID)] = m; grantNote(e.steamID, m); } } }
         let nWall = 0, nDel = 0, nGrant = 0;
         for (const sid of owners) {
           const e = st[pid(sid)];
@@ -15677,7 +15713,7 @@ async function main() {
             }
           }
           if (gtId && APPLY_MMR) {
-            const granted = grantedBy[String(sid)] || [0, 0];
+            const granted = grantMaskOf(sid, grantedBy[String(sid)]);   // O1152 H3 piece A: + the floor
             if (!grantBit(granted, S.GRANT_BIT)) {
               const newMask = granted.slice();
               while (newMask.length < GRANT_WORDS) newMask.push(0);
@@ -15685,7 +15721,7 @@ async function main() {
               const det = [(GRANT_MAGIC | (GRANT_VER << 8)) | 0, Math.floor(nowMs / 60000) | 0, newMask[0] | 0, newMask[1] | 0];
               const gw = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: gtId, steamid: sid, score: popcountWords(newMask), scoremethod: 'ForceUpdate', format: 'json' }, det);
               const gOk = gw.ok && !(gw.json && gw.json.result && gw.json.result.result && gw.json.result.result !== 1);
-              if (gOk) { grantedBy[String(sid)] = newMask; grantSeen[String(sid)] = newMask; nGrant++; } else ghWarn('supporter grant write failed ' + plog(sid) + ': HTTP ' + gw.status + ' (deferred)');
+              if (gOk) { grantedBy[String(sid)] = newMask; grantSeen[String(sid)] = newMask; grantNote(sid, newMask); nGrant++; } else ghWarn('supporter grant write failed ' + plog(sid) + ': HTTP ' + gw.status + ' (deferred)');
             }
           }
         }
@@ -15697,6 +15733,7 @@ async function main() {
       }
       saveSupporters(st);
     } catch (e) { ghWarn('supporter channel failed: ' + (e && e.message)); }
+    grantFloorSave();
     return spSet;
   };
   // Classic loyalty crate (classic.js header): probe the older game's license for known players (writers of this run
@@ -15735,15 +15772,15 @@ async function main() {
         const gb = await readBoardAll(gtId, 'grant box (classic)');
         if (!gb.complete) ghWarn('classic: grant box read incomplete -> players missing from the read wait for the next run');
         const onBoard = {};
-        for (const e of gb.ents) { const m = decodeGrantMask(decodeDetails(e.detailData)); if (m) onBoard[String(e.steamID)] = m; }
+        for (const e of gb.ents) { const m = decodeGrantMask(decodeDetails(e.detailData)); if (m) { onBoard[String(e.steamID)] = m; grantNote(e.steamID, m); } }
         let budget = C.MAX_WRITES_PER_RUN;
         for (const sid of cands) {
           const e = st[pid(sid)];
           if (!e) continue;
           if (e.o) nOwn++;
           if (!gb.complete && !onBoard[sid]) continue;   // row may sit on a page we did not get: never write over a mask we have not seen
-          const b0 = onBoard[sid] || [0, 0], seen = grantSeen[sid] || [0, 0];
-          const merged = [(b0[0] | seen[0]) | 0, b0[1] | 0];
+          const b0 = onBoard[sid] || [0, 0];
+          const merged = [grantMaskOf(sid, b0)[0] | 0, b0[1] | 0];   // O1152 H3 piece A: word 0 = the read | this run's writes | the floor
           const newMask = classicOwners.maskPlan(merged, !!e.o);
           if (!newMask || budget <= 0) continue;
           budget--;
@@ -15751,7 +15788,7 @@ async function main() {
           const det = [(GRANT_MAGIC | (GRANT_VER << 8)) | 0, Math.floor(nowMs / 60000) | 0, newMask[0] | 0, newMask[1] | 0];
           const gw = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: gtId, steamid: sid, score: popcountWords(newMask), scoremethod: 'ForceUpdate', format: 'json' }, det);
           const gOk = gw.ok && !(gw.json && gw.json.result && gw.json.result.result && gw.json.result.result !== 1);
-          if (gOk) { grantSeen[sid] = newMask; if (e.o) nSet++; else nClear++; } else { nFail++; ghWarn('classic grant write failed ' + plog(sid) + ': HTTP ' + gw.status + ' (deferred)'); }
+          if (gOk) { grantSeen[sid] = newMask; grantNote(sid, newMask); if (e.o) nSet++; else nClear++; } else { nFail++; ghWarn('classic grant write failed ' + plog(sid) + ': HTTP ' + gw.status + ' (deferred)'); }
         }
       }
       if (plan.length || nSet || nClear) {
@@ -15760,6 +15797,7 @@ async function main() {
       }
       saveClassic(st);
     } catch (e) { ghWarn('classic owner lane failed: ' + (e && e.message)); }
+    grantFloorSave();
   };
   // ---- chat moderation lane (public channel, knife 3.13c): harvest report snapshots -> automatic mutes + expiry sweep + private digest ----
   //   Rides every tick (idempotent: reporter watermark + per-window auto memory); boards are per app id (this job's APPID) so the
@@ -19807,3 +19845,4 @@ Object.assign(module.exports, { GONE_RETRY_MS, goneHolds, PENDING_W_MAX_MS, PEND
 Object.assign(module.exports, { coopResumePerkLoose, PERK_SHAPE_WHY });   // O922 casual co-op resume tolerance (test/coop-resume-perk-loose.js)
 Object.assign(module.exports, { ratingBanFilter });   // O827 a fully banned account keeps no row on the endless points board (test/rating-ban-rows.js)
 Object.assign(module.exports, { PASS_ON, PASS_XP_FILE, PASS_APPID, PASS_DAY_CAP, PASS_GONE_RETRY_MS, passPlan, passBoardName, passSeatsOfRec, passSeatsOf, passLoneShape, passCredit, passCreditMatch, passPrivateOf, passCreditPrivate, creditXpPrivateWith, loadPass, savePass });   // O1014 the friend's pass (test/pass-xp.js)
+Object.assign(module.exports, { GRANT_FLOOR_FILE, loadGrantFloor, grantMaskFrom });   // O1152 H3 piece A: the grant floor (test/grant-floor.js)

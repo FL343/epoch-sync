@@ -143,6 +143,7 @@ console.log('-- reconcile twins --');
       CLASSIC_FILE: /const processClassicOwners = async \(xpMap, writers\) => \{\s*if \(PT_MODE\) return;/,   // classic loyalty crate: main app only
       PASS_XP_FILE: /const PASS_ON = !PT_MODE && /,   // O1014 the friend's pass: main app only (every pass line is behind PASS_ON)
       EVENT_PASS_FILE: /const EVT_ON = process\.env\.PT_MODE !== '1' && /,   // O1115 the event pass: main app only (every event line is behind EVT_ON)
+      GRANT_FLOOR_FILE: /function saveGrantFloor\(f\) \{\s*if \(PT_MODE\) return;/,   // O1152 H3 piece A: the grant floor (every grant lane is main app only)
     };
     const vjs = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
     const written = [...new Set(Array.from(vjs.matchAll(/writeStateFile\(([A-Z0-9_]+_FILE),/g), m => m[1]))].sort();
