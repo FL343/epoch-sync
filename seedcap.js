@@ -401,6 +401,10 @@ function linesFor(x, i, caps) {
   if (x.p && x.p.pactAlt) out.push(cliLineOf('a' + i, Object.assign({}, x.p, x.p.pactAlt), x.runSeed, caps));
   return out;
 }
+// every pending item's lines, flat. flatMap, never [].concat(...list): a spread passes one argument per item, and a backlog past
+//   ~100k groups (a fresh state, a core switch, a full re-audit) overflows the call stack -- found 2026-12-07 replaying the live
+//   shards (167460 auditable groups) on a scratch state; before the contract slot the primary run sent one line per item.
+function linesOfAll(pending, caps) { return pending.flatMap((x, i) => linesFor(x, i, caps)); }
 // fold each a<i> answer into m<i> (the larger cap wins) and drop the a<i> keys -- every caller then reads m<i> only
 function foldPactAlt(map) {
   for (const k of Object.keys(map || {})) {
@@ -1305,7 +1309,7 @@ function auditPending(pendingIn, ctx) {
   out.pending = pending;
   if (!pending.length) return out;
   const capsPrimary = { builds: cliSupportsBuilds(runPrimary), fee: cliSupportsFee(runPrimary), rv: cliSupportsRv(runPrimary), chars: cliSupportsChars(runPrimary) };
-  const res = runPrimary([].concat(...pending.map((x, i) => linesFor(x, i, capsPrimary))));   // O1197-C: + the no-contract variant of a signing segment
+  const res = runPrimary(linesOfAll(pending, capsPrimary));   // O1197-C: + the no-contract variant of a signing segment (flat, no spread)
   if (res.fail) return Object.assign(out, { fail: 'CLI run failed ' + res.fail });
   foldPactAlt(res.map);
   out.head = res.head;
@@ -1450,7 +1454,7 @@ async function main() {
 module.exports = { STARTS_FILE, seatOnlyRecs, LEGACY_AUDITED_KEEP, FOLD_MIN, SEEN_W, SEEN_W_MIN, SEEN_MAX_BYTES, seenToken, seenValid, knownAudit, auditLossOf, pruneAudits,
   coreFirstSeen, honestSince, observationOf, observedAlerts, SC_OBS_H, SC_OBS_N, pendingOfGroup, coreOfVerdict, coreStat, coreRate24, coreAlerts, standingT1, convictedFor, replayCandidates, applyReplay, headHashOf, coreHashOf,
   REPLAY_DAYS, REPLAY_MAX, CONVICTION_KEEP, SC_RATE_PERMIL, SC_RATE_MIN_OVER, CORE_HOURS_KEEP,
-  reversedFor, selectCores, resolveCores, mergeCaps, corePathOf, OVERLAP_GRACE_MS, OVERLAP_MAX_MS, cliSupportsRerolls, cliSupportsClassic, cliSupportsBuilds, cliSupportsFee, cliSupportsRv, cliSupportsChars, cliSupportsPact, needPact, pactAltOf, linesFor, foldPactAlt, charsOfGroup, charsTokOf, capParamsOf, cliLineOf, cliSupportsBuild, chainKey, chainStartBank, tailOf, coreForBuildNum, selfSeatsOf, pickAuditable, takeSkips, applyAudit, pruneState, readGroups, coresForNow, auditPending, runCli, loadState, saveState, SC_STATE_FILE, VETO_KEEP_MIN, CHAIN_LEGACY_KEEP_MIN, CHAIN_KEEP_MIN, offensePlanOf, writeOffense, mailDecision, sendAlertMail, alertMailText, rejectWindowsOf, OFFENSE_LB, OFFENSE_MAGIC, SC_MAIL_MIN_OVER, SC_MAIL_SUS_MIN };
+  reversedFor, selectCores, resolveCores, mergeCaps, corePathOf, OVERLAP_GRACE_MS, OVERLAP_MAX_MS, cliSupportsRerolls, cliSupportsClassic, cliSupportsBuilds, cliSupportsFee, cliSupportsRv, cliSupportsChars, cliSupportsPact, needPact, pactAltOf, linesFor, linesOfAll, foldPactAlt, charsOfGroup, charsTokOf, capParamsOf, cliLineOf, cliSupportsBuild, chainKey, chainStartBank, tailOf, coreForBuildNum, selfSeatsOf, pickAuditable, takeSkips, applyAudit, pruneState, readGroups, coresForNow, auditPending, runCli, loadState, saveState, SC_STATE_FILE, VETO_KEEP_MIN, CHAIN_LEGACY_KEEP_MIN, CHAIN_KEEP_MIN, offensePlanOf, writeOffense, mailDecision, sendAlertMail, alertMailText, rejectWindowsOf, OFFENSE_LB, OFFENSE_MAGIC, SC_MAIL_MIN_OVER, SC_MAIL_SUS_MIN };
 if (require.main === module) {
   main().catch(e => { console.log('::error::seedcap run failed: ' + (e && e.stack || e)); process.exit(1); });
 }

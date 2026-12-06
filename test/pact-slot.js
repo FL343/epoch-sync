@@ -325,8 +325,20 @@ console.log('=== [9] seedcap: the signing segment capped with and without the co
   T('mutation: the two answers not folded (the m line only) -> cap 1000 (red)', capOf(sc.linesFor, (m) => m) === 1000);
   eq('no signing record: one line, as before', sc.linesFor({ p: Object.assign({}, x.p, { pactAlt: null }), runSeed: r.runSeed }, 0, {}).length, 1);
   const src = fs.readFileSync(path.join(ROOT, 'seedcap.js'), 'utf8');
-  T('auditPending: the primary / overlap / exact runs all send linesFor and fold before reading m<i>', /const res = runPrimary\(\[\]\.concat\(\.\.\.pending\.map\(\(x, i\) => linesFor\(x, i, capsPrimary\)\)\)\);/.test(src) && /foldPactAlt\(res\.map\);/.test(src)
+  T('auditPending: the primary / overlap / exact runs all send linesFor and fold before reading m<i>', /const res = runPrimary\(linesOfAll\(pending, capsPrimary\)\);/.test(src) && /foldPactAlt\(res\.map\);/.test(src)
     && (src.match(/lines\.push\(\.\.\.linesFor\(x, i, caps\)\);/g) || []).length === 2 && /mergeCaps\(res\.map, foldPactAlt\(r2\.map\)\);/.test(src) && /foldPactAlt\(r3\.map\);/.test(src));
+  // a big backlog (2026-12-07: the live shards replayed on a scratch state = 167460 auditable groups; [].concat(...list) overflowed the
+  //   call stack, before the contract slot the primary run sent one line per item): the primary run's lines are flat, never spread
+  const caps9 = { builds: true, fee: true, rv: true };
+  const many = new Array(200000).fill(null).map((_, k) => ({ p: Object.assign({}, x.p, { pactAlt: k % 50 === 0 ? alt : null }), runSeed: r.runSeed }));
+  let all = null, threw = null;
+  try { all = sc.linesOfAll(many, caps9); } catch (e) { threw = String(e && e.message); }
+  eq('linesOfAll: 200000 pending groups (1 in 50 with the no-contract variant) -> 204000 lines, no throw', [threw, all && all.length], [null, 204000]);
+  let spreadThrew = false;
+  try { [].concat(...many.map((xx, k) => sc.linesFor(xx, k, caps9))); } catch (e) { spreadThrew = e instanceof RangeError; }
+  T('mutation: the old [].concat(...list) on the same backlog -> RangeError (call stack; red)', spreadThrew);
+  const code9 = src.replace(/\/\/[^\n]*/g, '');   // comments may name the old form
+  T('seedcap.js spreads no per-group list into a call (no concat(...); the only push(...) are the two linesFor ones, <= 2 lines each)', !/concat\(\.\.\./.test(code9) && (code9.match(/push\(\.\.\./g) || []).length === 2);
 }
 
 console.log(failN ? ('=== FAIL -- ' + failN + ' fail (pact-slot) ===') : '=== PASS -- 0 fail (pact-slot) ===');
