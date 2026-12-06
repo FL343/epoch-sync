@@ -32,6 +32,9 @@
 //         byte; EVT_OFF '' (the secret unset): the run of the switch on; '1\n' (a pasted newline): the stop all the same;
 //         'hold': no event write, every other write and state file as off, every row counted and waiting
 //       - in window, on, the process cut right after the first event row lands: the next run writes the same absolute rows
+//       - the event file alone lost (every other state file kept), the same four play again: their rows (60 on the board)
+//         not written, one "BEHIND THE BOARD" warning; a settling run SEED_GAP later writes board + new = 120 once
+//         ([M] the wait dropped: written at once in the lost-file run -- caught)
 //   [M] mutations: note() throwing inside its fence -> the settle the same as off (that is the point of the fence); the fence
 //       removed -> the settle differs (caught); run() throwing -> warned, the settle the same as off; the EVT_ON guards
 //       dropped -> the switch-off run writes the event board (caught); EVT_OFF not read -> the stopped run writes it (caught);
@@ -546,6 +549,53 @@ function stage4() {
     try {
       const cm = cutAfterCount(mu.path);
       T('[M] the count line taken away (counting left to the end of the run): the cut run\'s units are lost -- caught', J(cm.units) !== J(c.units) && QA.every((s) => cm.by(s).length === 0), J(cm.units));
+    } finally { mu.done(); }
+  }
+  {
+    // the event file alone lost over the real main() (FU6 2026-12-06, after O1220): a play settles and writes its rows; then only
+    //   event-pass.json goes missing and the same four play a second quick match -> their rows (60 each) are on event_box, this
+    //   state never had them: nothing written, one "BEHIND THE BOARD" warning; a settling run SEED_GAP later reads again and
+    //   writes board + new = 120 once. ROW_LAST_HOLD_MS 0: the runs hand the XP / CP boards the same rows (O1220's note)
+    const lostFile = (script) => {
+    const env0 = { TIERCUT_CARRIER_SID: CARRIER, EVT_PASS: '1', ROW_LAST_HOLD_MS: '0' };
+    const a = play(IN, { EVT_PASS: '1', ROW_LAST_HOLD_MS: '0' }, script);
+    const landed = {};
+    for (const r of a.rs) for (const x of H.setPosts(r, 70)) { const sid = (/steamid=([0-9]+)/.exec(x.body) || [])[1]; if (sid) landed[sid] = { steamID: sid, score: Number(/score=(-?[0-9]+)/.exec(x.body)[1]), details: H.postDetails(x.body) }; }
+    const boxOf = () => Object.values(landed);
+    const BOARDS2 = (recs) => H.shardBoards(recs, [{ id: PROGRESS, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] }, { id: 7, name: 'points', entries: [] },
+      { id: 8, name: 'cp_bank', entries: [] }, { id: 70, name: 'event_box', entries: boxOf() }, { id: 71, name: 'event_cfg', entries: [] }]);
+    const mk = (sids, key) => ({ S: sids.map((s, seat) => ({ sid: s, d: H.rec(0xB2, 1, key, seat, 0, false, sids, sids.map(() => 0)) })),
+      R: sids.map((s, seat) => ({ sid: s, d: H.rec(0xB1, 1, key, seat, seat + 1, seat === 0, sids, [6100, 5200, 4300, 3400]) })) });
+    const QC = [H.SID(7741), H.SID(7742), H.SID(7743), H.SID(7744)];
+    const m2 = mk(QA, 0x7745), m3 = mk(QC, 0x7746);
+    let state = Object.assign({}, a.last.state); delete state.EVENT_PASS_FILE;   // the event file alone lost; every other state file kept
+    const rs = [];
+    const step = (ms, recs, atMs) => { const r = H.runCron(BOARDS2(recs), H.advance(state, ms), Object.assign({}, env0, H.clockEnv((atMs - Date.now()) / 1000)), script || null, 'event-pass-lost'); rs.push(r); state = r.state; return r; };
+    const all1 = a.m.all;
+    step(7 * MIN, all1.concat(m2.S), IN);
+    const b2 = step(7 * MIN, all1.concat(m2.S, m2.R), IN);
+    step(7 * MIN, all1.concat(m2.S, m2.R), IN);
+    const stB = state.EVENT_PASS_FILE;
+    const later = IN + EV.SEED_GAP_MS + MIN, rsC = [];
+    const stepC = (ms, recs) => { const r = step(ms, recs, later); rsC.push(r); return r; };
+    stepC(0, all1.concat(m2.S, m2.R, m3.S));
+    stepC(7 * MIN, all1.concat(m2.S, m2.R, m3.S, m3.R));
+    stepC(7 * MIN, all1.concat(m2.S, m2.R, m3.S, m3.R));
+    return { rs: rs.slice(0, 3), rsC, b2, stB };
+    };
+    const qaPosts = (list) => [].concat(...list.map((r) => H.setPosts(r, 70))).filter((x) => QA.some((s) => new RegExp('steamid=' + s + '(&|$)').test(x.body)));
+    const { rs, rsC, b2, stB } = lostFile();
+    T('[4] the event file alone lost, the same four play again: their rows (60 on the board) not written, the first read kept, one warning',
+      rs.every((r) => r.code === 0) && qaPosts(rs).length === 0 && !!stB && Object.values(stB.ev['0']).filter((e) => e.nr === 60 && e.u === 60 && e.ns === 1).length === 4
+      && (b2.out.match(/BEHIND THE BOARD/g) || []).length === 1, J([rs.map((r) => r.code), qaPosts(rs).length, stB && Object.values(stB.ev['0']), (b2.out.match(/BEHIND THE BOARD/g) || []).length]));
+    const scores = (sid) => qaPosts(rsC).filter((x) => new RegExp('steamid=' + sid + '(&|$)').test(x.body)).map((x) => Number(/score=(-?[0-9]+)/.exec(x.body)[1]));
+    T('[4] ... a settling run SEED_GAP later reads again: board 60 + new 60 written once, 120 (never the 60 of this state alone)',
+      rsC.every((r) => r.code === 0) && QA.every((s) => J(scores(s)) === '[120]'), J([rsC.map((r) => r.code), QA.map(scores)]));
+    // [M] the wait dropped (the first read's units added at once, as before 12-06): the lost-file run writes them at once -- caught
+    const mu = mutant('event-pass.js', [['event-pass.js', 'if (!(Number(e.nt) > 0) && units > 0) {', 'if (false) {']]);
+    try {
+      const lm = lostFile(mu.path);
+      T('[M] over the real main(), the wait dropped: the four rows written in the lost-file run itself, no second read -- caught', qaPosts(lm.rs).length === 4, J(qaPosts(lm.rs).length));
     } finally { mu.done(); }
   }
   {
