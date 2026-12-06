@@ -111,6 +111,16 @@ function pactSeasonOk(f) {
 //   of a run waits on the same clock and goes together -- per segment, an earlier segment going 'gone' would stop blocking a later one,
 //   which could then settle past the gap (truncated) if the gate opened in between: part of a run paid, part not.
 // the reconcile season to judge run key by: the one recorded when the run was first held (soloState.pactWait[key].ps), else seasonNow
+// drop the hold clocks of runs gone from the chain memory (st.runs) whose first hold is older than maxMs + a day; an empty map goes
+//   (a state that never held a contract segment keeps no pactWait key). -> how many went
+function pactWaitPrune(st, nowMs, maxMs) {
+  const pw = st && st.pactWait;
+  if (!pw || typeof pw !== 'object') return 0;
+  let n = 0;
+  for (const k of Object.keys(pw)) if (!(st.runs && st.runs[k]) && nowMs - ((pw[k] && pw[k].t0) || 0) > maxMs + 86400000) { delete pw[k]; n++; }
+  if (!Object.keys(pw).length) delete st.pactWait;
+  return n;
+}
 function pactSeen(st, key, seasonNow) {
   const w = st && st.pactWait && st.pactWait[key];
   return (w && Number.isInteger(w.ps)) ? w.ps : seasonNow;
@@ -118,11 +128,15 @@ function pactSeen(st, key, seasonNow) {
 // hold a segment of run key (gate not reached): the run's first hold { t0, ps } in st.pactWait (own field -- st.wait[m] is reset by the
 //   chain wait and dropped on advance), counts RUN.pactHold / pactHoldSeats / pactHoldGone, one log line per segment. -> 'wait' (judge
 //   again next run) | 'gone' (the run held past maxMs: not settled, nobody flagged). An entry lives while its run is in the chain memory
-//   (st.runs, pruned by the run TTL) -- a run's later segments keep going 'gone' -- and is dropped here once the run is gone (saveSolo
-//   writes the whole object).
+//   (st.runs, pruned by the run TTL) -- a run's later segments keep going 'gone' -- and is dropped once the run is gone (pactWaitPrune,
+//   here and in the job's pruneSolo; saveSolo writes the whole object).
+//   Accepted edge (rules-season 2026-12-06, review C; test/pact-slot.js [8] (c)): the clock is read only for a segment the gate holds. A
+//   contract segment first judged after its run already went 'gone' (parked, resumed on day 9) with the gate open by then is not held:
+//   it verifies, and the chain's gap rule (Q428) settles it past the gone segments -- part of the run paid. It only ever pays more, and
+//   architecture decision 10 names a whole run left unsettled as the harm, so this stays; do not make it all-or-nothing.
 function pactHold(st, key, pv, nowMs, maxMs, RUN, seats, label) {
+  pactWaitPrune(st, nowMs, maxMs);
   const pw = st.pactWait || (st.pactWait = {});
-  for (const k of Object.keys(pw)) if (!(st.runs && st.runs[k]) && nowMs - ((pw[k] && pw[k].t0) || 0) > maxMs + 86400000) delete pw[k];
   const w = pw[key] || (pw[key] = { t0: nowMs, ps: (pv && Number.isInteger(pv.seen)) ? pv.seen : null });
   const gone = nowMs - (w.t0 || 0) > maxMs;
   if (RUN) {
@@ -235,4 +249,4 @@ function debtCashOf(f, pc, ch, fromDepth, toDepth) {
 function rulesVerOf(f, ch) { const P = load(); return (P.rulesVer(ch, (f && f.seasonId) | 0) | 0) || 1; }
 
 module.exports = { PERKS_CFG, VENDOR_DIR, VENDOR_FILES, load, modeOf, isPrefix, chainCutOf, casualOf, replayOpts, verifyPerkPicks, buildAt, buildsOf, debtCashOf, rulesVerOf,
-  PACT_SEASON_MIN, compOf, pactSeasonOk, pactSeen, pactHold };   // O1197-C contract slot
+  PACT_SEASON_MIN, compOf, pactSeasonOk, pactSeen, pactHold, pactWaitPrune };   // O1197-C contract slot

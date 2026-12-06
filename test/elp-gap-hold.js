@@ -28,8 +28,12 @@
 //       it too; a resume whose save point never came (save-orphan: never settled on its own) holds it only inside the gap window,
 //       then the run settles at its head as before; a segment deferred by pacing that then settles leaves no hold: a newer run gives
 //       the run up in the same pass as before
+//   [3] + O1197-C (rules-season review A, 2026-12-06): a signed competitive run whose contract segment the season gate holds (perk_wait)
+//       is noted like any deferral -- held 25 h over the idle instant, then the gate opens (the reader with PACT_SEASON_MIN 0): the
+//       run settles at 20 (its line passed) exactly as the same run with the gate open from the start (control), not at its chain
+//       head 15 (a miss)
 //   [4] mutations: the predicate without the hold; the hold left off a newer run / the idle settle / the cutover (each); the hold
-//       over the final segment too; each of the three lane sites (the wait, pacing, the board); the gap-window bound; a hold that
+//       over the final segment too; each of the four lane sites (the wait, pacing, the board, the contract-slot hold); the gap-window bound; a hold that
 //       never ends; a note on a settled run; no clear when a segment settles; elpTrim without its prune
 // State isolation is structural (every *_FILE var redirected, cwd = temp dir), harness as test/solo-gap-settle.js.
 // ============================================================
@@ -145,6 +149,7 @@ function advance(state, ms) {
   if (so) {
     for (const k of Object.keys(so.runs || {})) { if (so.runs[k].t) so.runs[k].t -= ms; for (const d of Object.keys(so.runs[k].saves || {})) if (so.runs[k].saves[d].t) so.runs[k].saves[d].t -= ms; }
     for (const k of Object.keys(so.wait || {})) if (so.wait[k].t0) so.wait[k].t0 -= ms;
+    for (const k of Object.keys(so.pactWait || {})) if (so.pactWait[k] && so.pactWait[k].t0) so.pactWait[k].t0 -= ms;   // O1197-C
     for (const k of Object.keys(so.ms || {})) if (so.ms[k].t) so.ms[k].t -= ms;
     for (const k of Object.keys(so.held || {})) { if (so.held[k].t) so.held[k].t -= ms; if (so.held[k].t0) so.held[k].t0 -= ms; }
     for (const k of Object.keys(so.done || {})) if (Array.isArray(so.done[k])) so.done[k][1] -= Math.floor(ms / 1000);
@@ -194,8 +199,8 @@ const start7 = (hash, sid, runSeed) => { const p = sidPair(sid); return [0xB2, 1
 // a guard-signed solo segment (attest.js layout attVer 3, as test/solo-chain-keep.js)
 function soloSeg(o) {
   const [lo, hi] = sidPair(o.sid);
-  const b = [0xB1, 3, 7, A.hash32(o.id), o.runSeed, 0, 1, 0, 1, 300, o.score == null ? 1000 : o.score, o.disp | 0, lo, hi, o.sd, o.ed, 0, 0, 0, o.flags | 0,
-    KEY_ID, 5, 0, 0, 0, 0, 0, 0, 0, 0];
+  const b = [0xB1, 3, 7, A.hash32(o.id), o.runSeed, 0, 1, 0, 1, 300, o.score == null ? 1000 : o.score, o.disp | 0, lo, hi, o.sd, o.ed, 0, 0, o.season | 0, o.flags | 0,
+    KEY_ID, 5, 0, 0, 0, o.build | 0, o.picksLo | 0, o.picksHi | 0, 0, 0];   // O1197-C: + season / build / pick log (the pact scenario)
   const sig = crypto.sign(null, A.toBytes(b), PRIV);
   for (let i = 0; i < 16; i++) b.push(sig.readInt32LE(i * 4));
   return b;
@@ -224,7 +229,8 @@ function couchSeg(sid, id, runSeed, o) {
   pin('the lane: a segment waiting for its chain notes its run', "    if (plan.ok === null) elpHold(true);   // waiting for its chain (logged just below)\n    if (plan.ok === null) { console.log('  solo ' + m");
   pin('the lane: a chained segment left pending (a board unresolved) notes its run', "{ elpHold(false); console.log('  ' + laneTag + ' ' + m + ': cp/'");
   pin('the lane: a chained segment deferred by pacing notes its run', "      elpHold(false);\n      console.log('  solo-pacing ' + m");
-  T('[0] the lane notes at those three sites only (one match at a time: the line stays as test/writer-pacing.js pins it)', SRC.split('elpHold(true)').length === 2 && SRC.split('elpHold(false)').length === 3 &&
+  pin('the lane: a competitive contract-slot segment the season gate holds notes its run (O1197-C, rules-season review A)', "=== 'wait') { elpHold(false); return false; }   // O1197-C: competitive contract slot before the gate season");
+  T('[0] the lane notes at those four sites only (one match at a time: the line stays as test/writer-pacing.js pins it)', SRC.split('elpHold(true)').length === 2 && SRC.split('elpHold(false)').length === 4 &&
     SRC.indexOf('    if (writerPaced(m, [sid], pend.t0, reqMs)) return false;\n    if (scInWin) {') > 0);
   pin('ratingHistUpsert: a settled segment takes a note of an earlier pass away', "if (h.hold && typeof h.hold === 'object' && Number(h.hold[String(runId)]) < nowMs) { delete h.hold[String(runId)]; if (!Object.keys(h.hold).length) delete h.hold; }");
   pin('competitive runs only (casual / classic / couch casual have no run history; the trial channel keeps none)', 'if (PT_MODE || casual || classic || ccCas) return;');
@@ -393,6 +399,51 @@ const a1f = soloSeg({ sid: S, id: 'q433-a1f', runSeed: RS_A, sd: 5, ed: 10, flag
 const ar = soloSeg({ sid: S, id: 'q433-ar', runSeed: RS_A, sd: 10, ed: 15, flags: A.SEG_RESUMED });  // a resume whose save point [5,10 SUSPENDED] never came
 const b0 = soloSeg({ sid: S, id: 'q433-b0', runSeed: RS_B, sd: 0, ed: 5, flags: A.SEG_FINAL });
 const HEAD = recs(a0, 0), TAIL = recs(a2, 2).concat(recs(a3, 4)), MID = recs(a1, 6), BRUN = recs(b0, 8), END10 = recs(a1f, 10), RESUME = recs(ar, 12);
+// O1197-C: a signed competitive run of season 0 (the founding season: the reader's gate N = 1 holds its contract segment). Draws as the
+//   client makes them (vendor candidates / pickApply / pactApply, the first card every draw, the first contract at the signing point);
+//   records [0,5] 1 draw, [5,10] 2, [10,15] 3 (written before the signing), [15,20 FINAL] 4 + the signing. ONE held segment on
+//   purpose: a second one would wait for its chain, and the chain wait's own note (elpHold(true)) would hold the run inside the gap
+//   window too, masking this site (and a 10-level segment trips the [span] sanity rule). The player is placed on runs to 15, so his
+//   line is below 20: at 20 the run passes, at its chain head 15 it reads as a miss.
+const perksM = require(path.join(ROOT, 'perks.js')), PV = perksM.load();
+function pactRun(runSeed) {
+  const base = { mode: 'solo', seasonId: 0, channel: 'ea', runSeed, casual: false }, sS = PV.seasonSeed(0);
+  const E = { build: 0, picksArr: PV.emptyPicks(), drawIdx: 0, skipBank: 0, gates: 1 }, out = [];
+  for (let k = 0; k < 4; k++) {
+    if (k === PV.PACT_AT_DRAW) { const pc = PV.pactCandidates(sS, E.build, base); if (!pc.length || !PV.pactApply(E, 1, pc[0].code)) throw new Error('pact fixture: no signing'); }
+    const cs = PV.candidates(sS, PV.depthOfDraw(k), E.build >>> 0, k, E.skipBank | 0, Object.assign({}, base, PV.drawCtxAt(sS, E.picksArr, k, base)));
+    const c = cs.find((x) => !(x.clr >= 0));
+    if (!(c ? PV.pickApply(E, k, cs.indexOf(c) + 1, c.slot, c.id, c.lv, -1) : PV.pickApply(E, k, 5, -1, 0, 0, -1))) throw new Error('pact fixture: pick ' + k);
+    const a = E.picksArr.slice(); if (E.picksArr.pact) a.pact = E.picksArr.pact;
+    const pk = PV.packPicks(a); out.push({ build: E.build >>> 0, lo: pk.lo, hi: pk.hi });
+  }
+  return out;
+}
+const RS_P = 433101, PR = pactRun(RS_P);
+const pSeg = (i, sd, ed, flags) => soloSeg({ sid: S, id: 'q433-p' + i, runSeed: RS_P, sd, ed, flags, season: 0, build: PR[i].build, picksLo: PR[i].lo, picksHi: PR[i].hi });
+const P0 = recs(pSeg(0, 0, 5, 0), 14), P1 = recs(pSeg(1, 5, 10, 0), 16), P2 = recs(pSeg(2, 10, 15, 0), 18), P3 = recs(pSeg(3, 15, 20, A.SEG_FINAL), 20);
+// steps: [[ms since the previous run, records, tree]] (the tree per run: the gate opens between two runs)
+function placedSoloAt(at, depth) {   // placedSolo on runs to depth (the pact scenario: a line below 20)
+  const st = { runs: {}, wait: {}, ms: {} };
+  for (let i = 0; i < 5; i++) { v.ratingHistUpsert(st, PID, 'solo', 0, 100 + i, depth, at + i * 60000, A.SEG_FINAL, 500 + i); v.elpSettleAll(st, 0, at + i * 60000 + 1000); }
+  return st;
+}
+function playT(steps) {
+  const outR = []; let state = { SOLO_FILE: placedSoloAt(Date.now() - 30 * DAY, 15) };
+  for (const [ms, rr, tree] of steps) { const r = runCron(tree, world(rr), advance(state, ms)); outR.push(r); state = r.state; if (r.code !== 0) break; }
+  return outR;
+}
+// the same tree with the reader's gate open (the one-constant push PACT_SEASON_MIN 1 -> 0)
+function openOf(tree) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'elp-gap-hold-open-'));
+  fs.cpSync(tree, dir, { recursive: true });
+  const pf = path.join(dir, 'perks.js'), ps = fs.readFileSync(pf, 'utf8');
+  if (ps.split('const PACT_SEASON_MIN = 1;').length !== 2) throw new Error('the gate anchor is gone from perks.js');
+  fs.writeFileSync(pf, ps.replace('const PACT_SEASON_MIN = 1;', 'const PACT_SEASON_MIN = 0;'));
+  return dir;
+}
+const pactSteps = (shut, open) => { const H3 = P0.concat(P1, P2), ALL = H3.concat(P3); return [[0, P0, shut], [2 * HOUR, P0, shut], [10 * MIN, P0.concat(P1), shut], [2 * HOUR, P0.concat(P1), shut],
+  [10 * MIN, H3, shut], [2 * HOUR, H3, shut], [10 * MIN, ALL, shut], [24 * HOUR - 8 * MIN, ALL, shut], [20 * MIN, ALL, shut], [HOUR, ALL, open], [2 * HOUR, ALL, open], [2 * HOUR, ALL, open]]; };
 const snap = (r, rsId) => { const x = runOf(r.state, rsId); return x ? { depth: x[1], settled: x[3], d: x[4], T: x[5] } : null; };
 const holdOf = (r) => { const h = entryOf(r.state); return h && h.hold ? Object.keys(h.hold).map(Number) : []; };
 const codes = (rs) => rs.map((r) => r.code).join('');
@@ -430,6 +481,16 @@ function judge(tree, which) {
   if (want('pacing')) { const r = SCEN.pacing(tree); o.pacing = { codes: codes(r), deferred: /solo-pacing .*deferred/.test(r[3].out), after: snap(r[3], RS_A), end: snap(r[r.length - 1], RS_A) }; o.pacing.ok = o.pacing.deferred && !o.pacing.after.settled && !!o.pacing.end && o.pacing.end.settled === 2 && o.pacing.end.depth === 10; }
   if (want('board')) { const r = SCEN.board(tree); o.board = { codes: codes(r), pending: /board unresolved -- left pending/.test(r[3].out), after: snap(r[3], RS_A), end: snap(r[r.length - 1], RS_A) }; o.board.ok = o.board.pending && !o.board.after.settled && !!o.board.end && o.board.end.settled === 2 && o.board.end.depth === 10; }
   if (want('ended')) { const r = SCEN.ended(tree); o.ended = { codes: codes(r), deferred: /solo-pacing .*deferred/.test(r[2].out), noteGone: holdOf(r[3]).length === 0, inGrace: snap(r[5], RS_A), end: snap(r[6], RS_A), b: snap(r[6], RS_B) }; o.ended.ok = o.ended.deferred && o.ended.noteGone && !!o.ended.inGrace && !o.ended.inGrace.settled && !!o.ended.end && o.ended.end.settled === 2 && o.ended.end.depth === 10 && !!o.ended.b && o.ended.b.settled === 2; }
+  if (want('pact')) {
+    const open = openOf(tree);
+    try {
+      const ctl = playT(pactSteps(open, open)), r = playT(pactSteps(tree, open)), ctlEnd = snap(ctl[ctl.length - 1], RS_P);
+      o.pact = { codes: codes(r) + '/' + codes(ctl), held: /contract slot before the competitive gate/.test(r[6].out), at24: snap(r[7], RS_P), hold24: holdOf(r[7]).indexOf(runIdOf(RS_P)) >= 0,
+        end: snap(r[r.length - 1], RS_P), ctl: ctlEnd };
+      o.pact.ok = o.pact.held && !!o.pact.at24 && !o.pact.at24.settled && !!ctlEnd && ctlEnd.settled === 2 && ctlEnd.depth === 20 && ctlEnd.d > 0 && !!o.pact.end && o.pact.end.settled === 2 &&
+        o.pact.end.depth === 20 && o.pact.end.d === ctlEnd.d && o.pact.end.T === ctlEnd.T;
+    } finally { fs.rmSync(open, { recursive: true, force: true }); }
+  }
   if (want('orphan')) { const r = SCEN.orphan(tree); o.orphan = { codes: codes(r), orphan: /save-orphan/.test(r[3].out), in: snap(r[3], RS_A), after: snap(r[4], RS_A), end: snap(r[r.length - 1], RS_A) }; o.orphan.ok = o.orphan.orphan && !o.orphan.in.settled && !o.orphan.after.settled && !!o.orphan.end && o.orphan.end.settled === 2 && o.orphan.end.depth === 5; }
   return o;
 }
@@ -445,6 +506,7 @@ T('[3] a late predecessor (3 h, a newer run in between): the run waits for it an
 T('[3] a segment deferred by pacing over the idle instant holds the run; it then settles at 10', /^0+$/.test(J.pacing.codes) && J.pacing.ok, js(J.pacing));
 T('[3] a segment left pending (the CP board missing) over the idle instant holds the run; it then settles at 10', /^0+$/.test(J.board.codes) && J.board.ok, js(J.board));
 T('[3] a deferral that ended (pacing, then settled) leaves no hold: the newer run gives the run up at 10 as before -- once its grace passed (second draft), not in the pass that first saw it', /^0+$/.test(J.ended.codes) && J.ended.ok, js(J.ended));
+T('[3] O1197-C: a signed competitive run held by the season gate 25 h (over the idle instant) is not settled at its chain head meanwhile (noted); the gate opens: it settles at 20 (passing its line) exactly as with the gate open from the start (rules-season review A)', /^[0/]+$/.test(J.pact.codes) && J.pact.held && J.pact.hold24 && J.pact.ok, js(J.pact));
 T('[3] a resume whose save point never came: held inside the gap window and RATING.HOLD_MS after, then the run settles at its head 5 as before', /^0+$/.test(J.orphan.codes) && J.orphan.ok, js(J.orphan));
 
 // ---- [4] mutations ----
@@ -459,6 +521,7 @@ const MUT = [
   ['the lane: no note for a waiting segment', '    if (plan.ok === null) elpHold(true);   // waiting for its chain (logged just below)\n', '', 'idle'],
   ['the lane: no note for a segment left pending', "{ elpHold(false); console.log('  ' + laneTag + ' ' + m + ': cp/'", "{ console.log('  ' + laneTag + ' ' + m + ': cp/'", 'board'],
   ['the lane: no note for a segment deferred by pacing', "      elpHold(false);\n      console.log('  solo-pacing ' + m", "      console.log('  solo-pacing ' + m", 'pacing'],
+  ['the lane: no note for a contract-slot segment the season gate holds (O1197-C)', "=== 'wait') { elpHold(false); return false; }   // O1197-C: competitive", "=== 'wait') { return false; }   // O1197-C: competitive", 'pact'],
   ['the lane: a wait holds past the gap window', 'if (waiting && !(nowMs - ((soloState.wait[m] && soloState.wait[m].t0) || nowMs) <= Math.min(COMP.GAP_SETTLE_MS, COMP.CHAIN_WAIT_MS))) return;', '', 'orphan'],
   ['a hold that never ends', 'return t <= nowMs && nowMs - t < RATING.HOLD_MS;', 'return t <= nowMs;', 'units'],
   ['a note on a settled / finished run', 'if (!r || r[3] || ((r[7] | 0) & 1)) return false;', 'if (!r) return false;', 'units'],

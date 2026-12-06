@@ -10599,6 +10599,7 @@ function pruneSolo(st, nowMs) {
   for (const k of Object.keys(st.ms || {})) if (nowMs - (st.ms[k].t || 0) > COMP.MS_TTL_MS) delete st.ms[k];
   for (const m of Object.keys(st.held || {})) if (nowMs - (st.held[m].t || 0) > COMP.CHAIN_WAIT_MS + 86400000) delete st.held[m];   // gone from the board
   for (const m of Object.keys(st.soAud || {})) if (nowMs - (st.soAud[m].t || 0) > COMP.CHAIN_WAIT_MS + 86400000) delete st.soAud[m];   // Q418 round 2: off the board
+  perks.pactWaitPrune(st, nowMs, COMP.CHAIN_WAIT_MS);   // O1197-C: the contract-slot hold clocks of runs gone from the chain memory (none held once the gate is open)
   const heldKeys = new Set(Object.values(st.held || {}).map((h) => h && h.k).filter(Boolean));
   const sNow = seasonNowMs();
   let kept = 0;
@@ -16835,7 +16836,7 @@ async function main() {
     //   O903: a casual token resume (f.flags SEG_RESUMED + SEG_CASUAL) extends the previous log only up to its checkpoint (perks.chainCutOf),
     //   the same cut rerollChain makes above -- the dead timeline's picks past the checkpoint are not part of the resumed run.
     const pv = perks.verifyPerkPicks(Object.assign({}, f, { pactSeen: perks.pactSeen(soloState, key, seasonAt(seasonNowMs())) }), soloState.runs[key], cc ? 2 : 1, PERK_CH);   // f = attest fields (carries runSeed); O606: a couch run draws from the co-op pool with the competitive rules (SEG_COMP); O1197-C: + the reconcile season at the first hold (contract-slot gate)
-    if (pv.reason === 'perk_wait' && perks.pactHold(soloState, key, pv, nowMs, COMP.CHAIN_WAIT_MS, RUN, cc ? 2 : 1, 'solo ' + m + ' ' + plog(sid)) === 'wait') return false;   // O1197-C: competitive contract slot before the gate season -> held (not settled, nobody flagged; the clock runs per run)
+    if (pv.reason === 'perk_wait' && perks.pactHold(soloState, key, pv, nowMs, COMP.CHAIN_WAIT_MS, RUN, cc ? 2 : 1, 'solo ' + m + ' ' + plog(sid)) === 'wait') { elpHold(false); return false; }   // O1197-C: competitive contract slot before the gate season -> held (not settled, nobody flagged; the clock runs per run); the run noted like any deferral (Q433: not settled at its chain head meanwhile)
     if (pv.reason === 'perk_wait') { soloDone(); return false; }   // O1197-C: held past the wait -> not settled, nobody flagged
     const late = (!pv.ok && pv.reason === 'perk_chain') ? lateResume('perk_chain') : null;   // Q425
     if (late === 'wait') return false;

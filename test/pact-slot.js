@@ -10,9 +10,13 @@
 // [4] signed runs end to end: client-shaped logs (vendor pactCandidates / pactApply / pickApply) verify; buildAt / buildsOf carry the
 //     signing from the signing draw on; debtCashOf counts the debt contract's signing (Lv1 cash, in every range touching the signing
 //     window 15..20) and upgrades (at their draw depth); mutation: the signing at its draw depth only -> red.
-// [5] pactHold / pactSeen: the first hold keeps { t0, ps }, waits, goes after the chain wait (not settled), prunes, counts.
+// [5] pactHold / pactSeen: the first hold keeps { t0, ps }, waits, goes after the chain wait (not settled), prunes, counts;
+//     pactWaitPrune (also from the job's pruneSolo: rules-season review D) + mutation: pruned after the map is taken -> red.
 // [6] seedcap: needPact spots the top bits; a core without pact=1 defers those groups.
-// [7] validate.js wiring pins: the three competitive call sites pass f.pactSeen and the two lanes hold on perk_wait; the casual sites untouched.
+// [7] validate.js wiring pins: the three competitive call sites pass f.pactSeen and the two lanes hold on perk_wait (the solo wait
+//     notes its run, elpHold(false): review A -- its main() test is test/elp-gap-hold.js [3] / [4]); pruneSolo prunes; casual untouched.
+// [8] solo lane model: (a) / (b) in order, a run goes together; (c) ACCEPTED edge (review C): a segment first seen after its run went
+//     and the gate opened settles by the gap rule (part paid, only ever more).
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
@@ -191,6 +195,18 @@ console.log('=== [5] pactHold / pactSeen ===');
   delete st.runs.r1;   // the run left the chain memory (run TTL)
   perks.pactHold(st, 'r3', { seen: 0 }, t0 + WAIT + 2 * DAY, WAIT, RUN, 1, 'solo m4');
   eq('an entry lives while its run does: r1 (run gone, held past the wait + 1 day) pruned; r2 (run kept) / r3 kept', Object.keys(st.pactWait).sort(), ['r2', 'r3']);
+  // rules-season review D: pruned with the solo state too (the gate open = no hold any more = pactHold never runs again)
+  const s2 = { runs: { k: {} }, pactWait: { k: { t0, ps: 0 }, gone: { t0, ps: 0 }, fresh: { t0: t0 + 8 * DAY, ps: 0 } } };
+  eq('pactWaitPrune: a gone run past the wait + 1 day goes; a kept run / a recent hold stays', [perks.pactWaitPrune(s2, t0 + 8 * DAY + 1, WAIT), Object.keys(s2.pactWait).sort()], [1, ['fresh', 'k']]);
+  const s3 = { runs: {}, pactWait: { gone: { t0, ps: 0 } } }, s4 = { runs: {}, wait: {} };
+  eq('pactWaitPrune: an emptied map leaves the state (no pactWait key); a state that never held stays as it was', [perks.pactWaitPrune(s3, t0 + 9 * DAY, WAIT), 'pactWait' in s3, perks.pactWaitPrune(s4, t0, WAIT), JSON.stringify(s4)], [1, false, 0, '{"runs":{},"wait":{}}']);
+  const SRC5 = fs.readFileSync(path.join(ROOT, 'perks.js'), 'utf8'), A5 = '  pactWaitPrune(st, nowMs, maxMs);\n  const pw = st.pactWait || (st.pactWait = {});';
+  T('pactHold prunes before it takes the map (an emptied map dropped after would lose this hold)', SRC5.split(A5).length === 2);
+  const m5 = { exports: {} };
+  new Function('module', 'exports', 'require', '__dirname', SRC5.replace(A5, '  const pw = st.pactWait || (st.pactWait = {});\n  pactWaitPrune(st, nowMs, maxMs);'))(m5, m5.exports, (p) => require(p.startsWith('.') ? path.join(ROOT, p) : p), ROOT);
+  const s5 = { runs: {}, pactWait: { gone: { t0, ps: 0 } } };
+  m5.exports.pactHold(s5, 'new', { seen: 0 }, t0 + 9 * DAY, WAIT, null, 1, 'solo m5');
+  T('mutation: pruned after the map is taken -> the new run\'s hold is lost with the emptied map (red)', !(s5.pactWait && s5.pactWait.new));
 }
 
 console.log('=== [6] seedcap: contract-slot groups wait for a core that reads them ===');
@@ -209,8 +225,9 @@ console.log('=== [7] validate.js wiring (only the three competitive call sites) 
   const s = fs.readFileSync(path.join(ROOT, 'validate.js'), 'utf8');
   const calls = s.match(/perks\.verifyPerkPicks\([^\n]*\n/g) || [];
   eq('five call sites, three pass pactSeen (solo lane / Q418 seat-only / team competitive lane)', [calls.length, calls.filter(l => /pactSeen: perks\.pactSeen\(soloState, key, seasonAt\(seasonNowMs\(\)\)\)/.test(l)).length], [5, 3]);
+  T('pruneSolo prunes the contract-slot hold clocks next to the Q418 audit memory (rules-season review D)', /delete st\.soAud\[m\];[^\n]*\n  perks\.pactWaitPrune\(st, nowMs, COMP\.CHAIN_WAIT_MS\);/.test(s));
   T('casual call sites untouched (casualLateResumeAt / casual co-op lane): no pactSeen', calls.filter(l => /casualLateResumeAt|flags: fl \| attest\.SEG_RESUMED|pvC = /.test(l) || /\{ build: t\.build >>> 0/.test(l)).every(l => !/pactSeen/.test(l)));
-  T('solo lane (clock per run key): wait -> return false before any flag; gone -> soloDone', /if \(pv\.reason === 'perk_wait' && perks\.pactHold\(soloState, key, pv, nowMs, COMP\.CHAIN_WAIT_MS, RUN, cc \? 2 : 1, [^\n]*\) === 'wait'\) return false;\s*\/\/[^\n]*\n\s*if \(pv\.reason === 'perk_wait'\) \{ soloDone\(\); return false; \}/.test(s)
+  T('solo lane (clock per run key): wait -> the run noted (elpHold(false), Q433; rules-season review A) and return false before any flag; gone -> soloDone', /if \(pv\.reason === 'perk_wait' && perks\.pactHold\(soloState, key, pv, nowMs, COMP\.CHAIN_WAIT_MS, RUN, cc \? 2 : 1, [^\n]*\) === 'wait'\) \{ elpHold\(false\); return false; \}\s*\/\/[^\n]*\n\s*if \(pv\.reason === 'perk_wait'\) \{ soloDone\(\); return false; \}/.test(s)
     && s.indexOf("if (pv.reason === 'perk_wait'") < s.indexOf('recordFlag(signals, c.g, m, nowMs); sigDirty = true; trustTouched.add(sid); }   // Q425'));
   T('team competitive lane (clock per run key): the whole match waits (continue); gone -> processed', /if \(pvT\.reason === 'perk_wait'\) \{ if \(perks\.pactHold\(soloState, key, pvT, nowMs, COMP\.CHAIN_WAIT_MS, RUN, pc7, [^\n]*\) !== 'wait'\) processed\.add\(c\.m\); continue; \}/.test(s));
   eq('four calls still end with PERK_CH (channel-perk-rules count unchanged; casualLateResumeAt passes its own ch)', calls.filter(l => /, PERK_CH\);/.test(l)).length, 4);
@@ -266,11 +283,16 @@ console.log('=== [8] solo lane model: held segments release in order, a run goes
   const b = model({ t1: T0 + 8 * DAY, gateAt: null });
   const bLate = model({ t1: T0 + 9 * DAY, gateAt: T0 + 8 * DAY, arrive: { mB: T0 + 3 * DAY } });
   const bLateSeg = model({ t1: T0 + 9 * DAY, gateAt: T0 + 8 * DAY, arrive: { mB: T0 + 3 * DAY }, keyOf: (k, m) => m });
+  // (c) accepted edge (rules-season review C): the later segment first shows up on day 9 (parked, resumed), after the run went on day 7
+  //   and the gate opened on day 8 -> not held (the clock is read only for a segment the gate holds), the gap rule settles it
+  const cAfter = model({ t1: T0 + 14 * DAY, gateAt: T0 + 8 * DAY, arrive: { mB: T0 + 9 * DAY } });
   console.log = log;
   eq('(a) held two days, gate opens on day 3: both segments settle in order with full credit (no gap / truncation / waitedOut)', a, { mA: 'settled proven 15', mB: 'settled proven 20' });
   T('(a) mutation: the later segment taken first when the gate opens -> it settles past the gap (truncated) / the earlier one is lost (red) -- ' + JSON.stringify(aRev), JSON.stringify(aRev) !== JSON.stringify(a));
   eq('(b) the gate never opens: past the wait both go -- not settled, nobody flagged, nothing truncated in between', b, { mA: 'gone', mB: 'gone' });
   eq('(b) the second segment arrives 3 days later, the gate opens on day 8: the run went on day 7 as a whole, neither settles', bLate, { mA: 'gone', mB: 'gone' });
+  T('(c) ACCEPTED (rules-season review C, perks.js pactHold comment; do not "fix" into all-or-nothing): a segment first seen after its run went and the gate opened settles past the gone one by the gap rule -- part of the run paid (only ever more; decision 10) -- ' + JSON.stringify(cAfter),
+    cAfter.mA === 'gone' && /^settled .*gap/.test(cAfter.mB || ''));
   T('(b) mutation: the clock per segment -> the late segment outlives the first, then settles past the gap when the gate opens (part of the run paid; red) -- ' + JSON.stringify(bLateSeg), JSON.stringify(bLateSeg) !== JSON.stringify(bLate) && /gap|truncated/.test(bLateSeg.mB || ''));
 }
 
