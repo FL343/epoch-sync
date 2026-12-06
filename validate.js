@@ -10425,6 +10425,12 @@ const CUP = {
   CHECK_BACK: 2,                              // cron-only: earlier weekly boards a conviction is looked up on (this week + 2)
 };
 const CUP_BAN_WAIT_MS = 24 * 3600 * 1000;   // Q338: how long past a week's end its settle waits for the ban board to read
+// O1224 (2026-12-06): a week's verdict is taken from one read of its boards and kept for good. Right after the week ends the last
+//   runs of the week are still landing on them (a run that starts before midnight writes this week's board minutes later), and a
+//   read can come from a copy behind those writes -- a podium short of its last rows, for good. Nobody writes a closed week's
+//   board after that (a seedcap delete aside), so the settle waits until the week has stood still this long: a read then is behind
+//   no write. CUP_SETTLE_LAG_MS=0: right away (the job before O1224).
+const CUP_SETTLE_LAG_MS = Math.max(0, Number(process.env.CUP_SETTLE_LAG_MS || 30 * 60000));
 // local end-to-end runs only: a real 40-player edition cannot be staged on the test twins, so CUP_THR_SOLO / CUP_THR_TEAM lower the
 //   thresholds when (and only when) the cup boards are the *_test twins; the production names ignore them
 if (/_test$/.test(ENDLESS_CUP_LB) && /_test$/.test(ENDLESS_CUP_HONOR_LB)) {
@@ -15227,6 +15233,11 @@ async function main() {
     while (cup.s < prev) {
       const wk = cupNextWeek(cup.s);
       let v = { n: [0, 0, 0, 0], h: [0, 0, 0, 0], pod: {} };
+      if (cupEdition(wk) >= 1 && seasonNowMs() < cupWeekStart(cupNextWeek(wk)) + CUP_SETTLE_LAG_MS) {   // O1224: its boards still settling
+        RUN.cupLag = String(wk);
+        console.log('cup: week ' + wk + ' ended less than ' + Math.round(CUP_SETTLE_LAG_MS / 60000) + ' min ago -- settled once its boards have stood still that long (O1224)');
+        break;
+      }
       if (cupEdition(wk) >= 1) {
         // Q338: a settle without the ban board would hand a banned player a place for good; it waits (the next run reads again) up to
         //   CUP_BAN_WAIT_MS past the week's end, then goes ahead without (as before Q338) so a lost board never holds every winner back
