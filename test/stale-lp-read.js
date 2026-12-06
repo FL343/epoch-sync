@@ -205,8 +205,8 @@ console.log('=== a lagging read of the points board takes this job\'s last write
   T('[3] every points and rating write of both matches the same, byte for byte (4 points + 4 rating)', fOn.a.okAll && fOff.a.okAll && on.b.okAll && off.b.okAll
     && onB.length === 8 && J(onB) === J(offB), J(onB) + '\n vs ' + J(offB));
   T('[3] no [stale-read]', staleN(fOn.a.out) === 0 && staleN(on.b.out) === 0 && staleN(off.b.out) === 0, on.b.out.slice(-600));
-  const strip = (pw) => { const o = clone(pw || {}); for (const k of Object.keys(o)) { delete o[k].l; if (!Object.keys(o[k]).length) delete o[k]; } return o; };
-  T('[3] the backlog the same but for the kept writes (l)', J(strip(on.b.last.state.PENDING_WRITES_FILE)) === J(strip(off.b.last.state.PENDING_WRITES_FILE))
+  const strip = (pw) => { const o = clone(pw || {}); for (const k of Object.keys(o)) { delete o[k].l; delete o[k].xl; delete o[k].cl; if (!Object.keys(o[k]).length) delete o[k]; } return o; };
+  T('[3] the backlog the same but for the kept writes (l; the XP / CP rows\' xl / cl of O1220)', J(strip(on.b.last.state.PENDING_WRITES_FILE)) === J(strip(off.b.last.state.PENDING_WRITES_FILE))
     && lastOf(on.b, A) && lastOf(on.b, B) && !lastOf(off.b, A), J(on.b.last.state.PENDING_WRITES_FILE) + ' vs ' + J(off.b.last.state.PENDING_WRITES_FILE));
 }
 // ---- [4] older than the hold ----

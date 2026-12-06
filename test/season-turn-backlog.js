@@ -84,7 +84,7 @@ const plog = (sid) => v.pid(String(sid)).slice(0, 8);
 const entryOf = (r, sid) => ((r.state.PENDING_WRITES_FILE || {})[v.pid(sid)]) || {};
 const posts = (r, id, sid) => (r.failing && r.failing[id === POINTS ? 'points' : 'points_s1'] ? [] : H.postsOf(r, id, sid));   // the writes that landed
 const tried = (r, id, sid) => H.postsOf(r, id, sid);   // every write sent (the stub logs a failed one too)
-const staleN = (out) => (out.match(/\[stale-read\]/g) || []).length;
+const staleN = (out) => (out.match(/\[stale-read\] points/g) || []).length;   // the points rows' (O481); the XP / CP rows have their own lines (O1220: every run here is handed the same XP / CP boards)
 const seedLine = (out, sid) => (new RegExp('seed [^\\n]*' + plog(sid) + ' first settle this season, soft-reset from (-?[0-9]+) -> pts (-?[0-9]+)').exec(out) || []).slice(1).map(Number);
 const ringOf = (det) => PP.lpDetailsOf(det || []).ring;
 const FAILP = { points: 500 };

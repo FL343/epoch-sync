@@ -193,7 +193,7 @@ const PENDING_W_FIELDS = ['w', 'wp', 'xw', 'cw', 'rw', 'ew'];   // the waiting w
 //   names. A name read in clear (a file saved before this change) is taken as is; the next save seals it.
 //   test/pending-writes-no-names.js
 const PW_SEAL = '~';
-const PW_NAMED = ['w', 'wp', 'l', 'xw', 'cw', 'rw'];   // the entry fields { b: board, ... }; ew is keyed by board
+const PW_NAMED = ['w', 'wp', 'l', 'xw', 'cw', 'rw', 'xl', 'cl'];   // O1220: xl / cl   // the entry fields { b: board, ... }; ew is keyed by board
 function pwKeys(salt) {
   const s = String(salt == null ? (process.env.STATE_SALT || '') : salt);
   return { enc: crypto.createHash('sha256').update('pw-board-enc|' + s).digest(), mac: crypto.createHash('sha256').update('pw-board-mac|' + s).digest() };
@@ -256,6 +256,46 @@ function lpLastLive(l, now) {
   if (!l || typeof l !== 'object' || typeof l.b !== 'string' || !Number.isFinite(Number(l.v)) || !Array.isArray(l.d)) return false;
   return LP_LAST_HOLD_MS > 0 && Math.abs(now - (Number(l.t) || 0)) <= LP_LAST_HOLD_MS;
 }
+// O1220 (2026-12-06): the XP / CP rows of the settle had no O481 check. A read of the XP or CP board from a copy behind this
+//   job's last write of the player (the bulk read's pages can come from different copies too: a player whose rank just moved can
+//   be on neither page -- read as "no row") counted from the older value, and its ForceUpdate wrote over the newer one. Live
+//   11-25..12-06 every six hours 90-380 players lost XP this way, one new player 2757 -> 413 (level 9 -> 1, his unlocked
+//   characters locked again); every such read came within 10 minutes of the write it missed. Now the backlog keeps the player's
+//   last landed XP / CP write (xl / cl = { b, v, t }) for ROW_LAST_HOLD_MS; a read of that board behind it gives way to it,
+//   counted and logged ([stale-read] xp / cp). Behind: XP below it (XP only grows -- any writer leaves it higher, so the larger
+//   of the two is always right; a raise by hand within the hold is read as it is); CP other than it (only this job writes the
+//   wallet, and its debits lower it: the same rule as O481's points -- a wallet changed by hand within the hold is written
+//   back over: pause the job ROW_LAST_HOLD_MS first, or clear the backlog's cl, as O481 says for the points rows).
+//   A CP write whose outcome is unknown (answered failed, or cut off) drops cl, as O481's lpLastDrop: Steam may have taken it,
+//   and the row it left is then not the kept one (rowLastDrop; XP needs none -- a write Steam took leaves the row higher,
+//   which reads as current). A fully banned account's XP row is moved off the board by the sanctions job: no row in the read
+//   is not a copy behind then, and is left as read (the ban board not read = as if not banned, architecture decision 10).
+//   ROW_LAST_HOLD_MS=0: nothing kept, nothing taken (the job before O1220). test/stale-xp-cp-read.js
+// O1220 (2): the bulk read's pages (5000 rows each) are separate requests and can come from different copies of the board, so
+//   a player the other players' writes moved across a page edge can be on neither page -- with no write of his own inside the
+//   hold. Settled from "no row" his XP started from 0 and his wallet from the starter seed. So a player this run settles
+//   (a writer or roster seat of a fresh group) with no XP / CP row in a COMPLETE bulk read is read once on his own before
+//   the settle (the read an incomplete bulk read already made); no row there either = a new player, as before.
+//   Unlike the reads of an incomplete bulk read (one that fails aborts the run: it must not settle from 0), this read is an
+//   extra look: one that fails is logged and counted and the player settles as the bulk read showed him (no row: the job
+//   before) -- a read Steam keeps refusing (a roster seat naming an id Steam does not know) must never stop the settle. Only
+//   plausible account ids are asked for (sidPlausible).
+//   Off unless the job sets ROW_MISS_READ=1: in the run logs 11-17..12-06 every read behind a write came within the hold, none
+//   needed this; it is here to be switched on from the workflow once it has run in a drill.
+const ROW_MISS_READ = process.env.ROW_MISS_READ === '1';
+const ROW_LAST_HOLD_MS = Math.max(0, Number(process.env.ROW_LAST_HOLD_MS || 30 * 60000));
+const ROW_LAST_OF = { xw: 'xl', cw: 'cl' };   // the backlog field of the last landed write, by the row's write field
+// a backlog xl / cl still usable at `now`: well formed, its time within ROW_LAST_HOLD_MS of now on either side
+function rowLastLive(l, now) {
+  if (!l || typeof l !== 'object' || typeof l.b !== 'string' || !Number.isFinite(Number(l.v))) return false;
+  return ROW_LAST_HOLD_MS > 0 && Math.abs(now - (Number(l.t) || 0)) <= ROW_LAST_HOLD_MS;
+}
+// O1220 (pure): is a value read from the XP (f 'xw') / CP ('cw') board -- null: no row -- behind last (the backlog xl / cl)?
+function rowReadStale(f, val, last) {
+  if (!last) return false;
+  if (val == null) return true;
+  return f === 'xw' ? (val | 0) < (last.v | 0) : (val | 0) !== (last.v | 0);
+}
 function loadPendingWrites() {
   try { const o = JSON.parse(fs.readFileSync(PENDING_WRITES_FILE, 'utf8')); return (o && typeof o === 'object' && !Array.isArray(o)) ? pwMapNames(o, pwOpenName) : {}; } catch (e) { return {}; }
 }
@@ -316,6 +356,7 @@ function prunePendingWrites(s, now) {
       if (!(t > 0) || now - t > PENDING_W_MAX_MS || !PENDING_W_FIELDS.some((f) => e[f] != null)) delete e.gone;
     }
     if (e && e.l != null && !lpLastLive(e.l, now)) delete e.l;
+    for (const f of ['xl', 'cl']) if (e && e[f] != null && !rowLastLive(e[f], now)) delete e[f];   // O1220: quietly, as l
     if (!e || typeof e !== 'object' || !Object.keys(e).length) delete s[k];
   }
   return { receipts: dropped, writes: droppedW };
@@ -2886,7 +2927,7 @@ async function passWriteRows(ps, nowMs, run) {
 //   a day's cap); either way he is marked (own): no more pass XP for him. An unseeded state (ns: his row not read yet) waits; an
 //   ownership read that fails, or a license without its time, waits for the next run and never holds the settle. Fenced per
 //   candidate; at most PASS_ROW.PROMOTE_PER_RUN reads, none past the run's stop.
-async function passPromote(ps, cands, xp, changedXp, xpId, run, waitingOf) {
+async function passPromote(ps, cands, xp, changedXp, xpId, run, waitingOf, freshOf) {   // freshOf (O1220): (sid, value read or null) -> his row (rowFresh)
   const own = require('./ownership.js');
   let reads = 0;
   for (const sid of cands) {
@@ -2910,7 +2951,7 @@ async function passPromote(ps, cands, xp, changedXp, xpId, run, waitingOf) {
       }
       let base = xp[sid];
       if (base == null && waitingOf) { const wv = waitingOf(sid); if (wv != null) base = wv | 0; }
-      if (base == null) { const e = await readUserEntry(xpId, sid, 'pass promote'); base = e ? (e.score | 0) : 0; }
+      if (base == null) { const e = await readUserEntry(xpId, sid, 'pass promote'); base = e ? (e.score | 0) : null; if (freshOf) { const f2 = freshOf(sid, base); if (f2 != null) base = f2 | 0; } if (base == null) base = 0; }   // O1220: a read behind his last XP write takes that write
       xp[sid] = (base | 0) + due; changedXp[sid] = xp[sid];
       st.mg = st.t | 0;
       st.own = 1;
@@ -3710,6 +3751,47 @@ function loadReissue(file, channel, nowMs) {
     out.push({ id, pid: String(e.pid), xp, board, depth: board ? e.depth : 0, team });
   }
   return out.length ? { until, entries: out } : null;
+}
+// ===== the give-back list (O1220, 2026-12-06) =====
+// The XP / CP this job itself took from players by counting from a copy of the board behind its own last write (see
+//   ROW_LAST_HOLD_MS above; from the launch on 2026-11-17 until that check went live). The amounts come from this job's own
+//   run logs: for every run, the row a player's first credit counted from against the row the run before left him (net over
+//   all his runs; only a positive net is listed). GIVEBACK_FILE (public, lists/giveback.json beside the code: config, not
+//   state) names each account by its pseudonym with [xp, cp] owed, flat. Each row is paid once: soloState.gb[list id][pid]
+//   records it with the settle's state (written ahead of the board writes, Q334), and the writes ride the settle's own XP /
+//   CP pools (laid ahead, retried, kept as his last write -- so a read behind them cannot take them back again). Added to
+//   the row as this run leaves it (his credits of this run included); nothing is ever lowered (architecture decision 10).
+//   The pseudonym maps to his Steam ID through this run's XP / CP board reads; an account on neither read, a fully banned
+//   one, or one whose row to be raised is not in this run's read waits for a later run (never counted from 0). At most
+//   GIVEBACK_PER_RUN rows a run (file order), so the writes of a long list spread over the runs. Inert past `until`, on
+//   another channel than `channel`, or when the file is absent / unreadable; a malformed row is skipped on its own. The
+//   APPLY_MMR=0 dry run prints the same lines and keeps nothing. Only the main path runs it, after the settle loop (the
+//   seedcap reject window's restores are done by then: scRestore puts a player's CP and XP state back as they were before
+//   a match, and must not run over a row paid here). test/giveback-list.js
+const GIVEBACK_FILE = process.env.GIVEBACK_FILE || require('path').join(__dirname, 'lists', 'giveback.json');
+const GIVEBACK_PER_RUN = Math.max(1, Number(process.env.GIVEBACK_PER_RUN || 400) | 0);
+const GIVEBACK_MAX = { xp: 500000, cp: 100000 };   // a row above either is malformed (a fuse against a slip in the list)
+// the lists as this run reads them: [{ id, until, rows: [[pid, xp, cp]] }] (file order). One list or an array of lists.
+function loadGiveback(file, channel, nowMs) {
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return []; }
+  const out = [];
+  for (const L of (Array.isArray(j) ? j : [j])) {
+    if (!L || L.v !== 1 || !channel || String(L.channel || '') !== String(channel) || !/^[a-z0-9-]{1,32}$/.test(String(L.id || ''))) continue;
+    const until = Date.parse(String(L.until || ''));
+    if (!(until > nowMs)) continue;
+    const rows = [];
+    const src = (L.rows && typeof L.rows === 'object' && !Array.isArray(L.rows)) ? L.rows : {};
+    for (const p of Object.keys(src)) {
+      const r = src[p];
+      if (!REISSUE_PID.test(p) || !Array.isArray(r) || r.length !== 2) continue;
+      const x = r[0], c = r[1];
+      if (!Number.isInteger(x) || !Number.isInteger(c) || x < 0 || c < 0 || x > GIVEBACK_MAX.xp || c > GIVEBACK_MAX.cp || (x === 0 && c === 0)) continue;
+      rows.push([p, x, c]);
+    }
+    if (rows.length) out.push({ id: String(L.id), until, rows });
+  }
+  return out;
 }
 // the classic depth XP of an entry's layers at boost bm (creditXpEndless: computeXpEndless x CLASSIC.XP_MUL, rounded)
 function reissueXpGain(xp, bm) { return xp ? Math.round(computeXpEndless(xp[0], xp[1], bm) * CLASSIC.XP_MUL) : 0; }
@@ -5395,6 +5477,9 @@ function writeRunSummary() {
       '| page-cap hits | ' + RUN.cap + ' |',
       '| points receipts written / queued for a later write; cron pulse (O480) | ' + s('receipts', 0) + ' / ' + s('receiptsQueued', 0) + '; ' + s('pulse', '-') + ' |',
       '| points rows read without the last write of this job, that write taken instead ([stale-read], O481) | ' + s('staleRead', 0) + ' |',
+      '| XP / CP rows read behind the last write of this job, that write taken instead ([stale-read], O1220) | ' + s('staleXp', 0) + ' / ' + s('staleCp', 0) + ' |',
+      '| XP / CP rows missing from a complete bulk read, found by the player\'s own read ([missed-row], O1220; off unless ROW_MISS_READ=1) / such reads that failed | ' + s('rowMissXp', 0) + ' / ' + s('rowMissCp', 0) + ' / ' + s('rowMissFail', 0) + ' |',
+      '| give-back list (GIVEBACK_FILE, O1220): rows paid this run / waiting; paid so far / listed | ' + s('giveback', '0 / 0') + '; ' + s('givebackDone', '0 / 0') + ' |',
       '| settle XP / CP writes that failed, waiting for a later run / waiting writes that landed (Q318) | ' + s('rowQueued', 0) + ' / ' + s('rowRetried', 0) + ' |',
       '| endless best writes that failed, waiting for a later run / waiting writes that landed or were found on the board / dropped, board no longer written (Q319) | ' + s('ebQueued', 0) + ' / ' + s('ebDone', 0) + ' / ' + s('ebDropped', 0) + ' |',
       '| classic ladder rows in the old key rewritten / planned this run / still in the old key after it (O569) | ' + (Array.isArray(RUN.classicRepack) ? RUN.classicRepack.join(' / ') : '-') + ' |',
@@ -13522,7 +13607,10 @@ async function main() {
     if (landed) {
       goneClear(sid);   // O775
       rowWrote[f][String(sid)] = score | 0;
-      if (!e || !e[f]) return false;
+      // O1220: the last landed XP / CP write of his, kept ROW_LAST_HOLD_MS for the reads of later runs (rowFresh)
+      let kept = false;
+      if (ROW_LAST_OF[f] && ROW_LB[f] && ROW_LAST_HOLD_MS > 0) { const bl = lpBacklog[k] = lpBacklog[k] || {}; bl[ROW_LAST_OF[f]] = { b: ROW_LB[f], v: score | 0, t: Date.now() }; backlogDirty = true; kept = true; }
+      if (!e || !e[f]) return kept;
       aheadLanded(f + '|' + k, e[f], '  ' + ROW_NAME[f] + ' write of ' + plog(sid) + ' laid ahead by a run that ended before its outcome was known landed: ' + (score | 0),
         () => { RUN.rowRetried = (RUN.rowRetried | 0) + 1; console.log('  ' + ROW_NAME[f] + ' write of ' + plog(sid) + ' that failed before (' + (e[f].n | 0) + ' tries) landed: ' + (score | 0) + ' (Q318)'); });
       delete e[f]; if (!Object.keys(e).length) delete lpBacklog[k]; backlogDirty = true;
@@ -13531,6 +13619,7 @@ async function main() {
     if (!ROW_LB[f]) return false;
     const b = lpBacklog[k] = lpBacklog[k] || {}, was = b[f];
     b[f] = { b: ROW_LB[f], v: score | 0, t: (was && Number(was.t)) || Date.now(), n: ((was && was.n) | 0) + 1 };
+    if (f === 'cw') rowLastDrop(f, sid);   // O1220: Steam may have taken it -- the kept write is no longer known to be his row (the waiting value above is, for the readers of this job)
     backlogDirty = true; RUN.rowQueued = (RUN.rowQueued | 0) + 1;
     console.log('  ' + ROW_NAME[f] + ' write of ' + plog(sid) + ' failed -- ' + (score | 0) + ' waits for the next run (try ' + b[f].n + ', Q318)');
     return true;
@@ -13558,6 +13647,37 @@ async function main() {
     rowSaveNow();
   };
   const rowLanded = (f, sid, score) => { if (rowAfterWrite(f, sid, score, true)) rowSaveNow(); };
+  // O1220: his last XP / CP write of this job (backlog xl / cl) on the board this job writes, within its hold; or null
+  const rowLast = (f, sid) => { const lf = ROW_LAST_OF[f], e = lpBacklog[pid(String(sid))], l = e && lf && e[lf]; return (l && ROW_LB[f] && l.b === ROW_LB[f] && rowLastLive(l, Date.now())) ? l : null; };
+  // O1220: a write of his on that board whose outcome is unknown takes the kept write away (true: the backlog moved)
+  const rowLastDrop = (f, sid) => {
+    const lf = ROW_LAST_OF[f], k = pid(String(sid)), e = lpBacklog[k];
+    if (!lf || !e || !e[lf]) return false;
+    delete e[lf]; if (!Object.keys(e).length) delete lpBacklog[k]; backlogDirty = true;
+    return true;
+  };
+  // O1220: the players with such a last write this run can name: the board rows given, the records / starts read this run, the
+  //   accounts of the settle groups given (as lpLastSids)
+  const rowLastSids = (f, rowSids, groupList) => {
+    const lf = ROW_LAST_OF[f], want = new Set(Object.keys(lpBacklog).filter((k) => lpBacklog[k] && lpBacklog[k][lf]));
+    const out = new Set();
+    if (!want.size) return [];
+    const take = (s) => { if (want.has(pid(String(s))) && rowLast(f, s)) out.add(String(s)); };
+    for (const s of (rowSids || [])) take(s);
+    for (const s of sidByPid.values()) take(s);
+    for (const c of (groupList || [])) for (const s of groupSids(c.g)) take(s);
+    return [...out];
+  };
+  // O1220: a value read from the XP / CP board for the player (null: no row), checked against his last write (rowLast): a read
+  //   behind it (rowReadStale) gives way to that write, counted and logged; any other read is returned as it came
+  const rowFresh = (f, sid, val, label) => {
+    const l = rowLast(f, sid);
+    if (!l || !rowReadStale(f, val, l)) return val;
+    RUN[f === 'xw' ? 'staleXp' : 'staleCp'] = (RUN[f === 'xw' ? 'staleXp' : 'staleCp'] | 0) + 1;
+    console.log('  [stale-read] ' + ROW_NAME[f] + ' ' + plog(sid) + ' (' + (label || ROW_NAME[f]) + '): read ' + (val == null ? 'no row' : (val | 0)) + ' without the last write of this job ('
+      + (l.v | 0) + ', ' + Math.round((Date.now() - Number(l.t)) / 1000) + ' s ago) -> that write is his row');
+    return l.v | 0;
+  };
   // a quiet run (no consistent / no fresh match) writes the waiting XP / CP rows itself (a settling run does it with its own
   //   writes); a player this run cannot name, or a board missing from the listing, waits for a run that can
   const rowRetry = async () => {
@@ -14308,11 +14428,13 @@ async function main() {
       const fl = floorRes.admitted.get(sid);   // Q308: a disputed 1V1's writer -- the loser's XP
       const item = consoled.indexOf(sid) >= 0 ? owedItem(fl, fday) : null;
       const flNote = fl ? ' (Q308: a disputed ' + (fl.ranked ? 'ranked' : 'quick') + ' 1V1, the loser\'s XP, money ' + fl.money + ')' : '';
-      let e, c, plan;
+      let e, c, plan, cLast = false;
       const xwP = rowWaiting('xw', sid);   // Q318: a settle XP write of his that failed in an earlier run is his row (the board shows the one before)
       try {
         e = xwP ? null : await readUserEntry(xpId0, sid, 'xp');
-        c = xwP ? (xwP.v | 0) : (e ? (e.score | 0) : 0);
+        const c0 = e ? (e.score | 0) : null, cf = xwP ? null : rowFresh('xw', sid, c0, 'xp (consolation)');   // O1220
+        cLast = !xwP && cf !== c0;
+        c = xwP ? (xwP.v | 0) : (cf == null ? 0 : (cf | 0));
         const leaves = leavers[h] || 0;   // O717 N2: his leavers entry (the window), read by disputeFloorXp
         plan = consoleOwedPlan(h, c, cq0, item, (it) => owedItemXp(it, c, leaves, () => ((xsFloor || (xsFloor = loadXp()))[h] || {}).games));
       } catch (err) {
@@ -14326,7 +14448,7 @@ async function main() {
       const owNote = owN ? ' (Q315: + ' + owN + ' owed by an earlier run)' : '';
       if (!plan.add) { if (APPLY_MMR && cq0) owedSet(sid, null); continue; }
       const next = c + plan.add;
-      const det = xwP ? careerBlockOf((xsFloor || (xsFloor = loadXp()))[h]) : (e ? decodeDetails(e.detailData) : null);   // Q318: the block rebuilt, as the settle does
+      const det = (xwP || cLast) ? careerBlockOf((xsFloor || (xsFloor = loadXp()))[h]) : (e ? decodeDetails(e.detailData) : null);   // Q318: the block rebuilt, as the settle does (O1220: also on a read behind his last write -- the copy's block is the older one)
       if (!APPLY_MMR) { console.log('  (dry-run) consolation xp ' + plog(sid) + ' = ' + next + flNote + owNote); if (item) { consoledN++; if (fl) floorN++; } continue; }
       // on disk before it is sent: a run that dies after Steam took it leaves the next run h1 (landed), one that dies before, h0
       const keepT = cq0 && (plan.sent === 'paid' || plan.sent === 'moved' || ((cq0.u || []).length));
@@ -15158,7 +15280,7 @@ async function main() {
         if (cpVals && cpVals[w.sid] != null) bal = cpVals[w.sid] | 0;
         else if (rowWrote.cw[w.sid] != null) bal = rowWrote.cw[w.sid] | 0;   // Q318: written this run (a retry), a read may not show it yet
         else if (cwP) bal = cwP.v | 0;
-        else { const e = await readUserEntry(cpIdF, w.sid, 'wallet'); bal = e ? (e.score | 0) : 0; }
+        else { const e = await readUserEntry(cpIdF, w.sid, 'wallet'); const bf = rowFresh('cw', w.sid, e ? (e.score | 0) : null, 'wallet'); bal = bf == null ? 0 : (bf | 0); }   // O1220
         const gateOkByBit = {};
         for (const bitStr of Object.keys(REDEEM_CATALOG)) {
           const bit = bitStr | 0, it = REDEEM_CATALOG[bit];
@@ -15180,7 +15302,7 @@ async function main() {
         rowAhead('cw', w.sid, plan.balance);   // Q318: a waiting settle CP write moves to the balance this debit leaves, on disk ahead of it
         const dw = await postForm('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: cpIdF, steamid: w.sid, score: plan.balance, scoremethod: 'ForceUpdate', format: 'json' });
         const dOk = dw.ok && !(dw.json && dw.json.result && dw.json.result.result && dw.json.result.result !== 1);
-        if (!dOk) ghWarn('wallet debit failed ' + plog(w.sid) + ': HTTP ' + dw.status + ' (bits granted -- one-shot undercharge, cannot loop)');
+        if (!dOk) { ghWarn('wallet debit failed ' + plog(w.sid) + ': HTTP ' + dw.status + ' (bits granted -- one-shot undercharge, cannot loop)'); if (rowLastDrop('cw', w.sid)) rowSaveNow(); }   // O1220: Steam may have taken it
         else { if (cpVals) cpVals[w.sid] = plan.balance; rowLanded('cw', w.sid, plan.balance); }
         console.log('  redeem ' + plog(w.sid) + ': granted bits [' + plan.bits.join(' ') + '] debit -' + (bal - plan.balance) + ' -> ' + plan.balance + (dOk ? '' : ' (debit failed)'));
       }
@@ -15832,7 +15954,7 @@ async function main() {
         const cands = await passCands(ps);
         if (!cands.size) return;
         const xpM = {}, prom = {};
-        await passPromote(ps, cands, xpM, prom, xb.id || xb.ID, run, (sid) => { const w = rowWaiting('xw', sid); return w ? (w.v | 0) : null; });   // a waiting XP write is his row (Q318)
+        await passPromote(ps, cands, xpM, prom, xb.id || xb.ID, run, (sid) => { const w = rowWaiting('xw', sid); return w ? (w.v | 0) : null; }, (sid, val) => rowFresh('xw', sid, val, 'pass promote'));   // a waiting XP write is his row (Q318)
         const ids = Object.keys(prom);
         for (const sid of ids) { const k = pid(String(sid)); if (!(k in bk)) bk[k] = lpBacklog[k] ? JSON.parse(JSON.stringify(lpBacklog[k])) : null; }
         for (const sid of ids) rowLayAhead('xw', sid, prom[sid] | 0);
@@ -15923,6 +16045,16 @@ async function main() {
     const br = await readBoardAll(xpId, 'xp board');
     xpComplete = br.complete;
     for (const e of br.ents) xp[e.steamID] = e.score | 0;
+    // O1220: a row this read shows behind the player's last XP write of this job is that write (as O481's points rows); a player
+    //   with no row counts as behind only on a complete read -- on an incomplete one the on-demand read below checks him
+    const xlSids = rowLastSids('xw', Object.keys(xp), fresh);
+    const xlBans = xlSids.some((sid) => xp[sid] == null) ? await banSetOnce() : null;   // read only when a kept write has no row
+    for (const sid of xlSids) {
+      if (xp[sid] == null && !xpComplete) continue;
+      if (xp[sid] == null && xlBans && xlBans.has(String(sid))) continue;   // his row was moved off by the ban, not missed by the read
+      const v2 = rowFresh('xw', sid, xp[sid] == null ? null : xp[sid], 'xp board');
+      if (v2 != null) xp[sid] = v2;
+    }
     // Q318: an XP row this job wrote earlier this run (a consolation) reads as written -- the read may not show a write of seconds
     //   ago; a settle XP write of an earlier run that failed (the backlog's xw) is the player's row, and goes again with this
     //   run's XP writes (xpRetrySids)
@@ -15952,6 +16084,12 @@ async function main() {
     const br = await readBoardAll(cpId, 'cp board');
     cpComplete = br.complete;
     for (const e of br.ents) cp[e.steamID] = e.score | 0;
+    // O1220: the same check against his last CP write of this job (a debit or a credit: CP other than it is a copy behind it)
+    for (const sid of rowLastSids('cw', Object.keys(cp), fresh)) {
+      if (cp[sid] == null && !cpComplete) continue;
+      const v2 = rowFresh('cw', sid, cp[sid] == null ? null : cp[sid], 'cp board');
+      if (v2 != null) cp[sid] = v2;
+    }
     // Q318: a settle CP write of an earlier run that failed (the backlog's cw) is the player's wallet, written again (cpRetrySids)
     for (const sid of rowPendingSids('cw', Object.keys(cp))) { const w = rowWaiting('cw', sid); if (w) { cp[sid] = w.v | 0; cpRetrySids.push(sid); } }
   }
@@ -16185,8 +16323,18 @@ async function main() {
   // after the targeted read is a genuine new player (base 0 correct).
   const compFamIncomplete = Object.values(compFam).concat([couchComp, couchCas]).some(f => (f.id && !f.complete) || (f.seasonId && !f.seasonComplete)) || (compId && !compComplete) || (compSeasonId && !compSeasonComplete);   // audit B-F4: solo ladder joins the family rule (O606: + the couch pair)
   if ((lpId && !lpComplete) || (xpId && !xpComplete) || (cpId && !cpComplete) || (enId && !enComplete) || (enSeasonId && !enSeasonComplete) || (enTrioId && !enTrioComplete) || (enTrioSeasonId && !enTrioSeasonComplete)
-      || (enQuadId && !enQuadComplete) || (enQuadSeasonId && !enQuadSeasonComplete) || (enSoloId && !enSoloComplete) || (enSoloSeasonId && !enSoloSeasonComplete) || compFamIncomplete) {
+      || (enQuadId && !enQuadComplete) || (enQuadSeasonId && !enQuadSeasonComplete) || (enSoloId && !enSoloComplete) || (enSoloSeasonId && !enSoloSeasonComplete) || compFamIncomplete
+      || (ROW_MISS_READ && fresh.length && (xpId || cpId))) {   // O1220 (2)
     const need = new Set();
+    let missBans = null, missBansRead = false;
+    const missBanned = async (sid) => { if (!missBansRead) { missBansRead = true; missBans = await banSetOnce(); } return !!(missBans && missBans.has(String(sid))); };
+    // O1220 (2): the player's own read of a board whose bulk read was complete -- never throws (undefined: not read)
+    const missRead = async (id, sid, label, complete) => {
+      if (!complete) return readUserEntry(id, sid, label);   // the incomplete bulk read's base read: a failure aborts the run, as before
+      if (!sidPlausible(sid)) return undefined;
+      try { return await readUserEntry(id, sid, label); }
+      catch (err) { RUN.rowMissFail = (RUN.rowMissFail | 0) + 1; console.log('  [missed-row] ' + label + ' ' + plog(sid) + ': his own read failed (' + String((err && err.message) || err).slice(0, 80) + ') -- settles as the bulk read showed him (O1220)'); return undefined; }
+    };
     for (const c of fresh) for (const r of c.g) {
       need.add(String(r.steamID));
       for (const sid of Object.values(r.roster || {})) need.add(String(sid));
@@ -16197,13 +16345,17 @@ async function main() {
         const row = lpFresh(sid, e ? { score: e.score | 0, det: decodeDetails(e.detailData) } : null, 'points');   // O481
         if (row) { lp[sid] = row.score; lpDet[sid] = row.det; }
       }
-      if (xpId && !xpComplete && xp[sid] == null) {
-        const e = await readUserEntry(xpId, sid, 'xp');
-        if (e) xp[sid] = e.score | 0;
+      if (xpId && (!xpComplete || ROW_MISS_READ) && xp[sid] == null) {
+        const e = await missRead(xpId, sid, 'xp', xpComplete);
+        if (e && xpComplete) { RUN.rowMissXp = (RUN.rowMissXp | 0) + 1; console.log('  [missed-row] xp ' + plog(sid) + ': not in the complete bulk read, his own read shows ' + (e.score | 0) + ' -> that is his row (O1220)'); }
+        const v2 = (!e && await missBanned(sid)) ? null : rowFresh('xw', sid, e ? (e.score | 0) : null, 'xp');   // O1220
+        if (v2 != null) xp[sid] = v2;
       }
-      if (cpId && !cpComplete && cp[sid] == null) {
-        const e = await readUserEntry(cpId, sid, 'cp');
-        if (e) cp[sid] = e.score | 0;
+      if (cpId && (!cpComplete || ROW_MISS_READ) && cp[sid] == null) {
+        const e = await missRead(cpId, sid, 'cp', cpComplete);
+        if (e && cpComplete) { RUN.rowMissCp = (RUN.rowMissCp | 0) + 1; console.log('  [missed-row] cp ' + plog(sid) + ': not in the complete bulk read, his own read shows ' + (e.score | 0) + ' -> that is his row (O1220)'); }
+        const v2 = rowFresh('cw', sid, e ? (e.score | 0) : null, 'cp');   // O1220
+        if (v2 != null) cp[sid] = v2;
       }
       if (enId && !enComplete && endlessBest[sid] == null) {
         const e = await readUserEntry(enId, sid, 'endless');
@@ -18839,6 +18991,38 @@ async function main() {
     }
     if (rl) RUN.reissueDone = rl.entries.filter((e) => (soloState.rx || {})[e.id]).length + ' / ' + rl.entries.length;
   }
+  // O1220: the give-back list (GIVEBACK_FILE, loadGiveback) -- after the settle loop and its last seedcap restore (this run's
+  //   credits are in the maps, nothing puts a row back after this), before the dry-run return
+  {
+    const lists = loadGiveback(GIVEBACK_FILE, KEY_CHANNEL, nowMs);
+    let budget = GIVEBACK_PER_RUN, nDone = 0, nWait = 0, nAll = 0, nPaid = 0;
+    for (const L of lists) {
+      const done = (soloState.gb && soloState.gb[L.id]) || {};
+      const open = L.rows.filter((r) => !done[r[0]]);
+      nAll += L.rows.length; nPaid += L.rows.length - open.length;
+      if (!open.length || budget <= 0) continue;
+      if (!xpId || !cpId) { nWait += open.length; console.log('  giveback ' + L.id + ': the XP or CP board is unresolved this run -- ' + open.length + ' row(s) wait (O1220)'); continue; }
+      const want = new Set(open.map((r) => r[0])), sidOf = {};
+      for (const sid of Object.keys(xp)) { const p = pid(sid); if (want.has(p)) sidOf[p] = String(sid); }
+      for (const sid of Object.keys(cp)) { const p = pid(sid); if (want.has(p) && !sidOf[p]) sidOf[p] = String(sid); }
+      const bans = await banSetOnce();   // Q338: null (not read) = nobody held back
+      let waitL = 0;
+      for (const [p, ax, ac] of open) {
+        if (budget <= 0) break;
+        const sid = sidOf[p];
+        if (!sid || (bans && bans.has(sid)) || (ax > 0 && xp[sid] == null) || (ac > 0 && cp[sid] == null)) { waitL++; continue; }   // not on this run's reads / fully banned: a later run
+        const wasX = xp[sid] | 0, wasC = cp[sid] | 0;
+        if (ax > 0) { xp[sid] = wasX + ax; changedXp[sid] = xp[sid]; }
+        if (ac > 0) { cp[sid] = cpClamp(wasC + ac); changedCp[sid] = cp[sid]; }
+        ((soloState.gb = soloState.gb || {})[L.id] = soloState.gb[L.id] || {})[p] = 1;
+        budget--; nDone++;
+        console.log('  giveback ' + L.id + ': ' + plog(sid) + (ax > 0 ? ' xp +' + ax + ' (' + wasX + ' -> ' + (xp[sid] | 0) + ')' : '') + (ac > 0 ? ' cp +' + ac + ' (' + wasC + ' -> ' + (cp[sid] | 0) + ')' : '') + ' (O1220)');
+      }
+      nWait += waitL;
+      if (waitL) console.log('  giveback ' + L.id + ': ' + waitL + ' row(s) not on this run\'s board reads or fully banned -- wait (O1220)');
+    }
+    if (nAll) { RUN.giveback = nDone + ' / ' + nWait; RUN.givebackDone = (nPaid + nDone) + ' / ' + nAll; }
+  }
 
   if (!APPLY_MMR) { console.log('APPLY_MMR=0 dry-run, nothing written'); return; }
 
@@ -18968,7 +19152,7 @@ async function main() {
   if (PASS_ON && xpId && APPLY_MMR && Object.keys(passState).length) {
     try {
       const cands = await passCands(passState);
-      if (cands.size) await passPromote(passState, cands, xp, changedXp, xpId, passRun, (sid) => { const w = rowWaiting('xw', sid); return w ? (w.v | 0) : null; });
+      if (cands.size) await passPromote(passState, cands, xp, changedXp, xpId, passRun, (sid) => { const w = rowWaiting('xw', sid); return w ? (w.v | 0) : null; }, (sid, val) => rowFresh('xw', sid, val, 'pass promote'));
     } catch (e) { passRun.err = (passRun.err | 0) + 1; ghWarn('pass promotion failed (' + String((e && e.message) || e).slice(0, 120) + ') -- the settle goes on, it waits for the next run (O1014)'); }
   }
   // O775: an account Steam answered result 27 less than a day ago keeps his waiting writes home (his rows as read above) -- unless
@@ -19571,6 +19755,7 @@ Object.assign(module.exports, { CUP, CUP_FAMS, ENDLESS_CUP_LB, ENDLESS_CUP_HONOR
 Object.assign(module.exports, { BAN_LB, BAN_ACT_MM, banRowFull, fullBanSet, cupSkipBanned, elpLinesSkipBanned, CUP_BAN_WAIT_MS });   // cloud audit Q338 full bans kept off the cup podium / tier cuts / composite ladders (test/ban-skip.js; sanctions.js reads BAN_LB from here)
 Object.assign(module.exports, { lpWriteDetails, mhOfKey, groupSids, prunePendingWrites, PENDING_WRITES_FILE, RECEIPT_HOLD_MS });   // O480 points receipts + backlog (test/receipt-ring.js)
 Object.assign(module.exports, { lpReadStale, lpLastLive, LP_LAST_HOLD_MS });   // O481 the backlog's last write against a lagging read (test/stale-lp-read.js)
+Object.assign(module.exports, { rowReadStale, rowLastLive, ROW_LAST_HOLD_MS, ROW_LAST_OF, ROW_MISS_READ, GIVEBACK_FILE, GIVEBACK_PER_RUN, GIVEBACK_MAX, loadGiveback });   // O1220 the XP / CP rows' last write against a lagging read (test/stale-xp-cp-read.js)
 Object.assign(module.exports, { careerBlockOf, fillCareerDetails, careerEnsureWrites, decodeCharBlock, careerSeatCodes, careerModeOfMt, careerSecOf, careerCellAdd, creditCareerMatch, creditCareerEndless, CHAR_MAGIC, CAREER_MATRIX_MAGIC, CAREER_MODES, CAREER_WL_MASK, CAREER_COLS });   // 5.4a S0 / S2 career block + matrix (test/career-refill.js, test/career-matrix.js, mvp ledger-schema-lockstep)
 Object.assign(module.exports, { CRUNG_MAGIC, CRUNG_VER, CRUNG_LEN, contRungsOf, endlessRungClaims, endlessRungDebits });   // cloud audit Q120 continue rungs per seat (test/endless-cont-rungs.js, mvp test/endless-cont-rungs.js)
 Object.assign(module.exports, { V54B3_STREAK, streakPlan, streakApply, streakAbsence, streakPardon, streakApplyEarly, minuteOf });   // O181 matchmade win streak (client knife 5.4b3; test/streak.js, test/streak-plan-fixtures.js, mvp ledger-schema-lockstep)

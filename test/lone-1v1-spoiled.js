@@ -329,7 +329,7 @@ console.log('=== a ranked 1V1 whose loser wrote only records the job cannot use:
   withMutant('  for (const p of l1Res.pay) if (!p.x0 && startsRes.consoledSids.indexOf(p.sid) < 0) startsRes.consoledSids.push(p.sid);',
     '  for (const p of l1Res.pay) if (startsRes.consoledSids.indexOf(p.sid) < 0) startsRes.consoledSids.push(p.sid);', '2x', (s) => {
       const m = run(['S6', 'V', 'U'], s);
-      T('[2] mutant (x0 not honored): O0 consoled twice', allOk(m, 10) && JSON.stringify(xpIn(m, O[0])) === '[50,50]', JSON.stringify(xpIn(m, O[0])));
+      T('[2] mutant (x0 not honored): O0 consoled twice', allOk(m, 10) && JSON.stringify(xpIn(m, O[0])) === '[50,100]', JSON.stringify(xpIn(m, O[0])));   // O1220: the second on top of the first one kept (the board handed to every run still shows none)
     });
 }
 

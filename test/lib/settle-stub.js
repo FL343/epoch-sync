@@ -36,7 +36,8 @@ const SCRUB_LISTED = ['PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'ALLOW_TEST', 'DE
   'SEEDCAP_ENFORCE', 'SEEDCAP_REJECT', 'GITHUB_STEP_SUMMARY', 'LEDGER_SHARDS', 'PT_SHARD_COUNT', 'ABSENT_GRACE_MS', 'READ_RETRY_MS', 'SANITY_MIN_START_AGE_MS',
   'SHARD_STRICT_BODY', 'CP_LB', 'TRUST_LB', 'REPORT_LB', 'START_CONFIRM_MS', 'SIG_PAIR_WINDOW_MS', 'RS_THRESHOLD', 'RS_UPSET_BONUS', 'RS_STRONG_UPSET_LOSS',
   'RS_SOLO_VS_TRIO', 'RS_TRIO_WIN', 'LEAVER_LP_PENALTY', 'CRON_PULSE_LB', 'TIERCUT_CARRIER_SID', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_EASE', 'LP_LAST_HOLD_MS', 'MSIG_BOTS', 'MSIG_PAIR',
-  'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB', 'PASS_WRITES_PER_RUN', 'PASS_PROMOTE_PER_RUN', 'PASS_WRITE_BUDGET_S', 'PASS_STOP_AT_S'];   // O1014
+  'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB', 'PASS_WRITES_PER_RUN', 'PASS_PROMOTE_PER_RUN', 'PASS_WRITE_BUDGET_S', 'PASS_STOP_AT_S',   // O1014
+  'ROW_LAST_HOLD_MS', 'ROW_MISS_READ', 'GIVEBACK_PER_RUN'];   // O1220
 const SCRUB = Array.from(new Set(SCRUB_LISTED.concat(RUN_STEP_VARS)));
 // the env of the validate.js child: this process's env minus SCRUB, the stub's fixed values on top, then the run's own
 //   (exported for test/settle-stub-env.js: a polluted parent env must not reach the child)
@@ -164,6 +165,7 @@ function advance(state, ms) {
     if (pw[k] && pw[k].w && pw[k].w.t) pw[k].w.t -= ms;
     if (pw[k] && pw[k].wp && pw[k].wp.t) pw[k].wp.t -= ms;   // Q341: last season's write that failed
     if (pw[k] && pw[k].l && pw[k].l.t) pw[k].l.t -= ms;
+    for (const f of ['xl', 'cl']) if (pw[k] && pw[k][f] && pw[k][f].t) pw[k][f].t -= ms;   // O1220: the last XP / CP write
   }
   return files;
 }

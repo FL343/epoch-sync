@@ -249,6 +249,8 @@ const BEFORE = {
   noConsoleBase: ["      const xwP = rowWaiting('xw', sid);", '      const xwP = null;'],
   // no run-local row: the settle takes its read even when this run's consolation wrote the row seconds before
   noWrote: ['    for (const sid of Object.keys(rowWrote.xw)) xp[sid] = rowWrote.xw[sid];\n', ''],
+  // O1220: no kept last write taken at the settle's bulk XP read (the consolation that landed is kept as his last write too)
+  noLast: ["      const v2 = rowFresh('xw', sid, xp[sid] == null ? null : xp[sid], 'xp board');\n      if (v2 != null) xp[sid] = v2;\n", ''],
   // no re-tag of a failed consolation on a settle XP write that failed
   noRebaseFail: ['  for (const sid of Object.keys(changedXp)) {\n    if (!owedSent.has(sid)) continue;', '  for (const sid of Object.keys(changedXp)) {\n    continue;'],   // Q334: one re-tag, ahead of the write (it lands or waits)
   // the redeem reads the board, not the waiting balance
@@ -366,9 +368,13 @@ withMutant(['noQuietRetry'], '[2]', (m) => {
   const ref = world(); lone(ref, H, J, null, up(ref)); after(ref, 1);
   const w = world(); lone(w, H, J, [null, null, null, { stale: { [XP]: { [H]: 0 } } }], up(w)); after(w, 1);
   eq('[3] a consolation that landed, then the same run\'s settle with the read behind it: built on the 50 this run wrote', [fine(w), xpOf(w, H), xpOf(ref, H)], [true, xpOf(ref, H), 50 + 225]);
-  withMutant(['noWrote'], '[3]', (m) => {
+  withMutant(['noWrote', 'noLast'], '[3]', (m) => {
     const x = world(m); lone(x, H, J, [null, null, null, { stale: { [XP]: { [H]: 0 } } }], up(x)); after(x, 1);
-    eq('[3] mutant (no run-local row): the settle counts from the stale 0 and writes the 50 away', [fine(x), xpOf(x, H)], [true, 225]);
+    eq('[3] mutant (no run-local row, no kept last write): the settle counts from the stale 0 and writes the 50 away', [fine(x), xpOf(x, H)], [true, 225]);
+  });
+  withMutant(['noWrote'], '[3]', (m) => {   // O1220: the consolation is kept as his last write, so the run-local row alone gone changes nothing
+    const x = world(m); lone(x, H, J, [null, null, null, { stale: { [XP]: { [H]: 0 } } }], up(x)); after(x, 1);
+    eq('[3] the run-local row alone taken away: the kept last write (O1220) still gives the settle the 50', [fine(x), xpOf(x, H)], [true, 275]);
   });
 }
 {
@@ -442,7 +448,7 @@ withMutant(['noQuietRetry'], '[2]', (m) => {
   const iSave = mb.indexOf('owedSet(sid, sent); saveSignals(signals, nowMs);'), iAhead = mb.indexOf("rowAhead('xw', sid, next);"), iPost = mb.indexOf("postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/'");
   T('[7] consolation: the waiting value moved after the owed entry is on disk, before the write; superseded once it landed', iSave > 0 && iAhead > iSave && iPost > iAhead
     && /owedSet\(sid, null\); saveSignals\(signals, nowMs\);[^\n]*\n        rowLanded\('xw', sid, next\);/.test(mb));
-  T('[7] consolation: a waiting value is the base (no read), its details the career block from the XP state', /e = xwP \? null : await readUserEntry\(xpId0, sid, 'xp'\);\n        c = xwP \? \(xwP\.v \| 0\) :/.test(mb) && /const det = xwP \? careerBlockOf\(/.test(mb));
+  T('[7] consolation: a waiting value is the base (no read), its details the career block from the XP state', /e = xwP \? null : await readUserEntry\(xpId0, sid, 'xp'\);\n        const c0 = e \? \(e\.score \| 0\) : null, cf = xwP \? null : rowFresh\('xw', sid, c0, 'xp \(consolation\)'\);[^\n]*\n        cLast = !xwP && cf !== c0;\n        c = xwP \? \(xwP\.v \| 0\) :/.test(mb) && /const det = \(xwP \|\| cLast\) \? careerBlockOf\(/.test(mb));
   T('[7] the quiet exits retry after the points backlog and before the state is saved', (SRC.match(/await lpRetry\(\); await rowRetry\(\); persistStartsSide\(\);/g) || []).length === 2);
   // Q334: the XP / CP writes are laid in the backlog and saved with the processed keys before the first write goes out; their
   //   outcomes go to disk again after the writes

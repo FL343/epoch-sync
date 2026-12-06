@@ -213,6 +213,8 @@ const setTo = (r, sid) => r ? r.posts.filter((p) => /SetLeaderboardScore/.test(p
   .map((p) => ({ b: Number((/leaderboardid=([0-9]+)/.exec(p.body) || [])[1]), s: Number((/score=(-?[0-9]+)/.exec(p.body) || [])[1]) })) : null;
 const boardsTo = (r, sid) => (setTo(r, sid) || []).map((x) => x.b).sort((a, b) => a - b);
 const pend = (r, s) => ((((r && r.state) || {}).PENDING_WRITES_FILE) || {})[v.pid(s)] || null;
+// O1220: the same entry without his kept last XP / CP write (xl / cl: they stay for their hold after a write landed); null when nothing else is left
+const pendW = (r, s) => { const e = pend(r, s); if (!e) return null; const o = Object.assign({}, e); delete o.xl; delete o.cl; return Object.keys(o).length ? o : null; };
 const pk = (r, s) => pend(r, s) || {};   // his entry, {} when he has none
 const warn27 = (r, sid) => r.out.split('\n').filter((l) => /^::warning::/.test(l) && (l.indexOf(v.pid(sid).slice(0, 8)) >= 0) && !/dropped after/.test(l));
 const markLines = (r) => r.out.split('\n').filter((l) => /: a board write answered result 27 \(no longer owns the app\) -- his waiting writes are not sent for 24 h unless a settle of his comes first \(O775\)/.test(l));
@@ -297,7 +299,7 @@ if (fine(ref) && L.length === 12) {
   const CP6 = v.PT_SEED_CP + 20 + 20;
   eq('[2] r6 (G1 settles, owns the app again): the mark cleared, his waiting best (not a board his 1V1 writes) sent with his rating / XP / CP -- XP and CP counted on the waiting 450 / starter ' + v.PT_SEED_CP + ' + 20 (no second seed)',
     [setTo(L[6], G1), sumO775(L[6]), heldLine(L[6])], [[{ b: RT, s: ref.b[RT][G1].score }, { b: XP, s: 765 }, { b: CP, s: CP6 }, { b: EN, s: EW1 }], '0 / 4 / 1', ['4/1']]);
-  eq('[2] r6: everything landed -- his entry gone (mark and writes), the boards hold them', [pend(L[6], G1), ref.b[EN][G1].score, ref.b[XP][G1].score, ref.b[CP][G1].score], [null, EW1, 765, CP6]);
+  eq('[2] r6: everything landed -- his entry gone (mark and writes; his last XP / CP write kept, O1220), the boards hold them', [pendW(L[6], G1), (pend(L[6], G1) || {}).xl && pend(L[6], G1).xl.v, ref.b[EN][G1].score, ref.b[XP][G1].score, ref.b[CP][G1].score], [null, 765, EW1, 765, CP6]);
   // r7-r10: G2, a day after each 27
   eq('[2] r7 (a day later, quiet): G2 tried once -- the first retry answered 27 marks him again, his other waiting writes stay home with it', [setTo(L[7], G2), sumO775(L[7]), !!pk(L[7], G2).gone], [[{ b: PT, s: 2620 }], '1 / 3 / 0', true]);
   eq('[2] r8: held again', [setTo(L[8], G2), sumO775(L[8])], [[], '0 / 4 / 0']);
@@ -354,7 +356,7 @@ withMut('noHold', (s) => {
   T('[3] the settle\'s state files of every run byte for byte the same (' + other.join(', ') + ')', other.length >= 5 && diff.length === 0, diff.slice(0, 8).join(', '));
   T('[3] the backlog of every run the same but for the marks and the try counters', diffB.length === 0, diffB.join(', '));
   eq('[3] r5, the one backlog difference: G1 owning the app again, his waiting writes landed on the next retry before O775 / wait for his settle (r6) with it',
-    [Object.keys(pk(M[5], G1)), Object.keys(pk(L[5], G1)).sort()], [[], ['cw', 'ew', 'gone', 'rw', 'xw']]);
+    [Object.keys(pk(M[5], G1)).filter((k) => k !== 'xl' && k !== 'cl'), Object.keys(pk(L[5], G1)).filter((k) => k !== 'xl' && k !== 'cl').sort()], [[], ['cw', 'ew', 'gone', 'rw', 'xw']]);   // (xl / cl: his kept last writes, O1220)
   eq('[3] every board Steam keeps the same at the end (rating, XP, points, CP, endless best)', KEPT.map((b) => JSON.stringify(ref.b[b]) === JSON.stringify(m.b[b])), KEPT.map(() => true));
   const sets = (log, who) => log.map((r) => r.posts.filter((p) => /SetLeaderboardScore/.test(p.url) && (who ? new RegExp('steamid=(' + who.join('|') + ')(&|$)').test(p.body) : true)).map((p) => p.body).join('\n'));
   eq('[3] the requests for everybody else the same run by run (H, J, F)', JSON.stringify(sets(L, [H, J, F])) === JSON.stringify(sets(M, [H, J, F])), true);
