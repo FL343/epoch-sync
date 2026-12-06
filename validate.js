@@ -147,6 +147,9 @@ const trustLedger = require('./trust-ledger.js');   // O198 v1 (knife 5.5b-1): t
 //     lands at or above it ends the wait; one that fails waits instead (the higher of the two). A quiet run writes it on its own
 //     (ebRetry). Dropped (warned) past PENDING_W_MAX_MS, and when its board is no longer one this job writes (the season turned,
 //     the week closed: those standings were taken without it).
+//   el: { [board]: { v, t } } -- the last endless best write of this job that LANDED on that board (O1224; main: ebAfter keeps it,
+//     ebLastLay reads it): the value it carried and when, kept EB_LAST_HOLD_MS -- a read of the board behind it takes it as his
+//     row (see EB_LAST_HOLD_MS). Board names sealed like the keys of ew (O807).
 //   rw: { b, v, t, n } -- the same for a rating row of the settle (cloud audit Q334): the rating board, the display rating it
 //     carried, the first failure, the tries. Until Q334 a rating write that failed was logged and forfeited (the row kept the
 //     rating before it until his next rated settle). It goes again from the skill state -- the truth this job reads -- never from v.
@@ -225,6 +228,7 @@ function pwMapNames(s, fn, salt) {
     const o = Object.assign({}, e);
     for (const f of PW_NAMED) if (o[f] && typeof o[f] === 'object' && typeof o[f].b === 'string') o[f] = Object.assign({}, o[f], { b: fn(o[f].b, K) });
     if (o.ew && typeof o.ew === 'object' && !Array.isArray(o.ew)) { const m = {}; for (const b of Object.keys(o.ew)) m[fn(b, K)] = o.ew[b]; o.ew = m; }
+    if (o.el && typeof o.el === 'object' && !Array.isArray(o.el)) { const m = {}; for (const b of Object.keys(o.el)) m[fn(b, K)] = o.el[b]; o.el = m; }   // O1224: keyed by board too
     out[k] = o;
   }
   return out;
@@ -298,6 +302,23 @@ function rowReadStale(f, val, last) {
   if (val == null) return true;
   return f === 'xw' ? (val | 0) < (last.v | 0) : (val | 0) !== (last.v | 0);
 }
+// O1224 (2026-12-06): the endless best boards (casual / competitive / couch / classic ladders, their season twins, this week's cup
+//   boards) had the same hole as the XP rows before O1220. The settle writes a best only above the row it reads; a read from a
+//   copy of the board behind this job's last write of the player (or one whose pages missed him: no row) takes a shallower run
+//   of his as a new best, and its ForceUpdate goes over the deeper one -- the best goes backwards (the cup standings, the chain
+//   rule and the composite rows read these maps too). Now the backlog keeps his last landed best per board (el = { [board]:
+//   { v, t } }, the value that write carried) for EB_LAST_HOLD_MS; after the bulk reads, a row read below it (or missing) is
+//   taken as that value by every reader of the board this run -- the best map only, never the write pool: the value is on the
+//   board already. A best only grows on its board, except by a delete: a seedcap correction's delete takes the kept value away
+//   with the row, and a missing row of a fully banned account (the sanctions job moves those rows off) is left as read.
+//   Counted and logged ([stale-read] endless). EB_LAST_HOLD_MS=0: nothing kept, nothing taken (the job before O1224).
+//   test/stale-endless-read.js
+const EB_LAST_HOLD_MS = Math.max(0, Number(process.env.EB_LAST_HOLD_MS || 30 * 60000));
+// a backlog el entry (one board's) still usable at `now`: well formed, its time within EB_LAST_HOLD_MS of now on either side
+function ebLastLive(l, now) {
+  if (!l || typeof l !== 'object' || Array.isArray(l) || !Number.isFinite(Number(l.v))) return false;
+  return EB_LAST_HOLD_MS > 0 && Math.abs(now - (Number(l.t) || 0)) <= EB_LAST_HOLD_MS;
+}
 function loadPendingWrites() {
   try { const o = JSON.parse(fs.readFileSync(PENDING_WRITES_FILE, 'utf8')); return (o && typeof o === 'object' && !Array.isArray(o)) ? pwMapNames(o, pwOpenName) : {}; } catch (e) { return {}; }
 }
@@ -359,6 +380,11 @@ function prunePendingWrites(s, now) {
     }
     if (e && e.l != null && !lpLastLive(e.l, now)) delete e.l;
     for (const f of ['xl', 'cl']) if (e && e[f] != null && !rowLastLive(e[f], now)) delete e[f];   // O1220: quietly, as l
+    if (e && e.el != null) {   // O1224: the last landed endless bests, per board, quietly
+      const m = (e.el && typeof e.el === 'object' && !Array.isArray(e.el)) ? e.el : {};
+      for (const b of Object.keys(m)) if (!ebLastLive(m[b], now)) delete m[b];
+      if (Object.keys(m).length) e.el = m; else delete e.el;
+    }
     if (!e || typeof e !== 'object' || !Object.keys(e).length) delete s[k];
   }
   return { receipts: dropped, writes: droppedW };
@@ -5492,6 +5518,7 @@ function writeRunSummary() {
       '| points receipts written / queued for a later write; cron pulse (O480) | ' + s('receipts', 0) + ' / ' + s('receiptsQueued', 0) + '; ' + s('pulse', '-') + ' |',
       '| points rows read without the last write of this job, that write taken instead ([stale-read], O481) | ' + s('staleRead', 0) + ' |',
       '| XP / CP rows read behind the last write of this job, that write taken instead ([stale-read], O1220) | ' + s('staleXp', 0) + ' / ' + s('staleCp', 0) + ' |',
+      '| endless best rows read behind the last write of this job, that write taken instead ([stale-read] endless, O1224) | ' + s('staleEb', 0) + ' |',
       '| XP / CP rows missing from a complete bulk read, found by the player\'s own read ([missed-row], O1220; off unless ROW_MISS_READ=1) / such reads that failed | ' + s('rowMissXp', 0) + ' / ' + s('rowMissCp', 0) + ' / ' + s('rowMissFail', 0) + ' |',
       '| give-back list (GIVEBACK_FILE, O1220): rows paid this run / waiting; paid so far / listed | ' + s('giveback', '0 / 0') + '; ' + s('givebackDone', '0 / 0') + ' |',
       '| settle XP / CP writes that failed, waiting for a later run / waiting writes that landed (Q318) | ' + s('rowQueued', 0) + ' / ' + s('rowRetried', 0) + ' |',
@@ -13799,10 +13826,26 @@ async function main() {
     nw.t = (was && Number(was.t)) || Date.now(); nw.n = n;
     return nw;
   };
+  // O1224: his last landed best on board `name` (the value that write carried), kept EB_LAST_HOLD_MS for the reads of later runs
+  //   (ebLastLay); taken away with a delete of the row (ebLastDrop); his live one on a board, or null (ebLastOf)
+  const ebLastKeep = (k, name, v) => {
+    if (!(EB_LAST_HOLD_MS > 0)) return;
+    const b = lpBacklog[k] = lpBacklog[k] || {};
+    const m = b.el = (b.el && typeof b.el === 'object' && !Array.isArray(b.el)) ? b.el : {};
+    m[name] = { v: v | 0, t: Date.now() }; backlogDirty = true;
+  };
+  const ebLastDrop = (sid, name) => {
+    const k = pid(String(sid)), e = lpBacklog[k];
+    if (!e || !e.el || typeof e.el !== 'object' || e.el[name] == null) return;
+    delete e.el[name]; if (!Object.keys(e.el).length) delete e.el; if (!Object.keys(e).length) delete lpBacklog[k];
+    backlogDirty = true;
+  };
+  const ebLastOf = (sid, name) => { const e = lpBacklog[pid(String(sid))], l = e && e.el && e.el[name]; return (l && ebLastLive(l, Date.now())) ? l : null; };
   const ebAfter = (name, sid, w, landed) => {
     const k = pid(String(sid)), e = lpBacklog[k], was = e && e.ew && e.ew[name];
     if (landed) {
       goneClear(sid);   // O775
+      ebLastKeep(k, name, w.s);   // O1224 (before the return below: most landed writes have no waiting write)
       if (!was || (w.s | 0) < (was.v | 0)) return;
       aheadLanded('ew|' + k + '|' + name, was, '  endless best write of ' + plog(sid) + ' on ' + name + ' laid ahead by a run that ended before its outcome was known landed: ' + (w.s | 0),
         () => { RUN.ebDone = (RUN.ebDone | 0) + 1; console.log('  endless best write of ' + plog(sid) + ' on ' + name + ' that failed before (' + (was.n | 0) + ' tries) landed: ' + (w.s | 0) + ' (Q319)'); });
@@ -13833,6 +13876,32 @@ async function main() {
   };
   // after a write pool went out: every entry, by the outcome of its write (rs: mapPool's results in key order; null = none went out)
   const ebAfterPool = (name, pool, rs) => Object.keys(pool || {}).forEach((sid, i) => ebAfter(name, sid, pool[sid], !!(rs && rs[i] && rs[i].status === 'fulfilled' && rs[i].value)));
+  // O1224: his last landed best on each board read this run (backlog el, live) against the row read there: a row below it, or
+  //   none, is a copy of the board behind that write -- the kept value is his row for every reader of the board this run (the
+  //   best map only, never the write pool: it is on the board). A missing row of a fully banned account is left as read (the
+  //   sanctions job moved it off; the ban board not read = as if not banned, architecture decision 10). byName: board name ->
+  //   ebBoards entry. Before the waiting writes are laid (a kept write at or above a waiting one ends that wait).
+  const ebLastLay = async (byName) => {
+    let n = 0, bans;
+    for (const k of Object.keys(lpBacklog)) {
+      const el = lpBacklog[k] && lpBacklog[k].el;
+      if (!el || typeof el !== 'object' || Array.isArray(el)) continue;
+      for (const name of Object.keys(el)) {
+        const l = el[name], d = byName.get(name);
+        if (!d || !d.ok || !ebLastLive(l, Date.now())) continue;
+        const sid = ebSid(k);
+        if (!sid) continue;
+        const row = d.best[sid] != null ? d.best[sid] | 0 : null;
+        if (row != null && row >= (l.v | 0)) continue;
+        if (row == null) { if (bans === undefined) bans = await banSetOnce(); if (bans && bans.has(String(sid))) continue; }
+        d.best[sid] = l.v | 0; n++;
+        RUN.staleEb = (RUN.staleEb | 0) + 1;
+        console.log('  [stale-read] endless ' + name + ' ' + plog(sid) + ': read ' + (row == null ? 'no row' : row) + ' without the last write of this job ('
+          + (l.v | 0) + ', ' + Math.round((Date.now() - Number(l.t)) / 1000) + ' s ago) -> that write is his row (O1224)');
+      }
+    }
+    return n;
+  };
   // a waiting write of his on board d against his row read this run (null: none): higher, it is laid over the row and goes out with
   //   this run's writes; not higher, the wait is over
   const ebLay = (k, d, sid, row) => {
@@ -13957,7 +14026,8 @@ async function main() {
       if (!id) continue;
       try {
         const br = await readBoardAll(id, 'classic ladder ' + name + ' (repack)');
-        for (const e of br.ents) { const was = e.score | 0, det = decodeDetails(e.detailData), sc = classicRowScore(was, det); if (sc !== was) rows.push({ name, id, sid: String(e.steamID), s: sc, was, det }); }
+        // O1224: not a row this job wrote a best to within EB_LAST_HOLD_MS (a row in the old key read then is a copy behind that write)
+        for (const e of br.ents) { const was = e.score | 0, det = decodeDetails(e.detailData), sc = classicRowScore(was, det); if (sc !== was && !ebLastOf(String(e.steamID), name)) rows.push({ name, id, sid: String(e.steamID), s: sc, was, det }); }
       } catch (e) { ghWarn('classic repack: ' + name + ' read failed (' + (e && e.message) + ') -- next hour (O569)'); }
     }
     // O624: the quiet exits save the chain memory only when the cup moved, so this run loads it, and writes it back when a 27
@@ -16668,6 +16738,7 @@ async function main() {
     }
     const names = ebNamesNow(cupWeekNow), byName = new Map(ebBoards.map((d) => [d.name, d]));
     for (const nm of names) if (!byName.has(nm)) ghWarn('endless best board ' + nm + ' missing from the Q319 board list -- its waiting writes are dropped (fix the list)');
+    await ebLastLay(byName);   // O1224: the last landed bests first (a read behind them takes them)
     for (const k of Object.keys(lpBacklog)) {
       const ew = lpBacklog[k] && lpBacklog[k].ew;
       if (!ew || typeof ew !== 'object') continue;
@@ -19162,6 +19233,7 @@ async function main() {
           if (dC && ebCancel(dC, sidC, packedC)) { console.log('  seedcap correction ' + cor.id + ': ' + labelC + ' ' + plog(sidC) + ' -- the run never reached the board, his row there stays'); continue; }
           if (!bidC || !bestMapC || bestMapC[sidC] == null || bestMapC[sidC] !== packedC) continue;
           const resC = await postForm('/ISteamLeaderboards/DeleteLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: bidC, steamid: sidC, format: 'json' });
+          if (dC) ebLastDrop(sidC, dC.name);   // O1224: the kept last write goes with the row (whether or not the delete is known to have landed)
           if (resC.ok) { delete bestMapC[sidC]; console.log('  seedcap correction ' + cor.id + ': deleted ' + labelC + ' entry ' + plog(sidC) + ' (packed ' + packedC + ')'); }
           else ghWarn('seedcap correction ' + cor.id + ': delete ' + labelC + ' ' + plog(sidC) + ' HTTP ' + resC.status);
         }
@@ -19177,7 +19249,9 @@ async function main() {
           if (!wbId) continue;
           for (const sidC of sidsC) {
             const e = await readUserEntry(wbId, sidC, 'weekly ' + wk);
-            if (!e || (e.score | 0) !== packedC) continue;
+            const wbName = cupWeekBoardName(baseC, wk), lW = ebLastOf(sidC, wbName);   // O1224: a copy behind the run's write that landed there
+            if ((!e || (e.score | 0) !== packedC) && !(lW && (lW.v | 0) === packedC && (!e || (e.score | 0) < packedC))) continue;
+            ebLastDrop(sidC, wbName);
             const resW = await postForm('/ISteamLeaderboards/DeleteLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: wbId, steamid: sidC, format: 'json' });
             if (resW.ok) console.log('  seedcap correction ' + cor.id + ': deleted week ' + wk + ' entry ' + plog(sidC) + ' (packed ' + packedC + ')');
             else ghWarn('seedcap correction ' + cor.id + ': delete week ' + wk + ' ' + plog(sidC) + ' HTTP ' + resW.status);
@@ -19846,3 +19920,4 @@ Object.assign(module.exports, { coopResumePerkLoose, PERK_SHAPE_WHY });   // O92
 Object.assign(module.exports, { ratingBanFilter });   // O827 a fully banned account keeps no row on the endless points board (test/rating-ban-rows.js)
 Object.assign(module.exports, { PASS_ON, PASS_XP_FILE, PASS_APPID, PASS_DAY_CAP, PASS_GONE_RETRY_MS, passPlan, passBoardName, passSeatsOfRec, passSeatsOf, passLoneShape, passCredit, passCreditMatch, passPrivateOf, passCreditPrivate, creditXpPrivateWith, loadPass, savePass });   // O1014 the friend's pass (test/pass-xp.js)
 Object.assign(module.exports, { GRANT_FLOOR_FILE, loadGrantFloor, grantMaskFrom });   // O1152 H3 piece A: the grant floor (test/grant-floor.js)
+Object.assign(module.exports, { EB_LAST_HOLD_MS, ebLastLive });   // O1224 the endless bests' last write against a lagging read (test/stale-endless-read.js)
