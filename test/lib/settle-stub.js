@@ -39,7 +39,7 @@ const SCRUB_LISTED = ['PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'ALLOW_TEST', 'DE
   'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB', 'PASS_WRITES_PER_RUN', 'PASS_PROMOTE_PER_RUN', 'PASS_WRITE_BUDGET_S', 'PASS_STOP_AT_S',   // O1014
   'ROW_LAST_HOLD_MS', 'ROW_MISS_READ', 'GIVEBACK_PER_RUN',   // O1220
   'EVT_PASS', 'EVT_OFF', 'EVT_TUNE', 'EVT_ROWS_PER_RUN', 'EVT_STOP_AT_S', 'EVT_WRITE_BUDGET_S', 'EVT_BOX_LB', 'EVT_CFG_LB',   // O1115
-  'EB_LAST_HOLD_MS', 'CUP_SETTLE_LAG_MS'];   // O1224
+  'EB_LAST_HOLD_MS', 'CUP_SETTLE_LAG_MS', 'SAVE_PRUNE_READS', 'SAVE_PRUNE_STOP_MS'];   // O1224
 const SCRUB = Array.from(new Set(SCRUB_LISTED.concat(RUN_STEP_VARS)));
 // the env of the validate.js child: this process's env minus SCRUB, the stub's fixed values on top, then the run's own
 //   (exported for test/settle-stub-env.js: a polluted parent env must not reach the child)

@@ -10431,6 +10431,13 @@ const CUP_BAN_WAIT_MS = 24 * 3600 * 1000;   // Q338: how long past a week's end 
 //   board after that (a seedcap delete aside), so the settle waits until the week has stood still this long: a read then is behind
 //   no write. CUP_SETTLE_LAG_MS=0: right away (the job before O1224).
 const CUP_SETTLE_LAG_MS = Math.max(0, Number(process.env.CUP_SETTLE_LAG_MS || 30 * 60000));
+// O1224: the past-season save box prune reads a row on its own before each delete; a read that fails is retried with a backoff
+//   (about 24 s), and the prune sits right before the season grants and the heartbeat write (the run's last write) -- so at most
+//   SAVE_PRUNE_READS own reads a box a run (whatever their outcome), the first failed one ends the box for the run (Steam is
+//   failing: the next row would wait the same), and nothing more is read or deleted once the run is SAVE_PRUNE_STOP_MS in
+//   (the season grants stop at 420 s). A row left on the board is harmless: the client shows it as expired.
+const SAVE_PRUNE_READS = Math.max(0, Number(process.env.SAVE_PRUNE_READS || 50) | 0);
+const SAVE_PRUNE_STOP_MS = Math.max(0, Number(process.env.SAVE_PRUNE_STOP_MS || 300000));
 // local end-to-end runs only: a real 40-player edition cannot be staged on the test twins, so CUP_THR_SOLO / CUP_THR_TEAM lower the
 //   thresholds when (and only when) the cup boards are the *_test twins; the production names ignore them
 if (/_test$/.test(ENDLESS_CUP_LB) && /_test$/.test(ENDLESS_CUP_HONOR_LB)) {
@@ -19825,20 +19832,53 @@ async function main() {
   // client knife 5.1a (2026-10-15, user call 10-07 "casual saves no longer expire with the season"): only the COMPETITIVE save boxes are pruned
   //   past their season (the competitive run is bound to the season seed); the casual checkpoint rows (and the classic ones, never on this
   //   list) stay until the run is resumed or replaced -- the client stopped refusing a past-season casual save the same day.
+  // O1224 (the user's call 2026-12-06: whether he played this season): the prune deleted on one bulk read. After a season turn the first runs take the
+  //   past-season rows 50 a box a run (1921 solo rows on 12-06: three hours and more), while players come back and save new runs;
+  //   a read from a copy behind such a save showed his old row and its delete took the new save. A competitive save row is always
+  //   written with a suspended segment record of that season (guard run_tracker.h), so an account with an endless record of this
+  //   season on this run's shards may have a save newer than the copy read: left alone (an old row that stays is harmless -- the
+  //   client shows it as expired, a new run only). A run whose shard read is not complete prunes nothing; the rest are read again on
+  //   their own right before the delete (still past-season, or kept). A read twice would not do it: both can be the old copy.
+  //   A start first sighted since this season began counts too: a run is started (its start row written) minutes before its first
+  //   save, so a player who saves between this run's shard read and its save box read is named by his start.
+  const seasonActive = new Set(), seasonActiveP = new Set();
+  for (const r of recs) { const d = r.d; if (!Array.isArray(d) || !isEndlessMt(d[2] | 0)) continue; const t = endlessTail(d); if (t && (t.seasonId | 0) === (seasonId | 0)) seasonActive.add(String(r.steamID)); }
+  //   (the season's start on the job's own clock: start sightings are stamped with it, the season table is on the season clock)
+  const seasonBegan = Number((SEASONS.find((s) => s && s.id === seasonId) || {}).start) - (seasonNowMs() - nowMs);
+  if (Number.isFinite(seasonBegan)) for (const m of Object.keys(startsPending || {})) {
+    const p = startsPending[m];
+    if (!p || typeof p !== 'object' || !(Number(p.t0) >= seasonBegan)) continue;
+    for (const h of Object.values(p.roster || {})) seasonActiveP.add(String(h));
+    for (const h of (Array.isArray(p.started) ? p.started : [])) seasonActiveP.add(String(h));
+  }
+  const pruneLate = () => Date.now() - (Number(RUN.t0) || Date.now()) >= SAVE_PRUNE_STOP_MS;   // O1224: leave the season grants and the heartbeat their time
+  let pruneStopped = false;
   for (const [sbxId, sbxLabel] of [[saveBoxId, 'save box'], [compFam.DUO.saveBoxId, 'duo save box'], [compFam.TRIO.saveBoxId, 'trio save box'], [compFam.QUAD.saveBoxId, 'quad save box'], [couchComp.saveBoxId, 'couch save box']]) {   // O606: + the couch competitive box
+  if (sbxId && seasonId >= 1 && !shardsComplete) { console.log(sbxLabel + ': shard read not complete this run -- no past-season prune (O1224)'); continue; }
+  if (sbxId && seasonId >= 1 && (pruneStopped || pruneLate())) { if (!pruneStopped) console.log('past-season prune stopped: the run is ' + Math.round((Date.now() - (Number(RUN.t0) || Date.now())) / 1000) + ' s in -- the rest next run (O1224)'); pruneStopped = true; break; }
   if (sbxId && seasonId >= 1) {
     try {
       const sb = await readBoardAll(sbxId, sbxLabel);
-      let nDel = 0;
+      let nDel = 0, nKept = 0, nRead = 0;
       for (const e of sb.ents) {
         const h = attest.saveBoxHead(decodeDetails(e.detailData));
         if (!h || (h.seasonId | 0) >= (seasonId | 0)) continue;
+        if (seasonActive.has(String(e.steamID)) || seasonActiveP.has(pid(String(e.steamID)))) { nKept++; continue; }   // O1224: played this season
         if (nDel >= 50) break;
+        if (nRead >= SAVE_PRUNE_READS) { console.log('  ' + sbxLabel + ': ' + nRead + ' own reads this run -- the rest next run (O1224)'); break; }   // O1224: own reads capped
+        if (pruneLate()) { pruneStopped = true; console.log('past-season prune stopped: the run is ' + Math.round((Date.now() - (Number(RUN.t0) || Date.now())) / 1000) + ' s in -- the rest next run (O1224)'); break; }
+        nRead++;
+        let e2;   // O1224: his own row again, right before the delete
+        try { e2 = await readUserEntry(sbxId, String(e.steamID), sbxLabel + ' (his row)'); }
+        catch (err) { nKept++; console.log('  ' + sbxLabel + ': ' + plog(String(e.steamID)) + ' his own row read failed -- this box waits for the next run (O1224)'); break; }   // Steam failing: the next row the same
+        const h2 = e2 ? attest.saveBoxHead(decodeDetails(e2.detailData)) : null;
+        if (!e2 || !h2 || (h2.seasonId | 0) >= (seasonId | 0)) { nKept++; console.log('  ' + sbxLabel + ': ' + plog(String(e.steamID)) + ' his row read again is not a past-season row -- kept (O1224)'); continue; }
         const dr = await postForm('/ISteamLeaderboards/DeleteLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: sbxId, steamid: String(e.steamID), format: 'json' });
         if (dr.ok) { nDel++; console.log('  ' + sbxLabel + ': pruned past-season row ' + plog(String(e.steamID)) + ' (season ' + h.seasonId + ')'); }
         else ghWarn(sbxLabel + ' prune ' + plog(String(e.steamID)) + ' HTTP ' + dr.status);
       }
       if (nDel) RUN.saveBoxPruned = (RUN.saveBoxPruned | 0) + nDel;
+      if (nKept) { RUN.saveBoxKept = (RUN.saveBoxKept | 0) + nKept; console.log('  ' + sbxLabel + ': ' + nKept + ' past-season row(s) kept this run -- played this season, or not past-season when read again (O1224)'); }
     } catch (e) { ghWarn(sbxLabel + ' prune failed: ' + (e && e.message)); }
   }
   }
