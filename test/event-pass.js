@@ -186,6 +186,9 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
     T('[2] lost state, first read: units found -> not written yet, what it found kept and saved (units 1000, tier 6, the time)',
       !r.err && rowPosts(r).length === 0 && e1 && e1.ns === 1 && e1.nr === 1000 && e1.nk === 6 && e1.nt === IN && e1.u === 60 && e1.w === 1 && r.R.seedFirst === 1, J([r.R, e1]));
     T('[2] ... the waiting key logged once, read again in 15 min', r.logs.filter((l) => /his row on the board 1000 \(tier 6\) -- read again in 15 min/.test(l)).length === 1, J(r.logs));
+    // FU6 2026-12-06: the state behind the board is said loud once a run (a warning: the run's annotations) and counted in the summary
+    T('[2] ... the state behind the board: one warning this run, counted in the summary line ("behind the board 1")',
+      r.calls.filter((c) => c[0] === 'warn' && /BEHIND THE BOARD/.test(c[1])).length === 1 && r.logs.some((l) => /^event pass: event 0 open.* behind the board 1[ ,]/.test(l)), J([r.calls.filter((c) => c[0] === 'warn'), r.logs.filter((l) => /^event pass: event/.test(l))]));
     const rw = await runJob({ now: IN + GAP - MIN, text: r.text, board: { [A]: rowA }, RUN: {} });
     T('[2] ... a run inside the gap: no read, no write, counted as waiting', !rw.err && rw.calls.every((c) => c[0] !== 'readRow' && !(c[0] === 'post' && c[1] === 70)) && rw.R.seedWait === 1, J([rw.R, rw.calls.map((c) => c[0])]));
     const rs = await runJob({ now: IN + GAP, text: rw.text, board: { [A]: rowA }, RUN: {} });
@@ -206,6 +209,7 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
     const rf = await runJob({ now: IN, board: {}, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
     T('[2] a first-timer (no row): one read, written this run, nothing kept for a second read', rowPosts(rf).length === 1 && rowPosts(rf)[0][3] === 60
       && rf.calls.filter((c) => c[0] === 'readRow').length === 1 && Object.values(rf.st.ev['0']).every((e) => e.nt === undefined && e.ns === undefined), J([rf.R, rowPosts(rf)]));
+    T('[2] ... and no "behind the board" warning, nothing of it in the summary', rf.calls.every((c) => !(c[0] === 'warn' && /BEHIND THE BOARD/.test(c[1]))) && !rf.logs.some((l) => /behind the board/.test(l)), J(rf.logs));
     {
       const PS = fs.readFileSync(path.join(H.ROOT, 'event-pass.js'), 'utf8'), anchor = 'const seeds = due.filter((p) => entriesOf(p).some((x) => x[1].ns));';
       const mf = path.join(H.ROOT, '.mutant-event-pass-seed-' + process.pid + '.js');

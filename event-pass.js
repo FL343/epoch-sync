@@ -334,6 +334,10 @@ async function run(ctx) {
             } catch (e) { R.seedFail = (R.seedFail | 0) + 1; warn('event pass: row ' + ctx.plog(sid) + ' not read back (' + String((e && e.message) || e).slice(0, 100) + ') -- not written this run (O1115)'); }
           });
           save();
+          // the state behind the board (FU6 2026-12-06): accounts this state never had already hold this event's units -- never on a
+          //   state kept run to run, so the event file was lost or put back from an older copy. One warning a run (the run's
+          //   annotations), counted in the summary line ("behind the board N"); EVT_OFF=hold holds the writes while someone looks
+          if (R.seedFirst) warn('event pass: ' + R.seedFirst + ' account(s) this state never had already hold this event\'s units on ' + name + ' -- the event state is BEHIND THE BOARD (' + ctx.file + ' lost or put back from an older copy?): their rows wait for a second read in ' + Math.round(SEED_GAP_MS / 60000) + ' min, then the larger is added; look before going on, EVT_OFF=hold holds the writes meanwhile (O1115)');
         }
         await ctx.mapPool(due, ctx.CONCURRENCY || 8, async (p) => {
           const anyE = entriesOf(p).map((x) => x[1]);
@@ -354,7 +358,7 @@ async function run(ctx) {
   } catch (e) { warn('event pass: rows failed (' + String((e && e.message) || e).slice(0, 100) + ') -- they wait for the next run (O1115)'); }
   save();
   log('event pass: ' + (live ? 'event ' + live.cfg.id + ' open (counts until ' + new Date(live.cfg.endMs + live.cfg.graceMs).toISOString() + ')' : 'no event open, rows waiting')
-    + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.seeded ? ' seeded ' + R.seeded : '') + (R.seedFirst ? ' first read ' + R.seedFirst : '') + (R.seedWait ? ' waiting ' + R.seedWait : '') + (R.seedFail ? ' unread ' + R.seedFail : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
+    + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.seeded ? ' seeded ' + R.seeded : '') + (R.seedFirst ? ' behind the board ' + R.seedFirst : '') + (R.seedWait ? ' waiting ' + R.seedWait : '') + (R.seedFail ? ' unread ' + R.seedFail : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
   if (ctx.RUN) ctx.RUN.eventPass = String(R.rows);
   return R;
 }
