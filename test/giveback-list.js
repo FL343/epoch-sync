@@ -12,10 +12,13 @@
 //   [4] a player whose row is not in this run's read waits (never counted from 0) and is paid by a later run; a fully banned
 //       one waits; a player on the CP read only is found through it
 //   [5] at most GIVEBACK_PER_RUN rows a run, the rest by the next runs (file order)
-//   [6] PT_MODE / another channel / past until / no file = nothing
+//   [6] PT_MODE / another channel / past until / no file = nothing -- past until whatever the state: a list paid out and
+//       retired is not paid again by a run whose endless-solo.json holds no mark (lost, unreadable, rolled back)
 //   [7] the row paid is kept as his last write: a read behind it in the next run does not take it back
 //   [8] wiring pins: after the settle loop's last seedcap restore, before the dry-run return and the state save
 //   [9] mutations
+//   [10] the shipped lists/giveback.json: o1220 (paid out in full 2026-12-06) stays in the file, retired; no list is shipped
+//        live for long; ids are unique
 // Usage: node test/giveback-list.js
 // ============================================================
 const fs = require('fs'), path = require('path'), os = require('os');
@@ -189,7 +192,11 @@ let applied = null;
 {
   const none = (r) => r.code === 0 && paidLines(r) === 0 && !xpTo(r, S1).length && !Object.keys(gbOf(r)).length;
   T('[6] another channel named in the list: nothing', none(run({ list: listOf(ALL, { channel: 'demo' }) })));
-  T('[6] past until: nothing', none(run({ list: listOf(ALL, { until: new Date(NOW - 60000).toISOString() }) })));
+  // run() starts from no state: no row is marked paid. That is the run after endless-solo.json was lost / unreadable (loadSolo
+  //   answers that with an empty state) or rolled back behind the pay-out -- a retired list must stay unpaid there.
+  const exp = run({ list: listOf(ALL, { until: new Date(NOW - 60000).toISOString() }) });
+  T('[6] past until: nothing, though no row is marked paid in the state (a retired list is not paid again when the marks are gone)', none(exp) && !cpTo(exp, S1).length && !xpTo(exp, S2).length
+    && !/giveback o1220/.test(exp.out) && !((exp.state.SOLO_FILE || {}).gb), exp.out.slice(-300));
   T('[6] no list file: nothing', none(H.runCron(world(), null, null, null, 'giveback-list')));
   const pt = run(null, null, { PT_MODE: '1', DEMO_APPID: '1' });
   T('[6] the demo / playtest job (PT_MODE): nothing', paidLines(pt) === 0 && !xpTo(pt, S1).length, pt.out.slice(-300));
@@ -242,6 +249,33 @@ mutant("(ax > 0 && xp[sid] == null) || (ac > 0 && cp[sid] == null)) { waitL++; c
 mutant('if (budget <= 0) break;', '', 'the per-run cap ignored', (p) => { const r = run(null, null, { GIVEBACK_PER_RUN: '2' }, p); return r.code === 0 && paidLines(r) === 6; });
 // a banned account paid
 mutant('(bans && bans.has(sid)) || ', '', 'a fully banned account paid', (p) => { const r = run({ ban: [S5] }, null, null, p); return r.code === 0 && J(xpTo(r, S5)) === J([105]); });
+// the until gate gone: a retired list is paid by a run whose state holds no mark
+mutant('if (!(until > nowMs)) continue;', '', 'a list past its until still paid', (p) => {
+  const r = run({ list: listOf(ALL, { until: new Date(NOW - 60000).toISOString() }) }, null, null, p);
+  return r.code === 0 && paidLines(r) === 6 && J(xpTo(r, S1)) === J([413 + 2344]);
+});
+
+// ---- [10] the shipped list file ----
+{
+  const file = path.join(path.dirname(H.VALIDATE), 'lists', 'giveback.json');
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  const lists = j ? (Array.isArray(j) ? j : [j]) : [];
+  const o = lists.filter((L) => L && L.id === 'o1220');
+  // o1220 was paid out in full on 2026-12-06 (6741 of 6741 rows marked) and then retired. Its rows stay for the record and so
+  //   that a later list cannot take its id; its until stays in the past: live again, nothing but the marks in endless-solo.json
+  //   would stand between a run and 6741 rows paid a second time (see [6]).
+  T('[10] the shipped file reads and holds the o1220 list once, with its rows', lists.length >= 1 && o.length === 1 && o[0].v === 1 && Object.keys(o[0].rows || {}).length === 6741, lists.length + ' ' + o.length);
+  T('[10] o1220 is retired: its until is not after 2026-12-06T14:09Z and loadGiveback gives no o1220 list', o.length === 1 && Date.parse(o[0].until) <= Date.parse('2026-12-06T14:09:00Z')
+    && !v.loadGiveback(file, 'ea', NOW).some((L) => L.id === 'o1220'), o.length ? String(o[0].until) : 'no o1220 list');
+  // a list is live only while it is being paid: none is shipped live further ahead than LIVE_MAX_DAYS (retire it -- its until into
+  //   the past -- with the first code push after its last row is marked)
+  const LIVE_MAX_DAYS = 14;
+  const far = lists.filter((L) => L && Date.parse(String(L.until || '')) > NOW + LIVE_MAX_DAYS * 86400000).map((L) => L.id + ' until ' + L.until);
+  T('[10] no shipped list is live more than ' + LIVE_MAX_DAYS + ' days ahead', !far.length, far.join('; '));
+  const ids = lists.map((L) => L && L.id);
+  T('[10] list ids are unique in the shipped file (the paid marks are kept per id)', new Set(ids).size === ids.length, J(ids));
+}
 
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (giveback-list) ===' : '\n=== PASS -- 0 fail (giveback-list) ===');
 process.exit(failN ? 1 : 0);
