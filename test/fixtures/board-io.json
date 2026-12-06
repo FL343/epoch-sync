@@ -1,0 +1,1191 @@
+{
+ "v": 1,
+ "about": "O1224: every leaderboard read / write / delete of the reconcile repo (test/lib/board-io-sites.js signatures), with how a copy of the board behind a write is handled. test/board-io-registry.js",
+ "sites": [
+  {
+   "sig": "audit.js | read | main | 'campaign box'",
+   "n": 1,
+   "class": "readonly",
+   "note": "audit job: reads only"
+  },
+  {
+   "sig": "audit.js | read | main | 'report board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "audit job: reads only"
+  },
+  {
+   "sig": "audit.js | read | main | 'shard'",
+   "n": 1,
+   "class": "readonly",
+   "note": "audit job: reads only"
+  },
+  {
+   "sig": "audit.js | read | main | label + ' board'",
+   "n": 2,
+   "class": "readonly",
+   "note": "audit job: reads only"
+  },
+  {
+   "sig": "event-pass.js | read | run | 'cron pulse board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "O1115: the carrier account only (first row of the event config / cron pulse board); nothing taken from its values"
+  },
+  {
+   "sig": "event-pass.js | read | run | 'event cfg board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "O1115: the carrier account only (first row of the event config / cron pulse board); nothing taken from its values"
+  },
+  {
+   "sig": "event-pass.js | read1 | run | 'event box'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1115: read only for a key the state never had (state lost); units there -> read again SEED_GAP_MS later, the larger of the two added once; nothing there = a new key",
+   "guard": "evseed"
+  },
+  {
+   "sig": "event-pass.js | set | run | bid",
+   "n": 1,
+   "class": "state",
+   "note": "O1115: the event box row, absolute, from event-pass.json (the read back only through the seed above)"
+  },
+  {
+   "sig": "event-pass.js | set | run | id",
+   "n": 1,
+   "class": "state",
+   "note": "O1115: the event config carrier row, from the event table in code + EVT_TUNE"
+  },
+  {
+   "sig": "feedback.js | delete | main | ?",
+   "n": 1,
+   "class": "state",
+   "note": "feedback job: moderation deletes from its state / ops list"
+  },
+  {
+   "sig": "feedback.js | read | main | 'feedback votes'",
+   "n": 1,
+   "class": "inbox",
+   "note": "feedback job: player voice boxes (client-written) / its own tallies"
+  },
+  {
+   "sig": "feedback.js | read | main | 'voice box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "feedback job: player voice boxes (client-written) / its own tallies"
+  },
+  {
+   "sig": "feedback.js | read | main | name",
+   "n": 1,
+   "class": "inbox",
+   "note": "feedback job: player voice boxes (client-written) / its own tallies"
+  },
+  {
+   "sig": "feedback.js | set | main | ?",
+   "n": 2,
+   "class": "state",
+   "note": "feedback job: tallies from its state file"
+  },
+  {
+   "sig": "grants.js | get | api | -",
+   "n": 1,
+   "class": "readonly",
+   "note": "grants job (Steam inventory): reads boxes to decide grants (idempotent by item)"
+  },
+  {
+   "sig": "sanctions.js | delete | delRow | ?",
+   "n": 1,
+   "class": "accepted",
+   "note": "sanctions job: exile / expiry (see setRow)"
+  },
+  {
+   "sig": "sanctions.js | read | sweepExpired | 'ban sweep'",
+   "n": 1,
+   "class": "readonly",
+   "note": "sanctions job: its own ban board, expiry sweep"
+  },
+  {
+   "sig": "sanctions.js | read1 | enactBan | 'exile ' + name",
+   "n": 1,
+   "class": "accepted",
+   "note": "sanctions job: the row moved at a ban (see setRow)"
+  },
+  {
+   "sig": "sanctions.js | read1 | restoreRows | 'restore ' + name",
+   "n": 1,
+   "class": "accepted",
+   "note": "sanctions job: unban restore (see setRow)"
+  },
+  {
+   "sig": "sanctions.js | set | setRow | ?",
+   "n": 2,
+   "class": "accepted",
+   "note": "sanctions job: exile / restore copies a row to / from <board>_banned; a ban or unban is manual and rare -- a copy minutes behind a write could move an older value (noted in O1224 plan)"
+  },
+  {
+   "sig": "seedcap.js | read | readGroups | s.name",
+   "n": 1,
+   "class": "inbox",
+   "note": "seedcap job: record shards (client-written)"
+  },
+  {
+   "sig": "seedcap.js | set | writeOffense | ?",
+   "n": 1,
+   "class": "state",
+   "note": "seedcap job: offense counts from its state"
+  },
+  {
+   "sig": "tools/feedback-admin.js | delete | nuke | ?",
+   "n": 1,
+   "class": "ops",
+   "note": "an ops tool run by hand"
+  },
+  {
+   "sig": "tools/feedback-admin.js | get | boxTexts | -",
+   "n": 1,
+   "class": "ops",
+   "note": "an ops tool run by hand"
+  },
+  {
+   "sig": "tools/feedback-admin.js | read | nuke | name",
+   "n": 1,
+   "class": "ops",
+   "note": "an ops tool run by hand"
+  },
+  {
+   "sig": "tools/persist-census.js | read | main | 'save box'",
+   "n": 1,
+   "class": "ops",
+   "note": "an ops tool run by hand"
+  },
+  {
+   "sig": "tools/persist-census.js | read | main | 'shard'",
+   "n": 1,
+   "class": "ops",
+   "note": "an ops tool run by hand"
+  },
+  {
+   "sig": "tools/resettle-steam.js | delete | top | ?",
+   "n": 1,
+   "class": "ops",
+   "note": "an ops tool run by hand"
+  },
+  {
+   "sig": "tools/resettle-steam.js | get | top | -",
+   "n": 1,
+   "class": "ops",
+   "note": "an ops tool run by hand"
+  },
+  {
+   "sig": "tools/resettle-steam.js | set | top | ?",
+   "n": 1,
+   "class": "ops",
+   "note": "an ops tool run by hand"
+  },
+  {
+   "sig": "validate.js | def | readBoardAll | -",
+   "n": 1,
+   "class": "def",
+   "note": "the bulk / single-row read helpers themselves"
+  },
+  {
+   "sig": "validate.js | def | readUserEntry | -",
+   "n": 1,
+   "class": "def",
+   "note": "the bulk / single-row read helpers themselves"
+  },
+  {
+   "sig": "validate.js | delete | main | bidC",
+   "n": 1,
+   "class": "guard",
+   "note": "seedcap correction: deletes only the convicted value (best map, el-overlaid), drops el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | delete | main | sbxId",
+   "n": 1,
+   "class": "guard",
+   "note": "after both checks",
+   "guard": "savebox"
+  },
+  {
+   "sig": "validate.js | delete | main | wbId",
+   "n": 1,
+   "class": "guard",
+   "note": "seedcap correction on an earlier week, drops el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | delete | maintainCup | honorId",
+   "n": 1,
+   "class": "state",
+   "note": "verdict / bans"
+  },
+  {
+   "sig": "validate.js | delete | maintainRating | bid",
+   "n": 1,
+   "class": "state",
+   "note": "plan from state / bans"
+  },
+  {
+   "sig": "validate.js | delete | maintainTrustBoard | tId",
+   "n": 1,
+   "class": "state",
+   "note": "decayed tier from state"
+  },
+  {
+   "sig": "validate.js | delete | processChatMute | muteId",
+   "n": 1,
+   "class": "guard",
+   "note": "expired row, after muteSame",
+   "guard": "mute"
+  },
+  {
+   "sig": "validate.js | delete | processSupporters | wallId",
+   "n": 1,
+   "class": "state",
+   "note": "the supporters state + the client opt-out box"
+  },
+  {
+   "sig": "validate.js | delete | sandboxRefusal | ?",
+   "n": 1,
+   "class": "def",
+   "note": "the sandbox fence text"
+  },
+  {
+   "sig": "validate.js | delete | writeOverall | bid",
+   "n": 1,
+   "class": "derived",
+   "note": "banned stray composite rows (ban board)"
+  },
+  {
+   "sig": "validate.js | get | passReadRow | -",
+   "n": 1,
+   "class": "accepted",
+   "note": "A13: the pass row is read once only when a pass state is new (state lost); lane off unless PASS_ON -- a state-loss seed (O1225 / the pass lane own it)"
+  },
+  {
+   "sig": "validate.js | get | readBoardAll | -",
+   "n": 1,
+   "class": "def",
+   "note": "inside readBoardAll"
+  },
+  {
+   "sig": "validate.js | get | readUserEntry | -",
+   "n": 1,
+   "class": "def",
+   "note": "inside readUserEntry"
+  },
+  {
+   "sig": "validate.js | read | banSetOnce | 'ban board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "the ban board (written by the sanctions job)"
+  },
+  {
+   "sig": "validate.js | read | classicRepackQuiet | 'classic ladder ' + name + ' (repack)'",
+   "n": 1,
+   "class": "guard",
+   "note": "O569 repack: rows with a live el skipped (O1224)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'couch casual board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'couch comp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'cp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1220 rowFresh (cl)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | read | main | 'endless board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'err box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | main | 'points board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O481: lpReadStale / lpFresh (ring receipt), backlog l / w / wp",
+   "guard": "lp"
+  },
+  {
+   "sig": "validate.js | read | main | 'quad endless board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'report box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | main | 'seasonal ' + low + ' comp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'seasonal couch casual board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'seasonal couch comp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'seasonal endless board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'seasonal quad endless board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'seasonal solo casual endless board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'seasonal solo comp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'seasonal trio endless board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'shard ' + label",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | main | 'solo casual endless board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'solo comp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'trio endless board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'unmatched box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | main | 'weekly ' + f.low + ' comp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'weekly solo comp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | 'xp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1220 rowFresh (xl), missed-row read",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | read | main | low + ' comp board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay (el), Q319 ebLay (ew)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | main | sbxLabel",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 past-season prune: played this season = kept, own read before the delete",
+   "guard": "savebox"
+  },
+  {
+   "sig": "validate.js | read | maintainCup | 'cup carrier board'",
+   "n": 1,
+   "class": "accepted",
+   "note": "A12: display counts carried over on quiet runs; a copy behind shows older counts until the next settling run rewrites them"
+  },
+  {
+   "sig": "validate.js | read | maintainCup | 'cup honor board'",
+   "n": 1,
+   "class": "state",
+   "note": "diff; want from the cup verdict state"
+  },
+  {
+   "sig": "validate.js | read | maintainCup | 'cup week ' + cup.s + ' size ' + pc + ' (winner steamIDs)'",
+   "n": 1,
+   "class": "readonly",
+   "note": "SteamID lookup only"
+  },
+  {
+   "sig": "validate.js | read | maintainCup | 'cup week ' + wk + ' size ' + pc",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 settled CUP_SETTLE_LAG_MS after the week",
+   "guard": "cup"
+  },
+  {
+   "sig": "validate.js | read | maintainCup | 'version gate board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "carrier only"
+  },
+  {
+   "sig": "validate.js | read | maintainRating | 'rating board'",
+   "n": 1,
+   "class": "state",
+   "note": "diff; want from the chain memory (O827)"
+  },
+  {
+   "sig": "validate.js | read | maintainRating | 'tiercut board'",
+   "n": 1,
+   "class": "state",
+   "note": "diff: already published?"
+  },
+  {
+   "sig": "validate.js | read | maintainRating | 'version gate board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "carrier only"
+  },
+  {
+   "sig": "validate.js | read | maintainRating | 'xp board (rating rows owed)'",
+   "n": 1,
+   "class": "readonly",
+   "note": "pid -> SteamID only"
+  },
+  {
+   "sig": "validate.js | read | maintainTrustBoard | 'trust board'",
+   "n": 1,
+   "class": "state",
+   "note": "diff + decay list; value from the signals state (a copy behind = a skipped write, redone at the next diff)"
+  },
+  {
+   "sig": "validate.js | read | passCands | 'pass claims'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processCampaignEndless | 'campaign endless box d' + dif",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processCampaignEndless | 'campaign endless ladder d' + dif",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 laneLastLay (lw)",
+   "guard": "lane"
+  },
+  {
+   "sig": "validate.js | read | processCampaignGrants | 'campaign box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processCampaignGrants | 'grant box'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1152 piece A: the grant floor -- grantMaskOf (read | floor | this run), grantNote on every row read",
+   "guard": "grant"
+  },
+  {
+   "sig": "validate.js | read | processCampaignStory | 'campaign story box d' + dif",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processCampaignStory | 'campaign story ladder d' + dif",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 laneLastLay (lw)",
+   "guard": "lane"
+  },
+  {
+   "sig": "validate.js | read | processChatMute | 'chat mute board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 muteSame before each write / delete",
+   "guard": "mute"
+  },
+  {
+   "sig": "validate.js | read | processChatMute | 'chat report box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processClassicOwners | 'grant box (classic)'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1152 piece A: the grant floor -- grantMaskOf (read | floor | this run), grantNote on every row read",
+   "guard": "grant"
+  },
+  {
+   "sig": "validate.js | read | processClassicOwners | 'xp board (classic)'",
+   "n": 1,
+   "class": "readonly",
+   "note": "candidate set only"
+  },
+  {
+   "sig": "validate.js | read | processLikes | 'like box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processLikes | 'like count board'",
+   "n": 1,
+   "class": "state",
+   "note": "likes.json is the truth; a row is adopted only above the state (state loss)"
+  },
+  {
+   "sig": "validate.js | read | processRedeems | 'grant box'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1152 piece A: the grant floor -- grantMaskOf (read | floor | this run), grantNote on every row read",
+   "guard": "grant"
+  },
+  {
+   "sig": "validate.js | read | processRedeems | 'redeem box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processRfduo | 'rfduo box'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processRfduo | 'rfduo ladder'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 laneLastLay (lw)",
+   "guard": "lane"
+  },
+  {
+   "sig": "validate.js | read | processSupporters | 'grant box'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1152 piece A: the grant floor -- grantMaskOf (read | floor | this run), grantNote on every row read",
+   "guard": "grant"
+  },
+  {
+   "sig": "validate.js | read | processSupporters | 'supporter opt-out'",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | processSupporters | 'xp board (supporters)'",
+   "n": 1,
+   "class": "readonly",
+   "note": "candidate set only"
+  },
+  {
+   "sig": "validate.js | read | readClassicLadder | label",
+   "n": 1,
+   "class": "guard",
+   "note": "O1224 ebLastLay over the classic ladders too",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read | readPulseMinute | 'cron pulse board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "cron pulse: the newest minute only"
+  },
+  {
+   "sig": "validate.js | read | readRecoverRows | 'recover ' + name",
+   "n": 1,
+   "class": "inbox",
+   "note": "client-written box, read as input"
+  },
+  {
+   "sig": "validate.js | read | writeOverall | label + ' board'",
+   "n": 1,
+   "class": "derived",
+   "note": "composite boards: diff + banned stray rows; value from the per-size best maps (guard eb), recomputed every settle"
+  },
+  {
+   "sig": "validate.js | read | writePulse | 'cron pulse board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "carrier account only"
+  },
+  {
+   "sig": "validate.js | read | writePulse | 'version gate board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "carrier account only"
+  },
+  {
+   "sig": "validate.js | read1 | ebRetry | 'endless best retry'",
+   "n": 1,
+   "class": "guard",
+   "note": "Q319 retry: written only when the row is below the waiting value (a copy behind it = written again, the same value)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | ladderGateOk | 'ladder gate s' + s",
+   "n": 1,
+   "class": "readonly",
+   "note": "the points ladder gate of a redeem (a decision, the row is not written; O481 rows lag at most minutes behind a points write)"
+  },
+  {
+   "sig": "validate.js | read1 | ladderGateOk | 'ladder gate'",
+   "n": 1,
+   "class": "readonly",
+   "note": "the points ladder gate of a redeem (a decision, the row is not written; O481 rows lag at most minutes behind a points write)"
+  },
+  {
+   "sig": "validate.js | read1 | lpRowOf | label || 'points'",
+   "n": 1,
+   "class": "guard",
+   "note": "O481 points row read on its own (lpFresh)",
+   "guard": "lp"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'endless best ' + name",
+   "n": 1,
+   "class": "guard",
+   "note": "Q319 lay of a waiting write (only where higher)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'endless'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'points'",
+   "n": 1,
+   "class": "guard",
+   "note": "O481 on-demand base read",
+   "guard": "lp"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'quad endless'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'reissue classic ' + F.low",
+   "n": 1,
+   "class": "guard",
+   "note": "W397 one-shot reissue: written only above max(row, best map) -- the best map is el-overlaid",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'seasonal ' + fam.low + ' comp'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'seasonal endless'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'seasonal quad endless'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'seasonal solo casual endless'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'seasonal solo comp'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'seasonal trio endless'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'solo casual endless'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'solo comp'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'trio endless'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'weekly ' + wk",
+   "n": 1,
+   "class": "guard",
+   "note": "seedcap correction on an earlier week: the row or the live el equal to the convicted value",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | 'xp'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1220 consolation XP base (rowFresh)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | read1 | main | fam.low + ' comp'",
+   "n": 1,
+   "class": "guard",
+   "note": "on-demand base read of an incomplete bulk read; ebLastLay runs after it",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | read1 | main | sbxLabel + ' (his row)'",
+   "n": 1,
+   "class": "guard",
+   "note": "his save row again before the delete",
+   "guard": "savebox"
+  },
+  {
+   "sig": "validate.js | read1 | missRead | label",
+   "n": 2,
+   "class": "guard",
+   "note": "O1220 (2) a player missing from a complete bulk read",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | read1 | muteSame | 'chat mute (his row)'",
+   "n": 1,
+   "class": "guard",
+   "note": "his own row again",
+   "guard": "mute"
+  },
+  {
+   "sig": "validate.js | read1 | passPromote | 'pass promote'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1220 pass promote XP base (freshOf = rowFresh)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | read1 | prevLpEntryOf | label || 'prev points'",
+   "n": 1,
+   "class": "guard",
+   "note": "O481 last season row",
+   "guard": "lp"
+  },
+  {
+   "sig": "validate.js | read1 | processLikes | 'like count board'",
+   "n": 1,
+   "class": "state",
+   "note": "likes.json is the truth (a missing wanted row read on its own)"
+  },
+  {
+   "sig": "validate.js | read1 | processRedeems | 'wallet'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1220 the redeem wallet (rowFresh cw)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | set | classicRepackWrite | r.id",
+   "n": 1,
+   "class": "guard",
+   "note": "O569 repack: the settle path skips rows the (el-overlaid) best map does not show, the quiet path rows with el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | ebRetry | bid",
+   "n": 1,
+   "class": "guard",
+   "note": "Q319 retry (ebAfter keeps el)",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | lpPrevRetry | prevLpId",
+   "n": 1,
+   "class": "guard",
+   "note": "backlog wp",
+   "guard": "lp"
+  },
+  {
+   "sig": "validate.js | set | main | F.id",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | bid",
+   "n": 2,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | compId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | compSeasonId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | cpId",
+   "n": 1,
+   "class": "guard",
+   "note": "settle CP (rowAfterWrite)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | set | main | enClassicSoloId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | enId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | enQuadId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | enQuadSeasonId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | enSeasonId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | enSoloId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | enSoloSeasonId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | enTrioId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | enTrioSeasonId",
+   "n": 1,
+   "class": "guard",
+   "note": "a best above the (el-overlaid) row; ebAfterPool keeps el",
+   "guard": "eb"
+  },
+  {
+   "sig": "validate.js | set | main | rankedId",
+   "n": 1,
+   "class": "state",
+   "note": "the skill state (hidden rating)"
+  },
+  {
+   "sig": "validate.js | set | main | xpId",
+   "n": 1,
+   "class": "guard",
+   "note": "settle XP (rowAfterWrite)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | set | main | xpId0",
+   "n": 1,
+   "class": "guard",
+   "note": "consolation XP write (rowLanded)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | set | maintainCup | cId",
+   "n": 1,
+   "class": "accepted",
+   "note": "A12: the cup carrier (display only, self-heals next settle)"
+  },
+  {
+   "sig": "validate.js | set | maintainCup | honorId",
+   "n": 1,
+   "class": "state",
+   "note": "the cup verdict state"
+  },
+  {
+   "sig": "validate.js | set | maintainRating | bid",
+   "n": 1,
+   "class": "state",
+   "note": "the chain memory"
+  },
+  {
+   "sig": "validate.js | set | maintainRating | tcId",
+   "n": 1,
+   "class": "state",
+   "note": "the tier-cut table from state"
+  },
+  {
+   "sig": "validate.js | set | maintainTrustBoard | tId",
+   "n": 1,
+   "class": "state",
+   "note": "value from the signals state"
+  },
+  {
+   "sig": "validate.js | set | passWriteRows | id",
+   "n": 1,
+   "class": "state",
+   "note": "the pass state (after its one-time seed, see passReadRow)"
+  },
+  {
+   "sig": "validate.js | set | processCampaignEndless | lbId",
+   "n": 1,
+   "class": "guard",
+   "note": "a score above the (lw-overlaid) row; laneLastKeep",
+   "guard": "lane"
+  },
+  {
+   "sig": "validate.js | set | processCampaignEndless | offId",
+   "n": 1,
+   "class": "state",
+   "note": "offense counts from the lane state"
+  },
+  {
+   "sig": "validate.js | set | processCampaignGrants | gtId",
+   "n": 1,
+   "class": "guard",
+   "note": "mask from grantMaskOf; grantNote on the landed write, grantFloorSave",
+   "guard": "grant"
+  },
+  {
+   "sig": "validate.js | set | processCampaignStory | lbId",
+   "n": 1,
+   "class": "guard",
+   "note": "a score above the (lw-overlaid) row; laneLastKeep",
+   "guard": "lane"
+  },
+  {
+   "sig": "validate.js | set | processCampaignStory | offId",
+   "n": 1,
+   "class": "state",
+   "note": "offense counts from the lane state"
+  },
+  {
+   "sig": "validate.js | set | processChatMute | muteId",
+   "n": 1,
+   "class": "guard",
+   "note": "now + AUTO_MUTE_MIN, after muteSame",
+   "guard": "mute"
+  },
+  {
+   "sig": "validate.js | set | processClassicOwners | gtId",
+   "n": 1,
+   "class": "guard",
+   "note": "mask from grantMaskOf; grantNote on the landed write, grantFloorSave",
+   "guard": "grant"
+  },
+  {
+   "sig": "validate.js | set | processLikes | cntId",
+   "n": 1,
+   "class": "state",
+   "note": "likes.json"
+  },
+  {
+   "sig": "validate.js | set | processRedeems | cpIdF",
+   "n": 1,
+   "class": "guard",
+   "note": "redeem debit (rowLanded)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | set | processRedeems | gtLb.id || gtLb.ID",
+   "n": 1,
+   "class": "guard",
+   "note": "mask from grantMaskOf; grantNote on the landed write, grantFloorSave",
+   "guard": "grant"
+  },
+  {
+   "sig": "validate.js | set | processRfduo | lbId",
+   "n": 1,
+   "class": "guard",
+   "note": "a score above the (lw-overlaid) row; laneLastKeep",
+   "guard": "lane"
+  },
+  {
+   "sig": "validate.js | set | processSupporters | gtId",
+   "n": 1,
+   "class": "guard",
+   "note": "mask from grantMaskOf; grantNote on the landed write, grantFloorSave",
+   "guard": "grant"
+  },
+  {
+   "sig": "validate.js | set | processSupporters | wallId",
+   "n": 1,
+   "class": "state",
+   "note": "the supporters state"
+  },
+  {
+   "sig": "validate.js | set | rowRetry | bid",
+   "n": 1,
+   "class": "guard",
+   "note": "backlog xw / cw / rw value (a failed write again)",
+   "guard": "row"
+  },
+  {
+   "sig": "validate.js | set | sandboxRefusal | ?",
+   "n": 1,
+   "class": "def",
+   "note": "the sandbox fence text (refuses a write to a non-test board in a sandbox run)"
+  },
+  {
+   "sig": "validate.js | set | trustLedgerEnd | bid",
+   "n": 1,
+   "class": "state",
+   "note": "trust.json mirror"
+  },
+  {
+   "sig": "validate.js | set | writeLpRow | lpBoardId",
+   "n": 1,
+   "class": "guard",
+   "note": "O481 base + receipts",
+   "guard": "lp"
+  },
+  {
+   "sig": "validate.js | set | writeOverall | bid",
+   "n": 1,
+   "class": "derived",
+   "note": "composite rows from the per-size best maps (guard eb)"
+  },
+  {
+   "sig": "validate.js | set | writePulse | id",
+   "n": 1,
+   "class": "state",
+   "note": "the current minute"
+  }
+ ]
+}
