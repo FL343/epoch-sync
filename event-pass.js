@@ -45,11 +45,28 @@
 //   { <key>: { u: units, t: tier (only raised), ks: the last KEEP credit keys (salted hashes: a replay of a credit -- a
 //   resettle, a recovery -- adds nothing), s: the sealed account (dropped once his row landed), w: 1 = his row is not on the
 //   board yet, ns: 1 = a key this state never had: his row on the board is read and added before his first write (a state
-//   lost never writes a row smaller), f: failed writes in a row, g: when Steam last answered 27 (his row waits a
+//   lost never writes a row smaller), nr / nk / nt: what the first of two such reads found (units, tier) and when (below),
+//   f: failed writes in a row, g: when Steam last answered 27 (his row waits a
 //   day) } }, cfg: { <id>: the carrier row last written (hex) }, cp: the carrier account's pid }. Not in the XP state: a seed-cap veto restores that
 //   wholesale, and a vetoed match keeps its XP (and so its event units).
 //   A missing file is an empty state (the event's first run; a row of a key it does not have is read back before its first
-//   write, ns). A file there but unreadable, or of a version this job does not know, is NEVER read as empty: the whole lane
+//   write, ns). The read back (FU6 2026-12-06, after O1220: Steam answers a read from one of several copies of a board, and
+//   one can be minutes behind a write -- every such read in the job's logs came within 10 minutes of the write it missed):
+//     none of this event's units on his row -> a first-timer: written this run, no wait (the event's opening hour stays as fast as
+//       ever: every account is new then and finds nothing)
+//     units there (this state is behind the board) -> not written yet: what the read found is kept (nr / nk / nt) and saved,
+//       the row is read again SEED_GAP later, the larger of the two reads (units only grow) is added once, then written. The
+//       waiting key takes no slot of EVT_ROWS_PER_RUN (rowDue). A read that fails waits for the next run.
+//     Left open, on purpose: a state lost mid-event, and the copy read still behind the FIRST row the lost state wrote him
+//       (written minutes before the loss) -- that read finds no units and he is written from this state's units alone. Closing
+//       it would hold every first-timer SEED_GAP whenever the file is young (a missing file cannot tell the event's first run
+//       from a loss), for a state loss that needs a hand to delete a committed file.
+//   The two states the board alone cannot tell apart: the event file alone lost (the settles' marks kept: the units on his row
+//     are not counted again -> added, as above) and every state file one or more runs behind (a state push and its cache copy
+//     both failed, or a disaster-recovery tier starting from a mirror behind): those runs' matches settle again, so a key
+//     first credited there counts his units again on top of his row -> that row comes out above what he earned (never below;
+//     architecture decision 10). test/event-pass.js [2] pins both.
+//   A file there but unreadable, or of a version this job does not know, is NEVER read as empty: the whole lane
 //   stands still that run (no count, no write) with an error line -- restore it from the repo's history (the persist step
 //   commits it every run); the matches settle as ever. Rows carry absolute values (ForceUpdate), never increments: a run cut
 //   after a row landed writes the same row again.
@@ -62,6 +79,8 @@ const DOMAIN = 'evt';            // the lane's own pseudonym domain (validate.js
                                  //   pid('evt|' + account) -- it matches no pid of the other state files, so the units on the
                                  //   public board tie a key of this file to an account and to nothing else
 const GONE_RETRY_MS = 24 * 3600000;
+const SEED_GAP_MS = 15 * 60000;  // the second read back of a row (header: the read back): every read behind a write in the job's
+                                 //   logs came within 10 minutes of it (O1220, 2026-12-06)
 const FAIL_MAX = 300;            // failed writes in a row (about a day of runs) before a row stops being tried
 const VER = 1;
 
@@ -124,8 +143,10 @@ const badLine = (ctx) => 'event pass: ' + ctx.file + ' is there but unreadable (
 // EVT_OFF as the operator set it (a repository secret: a web paste or a pipe can leave a newline or spaces -- trimmed, case
 //   folded): '1' = the stop (validate.js EVT_ON false, nothing of this lane runs), 'hold' = count, hold the writes; else on
 function offMode() { return String(process.env.EVT_OFF == null ? '' : process.env.EVT_OFF).trim().toLowerCase(); }
-// a row due now: not on the board yet, and not waiting out a day after Steam answered 27
-function rowDue(e, now) { return !!(e && e.w) && !(Number(e.g) > 0 && now - Number(e.g) < GONE_RETRY_MS); }
+// a key between the two reads back of his row (header: the read back): not due until SEED_GAP after the first
+function seedWaiting(e, now) { return !!(e && e.ns) && Number(e.nt) > 0 && now - Number(e.nt) < SEED_GAP_MS; }
+// a row due now: not on the board yet, not waiting out a day after Steam answered 27, not between the two reads back
+function rowDue(e, now) { return !!(e && e.w) && !(Number(e.g) > 0 && now - Number(e.g) < GONE_RETRY_MS) && !seedWaiting(e, now); }
 function pendingRows(st, now) {
   for (const id of Object.keys(st.ev)) { const m = st.ev[id] || {}; for (const p of Object.keys(m)) if (rowDue(m[p], now)) return true; }
   return false;
@@ -255,11 +276,13 @@ async function run(ctx) {
   }
   // 3) the rows that moved (and the ones that failed before)
   try {
-    const due = [];
+    const due = [], waits = new Set();
     for (const id of Object.keys(st.ev)) for (const p of Object.keys(st.ev[id] || {})) {
       const e = st.ev[id][p];
-      if (rowDue(e, now) && due.indexOf(p) < 0) due.push(p);
+      if (seedWaiting(e, now)) waits.add(p);
+      else if (rowDue(e, now) && due.indexOf(p) < 0) due.push(p);
     }
+    if (waits.size) { R.seedWait = waits.size; for (let i = due.length - 1; i >= 0; i--) if (waits.has(due[i])) due.splice(i, 1); }   // his row holds every event's cell: none written while one waits, nor a slot taken
     const per = envNum('EVT_ROWS_PER_RUN', 300, 0, 5000);
     if (due.length > per) { R.rowsLeft += due.length - per; due.length = per; }
     if (due.length) {
@@ -281,7 +304,7 @@ async function run(ctx) {
         if (seeds.length) {
           await ctx.mapPool(seeds, ctx.CONCURRENCY || 8, async (p) => {
             const sid = sidOf(p);
-            if (!sid) { for (const x of entriesOf(p)) delete x[1].ns; return; }   // sealed under another salt: never readable or writable here (the write step drops it)
+            if (!sid) { for (const x of entriesOf(p)) { delete x[1].ns; delete x[1].nr; delete x[1].nk; delete x[1].nt; } return; }   // sealed under another salt: never readable or writable here (the write step drops it)
             if (late()) return;
             try {
               const row = await ctx.readUserEntry(bid, sid, 'event box');
@@ -289,14 +312,24 @@ async function run(ctx) {
               for (const [id, e] of entriesOf(p)) {
                 if (!e.ns) continue;
                 const c = d ? EP.cellOf(d, id | 0) : null;
-                if (c && c.units > 0) {
-                  const cfg = (live && String(live.cfg.id) === id) ? live.cfg : EP.copyCfg(EP.eventOf(id | 0) || EP.EVENTS[0]);
-                  e.u = Math.min(EP.MAX_UNITS, (e.u | 0) + c.units);
-                  e.t = Math.max(e.t | 0, c.tier, EP.tierOf(cfg, e.u));
-                  R.seeded = (R.seeded | 0) + 1;
-                  log('  event-pass ' + ctx.plog(sid) + ': his row on the board ' + c.units + ' (tier ' + c.tier + ') added before the first write of this state -> ' + e.u + ' (O1115)');
+                const units = (c && c.units > 0) ? (c.units | 0) : 0, tier = (c && c.units > 0) ? (c.tier | 0) : 0;
+                if (!(Number(e.nt) > 0) && units > 0) {
+                  // the first read (header: the read back): units there (this state is behind his row) -> kept, read again later
+                  e.nr = units; e.nk = tier; e.nt = now;
+                  R.seedFirst = (R.seedFirst | 0) + 1;
+                  log('  event-pass ' + ctx.plog(sid) + ': his row on the board ' + units + ' (tier ' + tier + ') -- read again in ' + Math.round(SEED_GAP_MS / 60000) + ' min before the first write of this state (O1115)');
+                  continue;
                 }
-                delete e.ns;
+                // the second read (or the only one: none there, a state old enough): the larger of the two reads, added once
+                const best = Math.max(e.nr | 0, units), bt = Math.max(e.nk | 0, tier);
+                if (best > 0) {
+                  const cfg = (live && String(live.cfg.id) === id) ? live.cfg : EP.copyCfg(EP.eventOf(id | 0) || EP.EVENTS[0]);
+                  e.u = Math.min(EP.MAX_UNITS, (e.u | 0) + best);
+                  e.t = Math.max(e.t | 0, bt, EP.tierOf(cfg, e.u));
+                  R.seeded = (R.seeded | 0) + 1;
+                  log('  event-pass ' + ctx.plog(sid) + ': his row on the board ' + best + ' (tier ' + bt + ')' + (Number(e.nt) > 0 ? ' (the larger of two reads ' + (e.nr | 0) + ' / ' + units + ')' : '') + ' added before the first write of this state -> ' + e.u + ' (O1115)');
+                }
+                delete e.ns; delete e.nr; delete e.nk; delete e.nt;
               }
             } catch (e) { R.seedFail = (R.seedFail | 0) + 1; warn('event pass: row ' + ctx.plog(sid) + ' not read back (' + String((e && e.message) || e).slice(0, 100) + ') -- not written this run (O1115)'); }
           });
@@ -321,9 +354,9 @@ async function run(ctx) {
   } catch (e) { warn('event pass: rows failed (' + String((e && e.message) || e).slice(0, 100) + ') -- they wait for the next run (O1115)'); }
   save();
   log('event pass: ' + (live ? 'event ' + live.cfg.id + ' open (counts until ' + new Date(live.cfg.endMs + live.cfg.graceMs).toISOString() + ')' : 'no event open, rows waiting')
-    + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.seeded ? ' seeded ' + R.seeded : '') + (R.seedFail ? ' unread ' + R.seedFail : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
+    + ', rows ' + R.rows + (R.rowFail ? ' failed ' + R.rowFail : '') + (R.gone ? ' gone ' + R.gone : '') + (R.rowsLeft ? ' left ' + R.rowsLeft : '') + (R.unsealed ? ' unsealed ' + R.unsealed : '') + (R.seeded ? ' seeded ' + R.seeded : '') + (R.seedFirst ? ' first read ' + R.seedFirst : '') + (R.seedWait ? ' waiting ' + R.seedWait : '') + (R.seedFail ? ' unread ' + R.seedFail : '') + (R.cfg ? ', cfg ' + R.cfg : '') + ' (O1115)');
   if (ctx.RUN) ctx.RUN.eventPass = String(R.rows);
   return R;
 }
 
-module.exports = { note, count, run, tally, liveEvent, offMode, rowOf, loadState, pendingRows, rowDue, boxName, cfgName, KEEP, VER, FAIL_MAX, DOMAIN };
+module.exports = { note, count, run, tally, liveEvent, offMode, rowOf, loadState, pendingRows, rowDue, seedWaiting, boxName, cfgName, KEEP, VER, FAIL_MAX, DOMAIN, SEED_GAP_MS };

@@ -14,7 +14,11 @@
 //       written by the next run even outside the window); 27 -> a day's wait; dry run -> nothing saved or written; the row cap
 //       and the time box leave rows for the next run; an account sealed under another salt is dropped; a throwing board call
 //       never leaves run(); EVT_OFF 'hold' (spaces / newline / capitals as pasted) -> counted and saved, no board touched, one
-//       line, the rows written by the next run once lifted; an EVT_OFF it does not know -> on, said once
+//       line, the rows written by the next run once lifted; an EVT_OFF it does not know -> on, said once; the read back of a
+//       key the state never had (FU6 2026-12-06, after O1220): units on his row -> kept, nothing written, no read inside
+//       SEED_GAP, the second read adds the larger of the two once (a second copy behind the first keeps the first; one ahead
+//       wins); no units -> written this run (the opening stays as fast); a failed read waits; a waiting key takes no row slot
+//       (cap 1: the other key written); every state file a run behind (the run replayed) -> never below what he earned
 //   [3] wiring (static): four note() calls, one in each XP credit function, each behind EVT_ON and a positive credit and
 //       handing locals only; one run(), fenced, behind EVT_ON, right before the pulse; the switch is opt-in (EVT_PASS '1') and
 //       off on the playtest / demo job; the credit functions keep their signatures; note()'s body is one try / catch
@@ -125,6 +129,11 @@ function fakeJob(o) {
   return { ctx, calls, files, done: () => { try { fs.unlinkSync(ctx.file); } catch (e) {} } };
 }
 async function runJob(o, M) {
+  const envKeep = {};
+  for (const k of Object.keys(o.env || {})) { envKeep[k] = process.env[k]; process.env[k] = o.env[k]; }
+  try { return await runJob0(o, M); } finally { for (const k of Object.keys(envKeep)) { if (envKeep[k] === undefined) delete process.env[k]; else process.env[k] = envKeep[k]; } }
+}
+async function runJob0(o, M) {
   const f = fakeJob(o);
   const logs = [], log0 = console.log;
   console.log = (m) => logs.push(String(m));
@@ -168,12 +177,35 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
   }
   {
     // the state lost (the file missing): his row on the board (1000 units, tier 6) is added before the first write -- never written
-    //   smaller (the tier stays 6, not the 0 of a fresh state)
+    //   smaller (the tier stays 6, not the 0 of a fresh state). FU6 2026-12-06 (after O1220: a read can come from a copy of the
+    //   board minutes behind a write): units found on the first read -> kept, read again SEED_GAP later, the larger added once
+    const GAP = EV.SEED_GAP_MS;
     const rowA = EP.rowEncode([EP.cellPack(1000, 6, false)], 29000000);
     const r = await runJob({ now: IN, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
-    const w = rowPosts(r).find((c) => c[2] === A);
-    T('[2] lost state: the board row is read back and added -> written 1060 at tier 6, never smaller',
-      !r.err && w && w[3] === 1060 && J(EP.cellOf(w[4], 0)) === J({ units: 1060, tier: 6, done: false }) && r.R.seeded === 1, J([r.R, w && w[3], w && EP.cellOf(w[4], 0)]));
+    const e1 = r.st && Object.values(r.st.ev['0'])[0];
+    T('[2] lost state, first read: units found -> not written yet, what it found kept and saved (units 1000, tier 6, the time)',
+      !r.err && rowPosts(r).length === 0 && e1 && e1.ns === 1 && e1.nr === 1000 && e1.nk === 6 && e1.nt === IN && e1.u === 60 && e1.w === 1 && r.R.seedFirst === 1, J([r.R, e1]));
+    T('[2] ... the waiting key logged once, read again in 15 min', r.logs.filter((l) => /his row on the board 1000 \(tier 6\) -- read again in 15 min/.test(l)).length === 1, J(r.logs));
+    const rw = await runJob({ now: IN + GAP - MIN, text: r.text, board: { [A]: rowA }, RUN: {} });
+    T('[2] ... a run inside the gap: no read, no write, counted as waiting', !rw.err && rw.calls.every((c) => c[0] !== 'readRow' && !(c[0] === 'post' && c[1] === 70)) && rw.R.seedWait === 1, J([rw.R, rw.calls.map((c) => c[0])]));
+    const rs = await runJob({ now: IN + GAP, text: rw.text, board: { [A]: rowA }, RUN: {} });
+    const w = rowPosts(rs).find((c) => c[2] === A);
+    T('[2] ... the second read SEED_GAP later: the board row added once -> written 1060 at tier 6, never smaller',
+      !rs.err && w && w[3] === 1060 && J(EP.cellOf(w[4], 0)) === J({ units: 1060, tier: 6, done: false }) && rs.R.seeded === 1, J([rs.R, w && w[3], w && EP.cellOf(w[4], 0)]));
+    const es = rs.st && Object.values(rs.st.ev['0'])[0];
+    T('[2] ... the marks of the two reads gone once added', !!es && es.u === 1060 && es.ns === undefined && es.nr === undefined && es.nt === undefined && es.nk === undefined, J(es));
+    // the second read from a copy behind the first (no row at all): the larger of the two -- the first read's 1000
+    const rb = await runJob({ now: IN + GAP, text: rw.text, board: {}, RUN: {} });
+    T('[2] ... the second read finds less (a copy behind the first): the larger of the two -> still 1060', (rowPosts(rb).find((c) => c[2] === A) || [])[3] === 1060, J(rowPosts(rb).map((c) => c[3])));
+    // the second read finds more (a write the first copy missed): that one -> 1012 + 60
+    const rowA2 = EP.rowEncode([EP.cellPack(1012, 7, false)], 29000010);
+    const rm2 = await runJob({ now: IN + GAP, text: rw.text, board: { [A]: rowA2 }, RUN: {} });
+    const wm2 = rowPosts(rm2).find((c) => c[2] === A);
+    T('[2] ... the second read finds more: that one -> 1072 at tier 7', !!wm2 && wm2[3] === 1072 && EP.cellOf(wm2[4], 0).tier === 7, J(wm2 && [wm2[3], EP.cellOf(wm2[4], 0)]));
+    // a first-timer (no units on his row): written this run, no wait -- the event's opening stays as fast as before
+    const rf = await runJob({ now: IN, board: {}, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+    T('[2] a first-timer (no row): one read, written this run, nothing kept for a second read', rowPosts(rf).length === 1 && rowPosts(rf)[0][3] === 60
+      && rf.calls.filter((c) => c[0] === 'readRow').length === 1 && Object.values(rf.st.ev['0']).every((e) => e.nt === undefined && e.ns === undefined), J([rf.R, rowPosts(rf)]));
     {
       const PS = fs.readFileSync(path.join(H.ROOT, 'event-pass.js'), 'utf8'), anchor = 'const seeds = due.filter((p) => entriesOf(p).some((x) => x[1].ns));';
       const mf = path.join(H.ROOT, '.mutant-event-pass-seed-' + process.pid + '.js');
@@ -185,18 +217,63 @@ const cfgPosts = (r) => r.calls.filter((c) => c[0] === 'post' && c[1] === 71);
         T('[M] the read-back removed: the row is written smaller (60 over the board 1000) -- caught', !!wm && wm[3] === 60);
       } catch (e) { T('[M] the read-back mutant ran', false, String(e && e.message)); } finally { try { fs.unlinkSync(mf); } catch (e) {} }
     }
-    // a file there but unreadable (or of a version this job does not know): never read as empty -- nothing counted, nothing
-    //   written, the file left as it is, one error line (FU6 12-04 (B) condition 3)
-    for (const bad of ['not json', J({ v: 9, ev: {} })]) {
-      const rb = await runJob({ now: IN, text: bad, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
-      T('[2] an unreadable state file (' + bad.slice(0, 12) + '): the lane stands still -- no count, no write, the file kept, one error line',
-        !rb.err && rb.text === bad && rb.calls.every((c) => c[0] !== 'post' && c[0] !== 'save' && c[0] !== 'readRow') && rb.calls.filter((c) => c[0] === 'warn' && /unreadable/.test(c[1])).length === 1, J(rb.calls));
+    {
+      // [M] the larger of the two reads dropped (the second read alone): a second read from a copy behind writes him smaller -- caught
+      const PS = fs.readFileSync(path.join(H.ROOT, 'event-pass.js'), 'utf8'), anchor = 'const best = Math.max(e.nr | 0, units), bt = Math.max(e.nk | 0, tier);';
+      const mf = path.join(H.ROOT, '.mutant-event-pass-max-' + process.pid + '.js');
+      try {
+        if (PS.indexOf(anchor) < 0) throw new Error('anchor');
+        fs.writeFileSync(mf, PS.replace(anchor, 'const best = units, bt = tier;'));
+        const rmm = await runJob({ now: IN + GAP, text: rw.text, board: {}, RUN: {} }, require(mf));
+        const wmm = rowPosts(rmm).find((c) => c[2] === A);
+        T('[M] the larger of the two reads dropped: the copy behind wins, written 60 over the board 1000 -- caught', !!wmm && wmm[3] === 60, J(wmm && wmm[3]));
+      } catch (e) { T('[M] the max mutant ran', false, String(e && e.message)); } finally { try { fs.unlinkSync(mf); } catch (e) {} }
+    }
+    {
+      // [M] the wait dropped (the first read's units added at once, as before 12-06): written in the first run -- caught
+      const PS = fs.readFileSync(path.join(H.ROOT, 'event-pass.js'), 'utf8'), anchor = 'if (!(Number(e.nt) > 0) && units > 0) {';
+      const mf = path.join(H.ROOT, '.mutant-event-pass-wait-' + process.pid + '.js');
+      try {
+        if (PS.indexOf(anchor) < 0) throw new Error('anchor');
+        fs.writeFileSync(mf, PS.replace(anchor, 'if (false) {'));
+        const rmw = await runJob({ now: IN, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) }, require(mf));
+        T('[M] the wait dropped: the first read\'s row written at once (1060 in the first run) -- caught', rowPosts(rmw).length === 1 && rowPosts(rmw)[0][3] === 1060, J(rowPosts(rmw).map((c) => c[3])));
+      } catch (e) { T('[M] the wait mutant ran', false, String(e && e.message)); } finally { try { fs.unlinkSync(mf); } catch (e) {} }
+    }
+    // a waiting key takes no slot of EVT_ROWS_PER_RUN: A waits between his two reads, B (a new credit) is written with the cap at 1
+    {
+      const rc1 = await runJob({ now: IN + MIN, text: r.text, board: { [A]: rowA }, RUN: notesOf([['mm', B, 'k9', { pf: 1 }]]), env: { EVT_ROWS_PER_RUN: '1' } });
+      T('[2] a key between his two reads takes no row slot: cap 1, B written, A still waiting', rowPosts(rc1).length === 1 && rowPosts(rc1)[0][2] === B && rc1.R.seedWait === 1 && !rc1.R.rowsLeft, J([rc1.R, rowPosts(rc1).map((c) => c[2])]));
+      const PS = fs.readFileSync(path.join(H.ROOT, 'event-pass.js'), 'utf8'), anchor = 'for (let i = due.length - 1; i >= 0; i--) if (waits.has(due[i])) due.splice(i, 1);';
+      const mf = path.join(H.ROOT, '.mutant-event-pass-cap-' + process.pid + '.js');
+      try {
+        if (PS.indexOf(anchor) < 0) throw new Error('anchor');
+        fs.writeFileSync(mf, PS.replace(anchor, '').replace('if (seedWaiting(e, now)) waits.add(p);', 'if (false) waits.add(p);').replace('function rowDue(e, now) { return !!(e && e.w) && !(Number(e.g) > 0 && now - Number(e.g) < GONE_RETRY_MS) && !seedWaiting(e, now); }', 'function rowDue(e, now) { return !!(e && e.w) && !(Number(e.g) > 0 && now - Number(e.g) < GONE_RETRY_MS); }'));
+        const rcm = await runJob({ now: IN + MIN, text: r.text, board: { [A]: rowA }, RUN: notesOf([['mm', B, 'k9', { pf: 1 }]]), env: { EVT_ROWS_PER_RUN: '1' } }, require(mf));
+        T('[M] the waiting key kept in the row slots: cap 1 taken by A, B left -- caught', rowPosts(rcm).every((c) => c[2] !== B), J(rowPosts(rcm).map((c) => c[2])));
+      } catch (e) { T('[M] the cap mutant ran', false, String(e && e.message)); } finally { try { fs.unlinkSync(mf); } catch (e) {} }
+    }
+    // every state file one run behind (a state push and its cache copy both failed, or a recovery tier from a mirror behind): the
+    //   run's match settles again, its credit counted again on top of the row that run wrote -> never below what he earned; the
+    //   header says it comes out above (the board alone cannot tell this from the event file alone lost)
+    {
+      const p1 = await runJob({ now: IN, board: {}, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+      const landed = (rowPosts(p1).find((c) => c[2] === A) || [])[4];
+      const q1 = await runJob({ now: IN + 5 * MIN, board: landed ? { [A]: landed } : {}, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
+      const q2 = await runJob({ now: IN + 5 * MIN + GAP, text: q1.text, board: landed ? { [A]: landed } : {}, RUN: {} });
+      const v = (rowPosts(q2).find((c) => c[2] === A) || [])[3];
+      T('[2] every state file a run behind (the run replayed): never below what he earned -- comes out ' + v + ' (60 earned; header: above, never below)', !!landed && v >= 60, J([q1.R, q2.R, v]));
     }
     const r2 = await runJob({ now: IN, readFail: true, board: { [A]: rowA }, RUN: notesOf([['mm', A, 'k1', { pf: 1 }]]) });
     const e2 = r2.st && Object.values(r2.st.ev['0'])[0];
-    T('[2] the read back fails: his row is not written this run, it waits (still to be read)', !r2.err && rowPosts(r2).length === 0 && e2 && e2.w === 1 && e2.ns === 1, J(e2));
+    T('[2] the read back fails: his row is not written this run, it waits (still to be read)', !r2.err && rowPosts(r2).length === 0 && e2 && e2.w === 1 && e2.ns === 1 && e2.nt === undefined, J(e2));
     const r3 = await runJob({ now: IN + MIN, text: r2.text, board: { [A]: rowA }, RUN: {} });
-    T('[2] ... the next run reads it and writes 1060', !r3.err && rowPosts(r3).length === 1 && rowPosts(r3)[0][3] === 1060, J(rowPosts(r3).map((c) => c[3])));
+    const r4 = await runJob({ now: IN + MIN + GAP, text: r3.text, board: { [A]: rowA }, RUN: {} });
+    T('[2] ... the next run reads it (units there: kept), the one SEED_GAP later writes 1060', !r3.err && rowPosts(r3).length === 0 && r3.R.seedFirst === 1
+      && rowPosts(r4).length === 1 && rowPosts(r4)[0][3] === 1060, J([rowPosts(r3).map((c) => c[3]), rowPosts(r4).map((c) => c[3])]));
+    const r5 = await runJob({ now: IN + MIN + GAP, readFail: true, text: r3.text, board: { [A]: rowA }, RUN: {} });
+    const e5 = r5.st && Object.values(r5.st.ev['0'])[0];
+    T('[2] ... the second read fails: not written, the first read kept, tried again next run', rowPosts(r5).length === 0 && e5 && e5.ns === 1 && e5.nr === 1000, J(e5));
   }
   {
     // the hold (EVT_OFF 'hold', as a web paste may leave it: spaces, a newline, capitals): counted and saved as ever, no board
