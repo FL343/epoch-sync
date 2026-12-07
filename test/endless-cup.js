@@ -23,6 +23,9 @@
 //       past the settle run reaches the right steamID; a cup written before Q392 is scrubbed; mutation self-checks over main()
 //   [11] 2026-12-07 (edition 3 lost six marks): a winner of two editions in a row keeps this week's row -- his last week's row is
 //       written over, never deleted after the write (unit + e2e over main() + mutation)
+//   [12] O1242 F2 / F3 (the review of [11]): a landed winner whose row reads as another week's is written again; a winner whose row
+//       this job deleted for a ban is written again once unbanned whatever a lagging read shows; a deleted row is not deleted again
+//       while a read lags (unit + e2e over main() + mutations)
 // Usage: node test/endless-cup.js
 // ============================================================
 const fs = require('fs'), path = require('path');
@@ -368,7 +371,7 @@ console.log('-- [11] a winner of two editions in a row --');
   const p1 = v.cupHonorPlan(ex, want, 202647, {});
   eq('[11] last week\'s row of this week\'s winner: written over, not deleted; a winner of last week only: deleted', [p1.writes.map((w) => w.sid), p1.deletes], [[SID(2)], [SID(8)]]);
   const p2 = v.cupHonorPlan(ex, want, 202647, { [SID(2)]: 1 });
-  eq('[11] written this week but a lagging read still shows last week\'s row: neither written again nor deleted', [p2.writes.length, p2.deletes], [0, [SID(8)]]);
+  eq('[11] written this week but a read still shows last week\'s row: written again (O1242 F2, see [12]), never deleted', [p2.writes.map((w) => w.sid), p2.deletes], [[SID(2)], [SID(8)]]);
   const p3 = v.cupHonorPlan({ [SID(2)]: { s: 202647, det: [1, 2, 3] } }, want, 202647, {});
   eq('[11] a winner\'s unreadable row: written over, not deleted', [p3.writes.map((w) => w.sid), p3.deletes], [[SID(2)], []]);
   // two editions in a row from the verdicts themselves: the same player, the same team, another place, another family, then revoked
@@ -417,7 +420,7 @@ console.log('-- [11] a winner of two editions in a row --');
   PRIV.push(['[11] two editions in one run', e3]);
   // mutation over main(): the old plan (every row of another week deleted) puts the delete back after the write
   const SRCV = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
-  const from = '  for (const sid of Object.keys(existing || {})) if (!(want && want[sid])) deletes.push(sid);\n';
+  const from = '  for (const sid of Object.keys(existing || {})) if (!(want && want[sid]) && !(del[sid] && now - del[sid] < CUP_DEL_LAG_MS)) deletes.push(sid);\n';
   const to = '  for (const sid of Object.keys(existing || {})) { const h = cupHonorDecode(existing[sid].s, existing[sid].det); if (!h || h.week !== (week | 0) || !want[sid]) deletes.push(sid); }\n';
   if (SRCV.split(from).length !== 2) bad('[11] mutant: anchor not found exactly once');
   else {
@@ -429,6 +432,72 @@ console.log('-- [11] a winner of two editions in a row --');
       const m3 = S.runCron(world([], weekBoards10().concat(weekBoardsB(), cupBoards10(lastWk))), { SOLO_FILE: solo10() }, { SEASON_NOW: NOW_W49 }, script, 'endless-cup-mut');
       T('[11] mutant caught on the two-editions run too', m3.code === 0 && ![champ].concat(duo1).every((s) => lastWriteOf(m3, s) === wkB), [champ].concat(duo1).map((s) => honorPostsOf(m3, s).map((p) => (/Delete/.test(p.url) ? 'del' : 'set')).join('+')).join(' / '));
     } finally { try { fs.unlinkSync(script); } catch (e) {} }
+  }
+}
+
+// ---- [12] O1242 F2 / F3: the two lagging-read flaws the review of [11] found ----
+console.log('-- [12] O1242 F2 / F3: lagging reads around the honor upkeep --');
+{
+  const want = { [SID(2)]: [{ pc: 1, place: 1 }] };
+  const cur = v.cupHonorEncode(202647, want[SID(2)]);
+  const old = { s: 202646, det: v.cupHonorEncode(202646, [{ pc: 1, place: 2 }]) };
+  eq('[12] F2: landed + a row of another week on the board -> written again', v.cupHonorPlan({ [SID(2)]: old }, want, 202647, { [SID(2)]: 1 }).writes.map((w) => w.sid), [SID(2)]);
+  eq('[12] F2: landed + no row at all (the sanctions job moved it) -> not written back', v.cupHonorPlan({}, want, 202647, { [SID(2)]: 1 }).writes.length, 0);
+  eq('[12] F2: landed + this week\'s row on the board -> kept', v.cupHonorPlan({ [SID(2)]: { s: 202647, det: cur } }, want, 202647, { [SID(2)]: 1 }).keep, [SID(2)]);
+  const g = v.cupHonorPlan({ [SID(2)]: { s: 202647, det: cur } }, want, 202647, { [SID(2)]: 1 }, { gone: { [SID(2)]: 1 } });
+  eq('[12] F3: a winner whose row this job deleted for a ban, unbanned: written although a lagging read shows the deleted row (not kept)', [g.writes.map((w) => w.sid), g.keep], [[SID(2)], []]);
+  const ex8 = { [SID(8)]: old };
+  const t0 = 1e12;
+  eq('[12] F3: a row deleted this week is not deleted again within 30 min (lagging read) / is after', [v.cupHonorPlan(ex8, {}, 202647, {}, { del: { [SID(8)]: t0 }, now: t0 + 29 * 60000 }).deletes, v.cupHonorPlan(ex8, {}, 202647, {}, { del: { [SID(8)]: t0 }, now: t0 + 31 * 60000 }).deletes], [[], [SID(8)]]);
+  eq('[12] no opts = the plan of [11]', v.cupHonorPlan(ex8, {}, 202647, {}).deletes, [SID(8)]);
+  // e2e over main(): settle W47 (r1), then the runs below start from its state
+  const r1 = run(world([], weekBoards10().concat(cupBoards10())), { SOLO_FILE: solo10() });
+  const honorNow = S.setPosts(r1, BOARD.honor).map((p) => ({ steamID: field(p, 'steamid'), score: Number(field(p, 'score')), details: S.postDetails(p.body) }));
+  const champ = SID(100);
+  const cupLines = (r) => r.out.split('\n').filter((l) => /cup|ban board/.test(l)).join(' | ');
+  // F2: the champion's write landed (hw.ok) but the honor board still reads his last week's row
+  const f2Board = honorNow.filter((e) => e.steamID !== champ).concat([{ steamID: champ, score: 202646, details: v.cupHonorEncode(202646, [{ pc: 1, place: 3 }]) }]);
+  const e2 = run(world([], weekBoards10().concat(cupBoards10(f2Board))), { SOLO_FILE: r1.state.SOLO_FILE });
+  T('[12] e2e F2: a landed champion whose row still reads as last week\'s is written again (only him), nothing deleted', e2.code === 0 && JSON.stringify(sidsSet(e2)) === JSON.stringify([champ]) && delTo(e2, BOARD.honor).length === 0, cupLines(e2));
+  PRIV.push(['[12] F2', e2]);
+  // F3 (gone): the champion banned -> his row deleted; then unbanned while a lagging read still shows the deleted row
+  const banB = (sids) => ({ id: 70, name: 'ban_board', entries: sids.map((sid) => ({ steamID: sid, score: 1, details: [0, 1] })) });
+  const g1 = run(world([], weekBoards10().concat(cupBoards10(honorNow), [banB([champ])])), { SOLO_FILE: r1.state.SOLO_FILE });
+  const cupG1 = ((g1.state.SOLO_FILE || {}).cup || {});
+  T('[12] e2e F3: the champion banned after the settle: his row deleted, remembered as deleted for a ban (gone) and as deleted now (del)',
+    g1.code === 0 && delTo(g1, BOARD.honor).map((p) => field(p, 'steamid')).join() === champ && cupG1.hw && cupG1.hw.gone && cupG1.hw.gone[v.pid(champ)] === 1 && !cupG1.hw.ok[v.pid(champ)] && cupG1.hw.del && cupG1.hw.del[v.pid(champ)] > 0, cupLines(g1));
+  const g2 = run(world([], weekBoards10().concat(cupBoards10(honorNow), [banB([])])), { SOLO_FILE: g1.state.SOLO_FILE });
+  const cupG2 = ((g2.state.SOLO_FILE || {}).cup || {});
+  T('[12] e2e F3: unbanned while a lagging read still shows his deleted row: written again, gone cleared, landed set',
+    g2.code === 0 && JSON.stringify(sidsSet(g2)) === JSON.stringify([champ]) && !((cupG2.hw || {}).gone || {})[v.pid(champ)] && (cupG2.hw || {}).ok && cupG2.hw.ok[v.pid(champ)] === 1, cupLines(g2));
+  PRIV.push(['[12] F3 ban', g1], ['[12] F3 unban', g2]);
+  // F3 (del): a stale row of a non-winner deleted; the next run's read still shows it -> no second delete; 31 min later -> deleted again
+  const stale = { steamID: SID(9), score: 202646, details: v.cupHonorEncode(202646, [{ pc: 1, place: 1 }]) };
+  const staleBoards = () => world([], weekBoards10().concat(cupBoards10(honorNow.concat([stale]))));
+  const d1 = run(staleBoards(), { SOLO_FILE: r1.state.SOLO_FILE });
+  const d2 = run(staleBoards(), { SOLO_FILE: d1.state.SOLO_FILE });
+  const d3 = run(staleBoards(), { SOLO_FILE: S.advance(d2.state, 31 * 60000).SOLO_FILE });
+  const delSid = (r) => delTo(r, BOARD.honor).map((p) => field(p, 'steamid')).join();
+  T('[12] e2e F3: a stale row deleted once; the lagging read right after does not delete it again; 31 min later it does', [d1, d2, d3].every((r) => r.code === 0) && delSid(d1) === SID(9) && delSid(d2) === '' && delSid(d3) === SID(9), [delSid(d1), delSid(d2), delSid(d3)].join(' / '));
+  PRIV.push(['[12] F3 del', d1], ['[12] F3 del again', d2]);
+  for (const [label, r] of PRIV.slice(-5)) T(label + ': state free of raw steamIDs (Q392; hw.gone / hw.del hold pids)', rawIn(r).length === 0, rawIn(r).join(','));
+  // mutations over main(): each fix taken away turns its e2e check red
+  const SRCV = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
+  const mut12 = [
+    ['F2 off (a landed winner never written again)', [[' || (cur && (cur.s | 0) !== (week | 0))) writes.push(', ') writes.push(']],
+      (script) => sidsSet(S.runCron(world([], weekBoards10().concat(cupBoards10(f2Board))), { SOLO_FILE: r1.state.SOLO_FILE }, { SEASON_NOW: NOW_W48 }, script, 'endless-cup-mut')).length === 0],
+    ['F3 gone off (a lagging read of the deleted row counts as current)', [['if (!gone[sid] && cur && ', 'if (cur && '], ['else if (gone[sid] || !(landed', 'else if (!(landed']],
+      (script) => sidsSet(S.runCron(world([], weekBoards10().concat(cupBoards10(honorNow), [banB([])])), { SOLO_FILE: g1.state.SOLO_FILE }, { SEASON_NOW: NOW_W48 }, script, 'endless-cup-mut')).length === 0],
+    ['F3 del off (deleted again on every lagging read)', [[' && !(del[sid] && now - del[sid] < CUP_DEL_LAG_MS)) deletes.push(sid);', ') deletes.push(sid);']],
+      (script) => delTo(S.runCron(staleBoards(), { SOLO_FILE: d1.state.SOLO_FILE }, { SEASON_NOW: NOW_W48 }, script, 'endless-cup-mut'), BOARD.honor).length > 0],
+  ];
+  for (const [label, edits, check] of mut12) {
+    let src = SRCV, okAnchors = true;
+    for (const [from, to] of edits) { if (src.split(from).length !== 2) { okAnchors = false; bad('[12] mutant ' + label + ': anchor not found exactly once: ' + from); break; } src = src.replace(from, () => to); }
+    if (!okAnchors) continue;
+    const script = path.join(__dirname, '..', '.mutant-endless-cup-f23-' + process.pid + '.js');
+    try { fs.writeFileSync(script, src); T('[12] mutant (' + label + ') is caught', check(script)); }
+    finally { try { fs.unlinkSync(script); } catch (e) {} }
   }
 }
 

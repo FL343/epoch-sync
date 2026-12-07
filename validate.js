@@ -11032,15 +11032,25 @@ function cupHonorDecode(score, det) {
 //   A winner's row is never deleted here (2026-12-07, edition 3 lost six marks): a winner of two editions in a row had last week's
 //   row on the board, so the plan held a write (this week's row) AND a delete (last week's); the upkeep writes first and deletes
 //   after, Steam keeps one row per account, and the delete took the row just written -- hw.ok had it as written, so it was never
-//   written back (the rule for a row the sanctions job moved away). Last week's row is written over instead (ForceUpdate); one
-//   written this week that a lagging read still shows as last week's is left alone.
-function cupHonorPlan(existing, want, week, landed) {
+//   written back (the rule for a row the sanctions job moved away). Last week's row is written over instead (ForceUpdate).
+// O1242 (2026-12-07 review of the fix above, F2 / F3), opts = { gone, del, now } (all optional; absent = the plan before):
+//   F2 a winner whose row was written this week (landed) but whose row still reads as ANOTHER week's is written again: a row that
+//      is there was not moved away by the sanctions job (that leaves no row), so it is a lagging read or a write Steam answered and
+//      did not keep -- writing it again costs one write; leaving it kept last week's row up until the next settle. A winner with no
+//      row at all and landed set is still not written back (the sanctions-exile rule).
+//   F3 gone { pid: 1 } = winners whose row this job deleted this week because they were banned: once wanted again (unbanned) their
+//      row is written whatever a read shows -- a lagging read of the deleted row used to count as current (keep) and set landed, and
+//      the row was never written. del { pid: ms } = rows this job deleted this week: not deleted again for CUP_DEL_LAG_MS (a lagging
+//      read still shows them; the delete was spent again on every run of the lag).
+const CUP_DEL_LAG_MS = 30 * 60000;
+function cupHonorPlan(existing, want, week, landed, opts) {
   const writes = [], deletes = [], keep = [];
-  for (const sid of Object.keys(existing || {})) if (!(want && want[sid])) deletes.push(sid);
+  const gone = (opts && opts.gone) || {}, del = (opts && opts.del) || {}, now = (opts && opts.now) || 0;
+  for (const sid of Object.keys(existing || {})) if (!(want && want[sid]) && !(del[sid] && now - del[sid] < CUP_DEL_LAG_MS)) deletes.push(sid);
   for (const sid of Object.keys(want || {})) {
     const det = cupHonorEncode(week, want[sid]), cur = (existing || {})[sid];
-    if (cur && (cur.s | 0) === (week | 0) && JSON.stringify((cur.det || []).map((x) => x | 0)) === JSON.stringify(det)) keep.push(sid);
-    else if (!(landed && landed[sid])) writes.push({ sid, score: week | 0, details: det });
+    if (!gone[sid] && cur && (cur.s | 0) === (week | 0) && JSON.stringify((cur.det || []).map((x) => x | 0)) === JSON.stringify(det)) keep.push(sid);
+    else if (gone[sid] || !(landed && landed[sid]) || (cur && (cur.s | 0) !== (week | 0))) writes.push({ sid, score: week | 0, details: det });
   }
   return { writes, deletes, keep };
 }
@@ -11097,10 +11107,10 @@ function cupScrub(cup) {
     for (const pc of Object.keys(v.pod || {})) for (const e of (v.pod[pc] || [])) if (Array.isArray(e) && Array.isArray(e[2])) e[2] = e[2].map(conv);
     if (Array.isArray(v.rv)) v.rv = v.rv.map(conv);
   }
-  if (cup.hw && cup.hw.ok && typeof cup.hw.ok === 'object') {
-    const ok = {};
-    for (const k of Object.keys(cup.hw.ok)) ok[conv(k)] = cup.hw.ok[k];
-    cup.hw.ok = ok;
+  for (const f of ['ok', 'gone', 'del']) if (cup.hw && cup.hw[f] && typeof cup.hw[f] === 'object') {   // O1242 F3: gone / del keyed like ok
+    const o = {};
+    for (const k of Object.keys(cup.hw[f])) o[conv(k)] = cup.hw[f][k];
+    cup.hw[f] = o;
   }
   return n > 0;
 }
@@ -15844,7 +15854,8 @@ async function main() {
         //   away instead comes back with the unban -- its written flag stays). bans null = not known: the marks as before.
         const banGone = new Set();
         if (bans) { const banP = new Set(Array.from(bans, (s) => pid(String(s)))); for (const p of Object.keys(want)) if (banP.has(p)) { delete want[p]; if (existing[p]) banGone.add(p); } }
-        const plan = cupHonorPlan(existing, want, cup.s, cup.hw.ok);
+        const nowCupMs = Date.now();
+        const plan = cupHonorPlan(existing, want, cup.s, cup.hw.ok, { gone: cup.hw.gone, del: cup.hw.del, now: nowCupMs });   // O1242 F2 / F3
         for (const p of plan.keep) if (!cup.hw.ok[p]) { cup.hw.ok[p] = 1; dirty = true; }
         // Q392: a write needs the winner's steamID -- this run's settle or the honor board knows most; else that week's boards are read again
         if (plan.writes.some((w) => !sidOfP[w.sid])) {
@@ -15864,12 +15875,15 @@ async function main() {
             if (!sid) { ghWarn('cup honor: no steamID for ' + String(w.sid).slice(0, 8) + ' on week ' + cup.s + "'s boards -- not written this run"); continue; }
             const r = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: honorId, steamid: sid, score: w.score, scoremethod: 'ForceUpdate', format: 'json' }, w.details);
             const okW = r.ok && !(r.json && r.json.result && r.json.result.result && r.json.result.result !== 1);
-            if (okW) { cup.hw.ok[w.sid] = 1; dirty = true; RUN.cupHonorW = (RUN.cupHonorW | 0) + 1; } else ghWarn('cup honor write failed ' + plog(sid) + ': HTTP ' + r.status);
+            if (okW) { cup.hw.ok[w.sid] = 1; if (cup.hw.gone && cup.hw.gone[w.sid]) delete cup.hw.gone[w.sid]; dirty = true; RUN.cupHonorW = (RUN.cupHonorW | 0) + 1; } else ghWarn('cup honor write failed ' + plog(sid) + ': HTTP ' + r.status);
           }
           for (const p of plan.deletes) {
             const sid = sidOfP[p];   // a delete is always a row read off the honor board above, so its steamID is known
             const r = await postForm('/ISteamLeaderboards/DeleteLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: honorId, steamid: sid, format: 'json' });
-            if (r.ok) { RUN.cupHonorD = (RUN.cupHonorD | 0) + 1; if (banGone.has(p) && cup.hw.ok[p]) { delete cup.hw.ok[p]; dirty = true; } }
+            if (r.ok) {
+              RUN.cupHonorD = (RUN.cupHonorD | 0) + 1; (cup.hw.del = cup.hw.del || {})[p] = nowCupMs; dirty = true;   // O1242 F3: not deleted again while a read lags
+              if (banGone.has(p)) { if (cup.hw.ok[p]) delete cup.hw.ok[p]; (cup.hw.gone = cup.hw.gone || {})[p] = 1; }   // F3: written again (whatever a read shows) once unbanned
+            }
             else ghWarn('cup honor delete failed ' + plog(sid) + ': HTTP ' + r.status);
           }
         }
