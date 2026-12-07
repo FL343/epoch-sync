@@ -218,6 +218,24 @@ console.log('=== [6] seedcap: contract-slot groups wait for a core that reads th
   eq('cliSupportsPact reads pact=1 off the V answer', [sc.cliSupportsPact(fake('build=1 builds=1 pact=1')), sc.cliSupportsPact(fake('build=1 builds=1 fee=1'))], [true, false]);
   const src = fs.readFileSync(path.join(ROOT, 'seedcap.js'), 'utf8');
   T('auditPending defers needPact groups on a primary core without pact=1, and the overlap / exact cores skip those lines', /if \(pending\.some\(needPact\) && !cliSupportsPact\(runPrimary\)\)/.test(src) && (src.match(/if \(!okPact && needPact\(x\)\) (return|continue);/g) || []).length === 2);
+  // review F5 (FU6 2026-12-07): the deferral is a job warning, not a plain log line (only this probe; the other five stay console.log).
+  //   Behaviour: seedcap.js loaded with runCli answering a V probe that reads everything but pact=1; one contract-slot group in.
+  const vmod = require(path.join(ROOT, 'validate.js'));
+  const RC = 'function runCli(lines, exe) {';
+  const deferRun = (s) => {
+    const m = { exports: {} };
+    new Function('module', 'exports', 'require', '__dirname', s.replace(/^#![^\n]*/, '').replace(RC, RC +' return { map: { p0: { v: \'build=1 builds=1 reroll=1 classic=1 fee=1 rv=1 chars=1\' } } };'))(m, m.exports, (p) => require(p.startsWith('.') ? path.join(ROOT, p) : p), ROOT);
+    const warns = [], logs = [], w0 = vmod.ghWarn, l0 = console.log;
+    vmod.ghWarn = (x) => { warns.push(String(x)); };
+    console.log = (x) => { logs.push(String(x)); };
+    let out;
+    try { out = m.exports.auditPending([{ m: 'f5', p: { build: code | 5 } }], { cores: [{ exe: 'fake-core' }], live: [], channel: 'ea' }); } finally { vmod.ghWarn = w0; console.log = l0; }
+    return { warns: warns.filter(x => /CLI ignores the contract slot/.test(x)), logs: logs.filter(x => /CLI ignores the contract slot/.test(x)), deferred: out.deferred, pending: out.pending.length };
+  };
+  T('only the contract-slot probe warns (exactly one v.ghWarn \'seedcap: CLI ignores\' in seedcap.js)', src.split("v.ghWarn('seedcap: CLI ignores").length === 2 && src.split("v.ghWarn('seedcap: CLI ignores the contract slot").length === 2);
+  eq('a primary core without pact=1: the group is deferred and the job gets a warning (not a log line)', deferRun(src), { warns: ['seedcap: CLI ignores the contract slot (build top bits) -- 1 contract-slot groups deferred until the CLI is refreshed'], logs: [], deferred: 1, pending: 0 });
+  const r5 = deferRun(src.replace("v.ghWarn('seedcap: CLI ignores the contract slot", "console.log('seedcap: CLI ignores the contract slot"));
+  T('mutation: the deferral back to console.log -> no warning (red)', r5.warns.length === 0 && r5.logs.length === 1 && r5.deferred === 1);
 }
 
 console.log('=== [7] validate.js wiring (only the three competitive call sites) ===');

@@ -1303,7 +1303,7 @@ function auditPending(pendingIn, ctx) {
   if (pending.some(needPact) && !cliSupportsPact(runPrimary)) {
     const n = pending.length;
     pending = pending.filter(x => !needPact(x));
-    console.log('seedcap: CLI ignores the contract slot (build top bits) -- ' + (n - pending.length) + ' contract-slot groups deferred until the CLI is refreshed');
+    v.ghWarn('seedcap: CLI ignores the contract slot (build top bits) -- ' + (n - pending.length) + ' contract-slot groups deferred until the CLI is refreshed');   // O1197-C review F5: a warning, not a log line -- a core that never reads pact=1 would leave these groups unaudited for good
   }
   out.deferred = pendingIn.length - pending.length;
   out.pending = pending;
