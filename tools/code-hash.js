@@ -11,10 +11,20 @@
 //   back on every tick (otherwise the key would change every 5 min), plus the node version. State files are read from
 //   the workflows themselves -- the persist loops (`for f in a.json b.json; do` + `[ -f "$f" ]`) and the literal
 //   `git add [--] <file>` lines -- so a new state file lands in the list the day its workflow learns to write it.
-//   Hand-maintained root json (key rings, word lists, caps) are code: CONFIG_JSON. test/code-hash.js fails when a
-//   root-level json is in neither list, so a new file has to be classified on purpose.
+//   Hand-maintained root json (word lists, caps) are code: CONFIG_JSON. test/code-hash.js fails when a root-level json
+//   is in none of the lists (state / CONFIG_JSON / DATA_JSON), so a new file has to be classified on purpose.
+// What stays out besides the state (O1247, 2026-12-08): DATA -- files operations change for a package or a decision, not
+//   for a code change: the key table (attest-keys.json, two or three pushes every package) and the remote numbers
+//   (rules-cfg.json). Each push of one used to change the fingerprint and made the reconcile prove the whole suite again
+//   before it settled (2026-12-05: 38 minutes without a settle after a key push), while the suite never guarded their
+//   content (it only needs them to parse). Their own check is tools/data-check.js: before a push, and on main by
+//   data-check.yml -- outside the settle path. DATA_JSON = exact root paths, nothing else. The hand-written lists
+//   (lists/**/*.json: reissue / give-back) stay code on purpose: a few pushes a year, each one asked for anyway, and
+//   their tests (test/reissue-list.js, test/giveback-list.js) are the guard against paying a list twice.
+//   Kept literal in this file: the operators' local push gate (kept outside this repo) copies each tree's version of this
+//   file to a temp dir, requires it and calls codeHash(ls, state, nodeVersion) -- no repo-relative require, no I/O at load.
 // Usage: node tools/code-hash.js            -> prints the hex fingerprint (validate.yml: cache key tests-pass-<hex>)
-//        node tools/code-hash.js --explain  -> also lists the state / config split (stderr)
+//        node tools/code-hash.js --explain  -> also lists the state / config / data split (stderr)
 // ============================================================
 const fs = require('fs'), path = require('path'), cp = require('child_process'), crypto = require('crypto');
 
@@ -22,7 +32,10 @@ const ROOT = path.join(__dirname, '..');
 // 2026-11-20: pt-seedcap.json / demo-seedcap.json lost their writer (seedcap.yml's playtest / demo twin jobs retired: playtest
 //   closed 10-23, demo disabled 11-16) and stay as the frozen final record (playtest.yml / demo.yml still name them, read-only)
 //   -> no longer state, counted with the hand-kept json.
-const CONFIG_JSON = ['attest-keys.json', 'confirmed-errors.json', 'feedback-mod.json', 'feedback-wordlist.json', 'gr-caps.json', 'recover-shards.json', 'resettle.json', 'rfduo-caps.json', 'pt-seedcap.json', 'demo-seedcap.json', 'rules-cfg.json'];   // resettle.json: Q413 one-shot re-settlement list (tools/resettle-once.js)
+const CONFIG_JSON = ['confirmed-errors.json', 'feedback-mod.json', 'feedback-wordlist.json', 'gr-caps.json', 'recover-shards.json', 'resettle.json', 'rfduo-caps.json', 'pt-seedcap.json', 'demo-seedcap.json'];   // resettle.json: Q413 one-shot re-settlement list (tools/resettle-once.js)
+// O1247: data, not code (see the header) -- checked by tools/data-check.js, not by the suite
+const DATA_JSON = ['attest-keys.json', 'rules-cfg.json'];
+function isData(p) { return DATA_JSON.indexOf(p) >= 0; }
 
 // root-level files any workflow writes back (persist loops + literal git add)
 function stateFiles(root) {
@@ -37,9 +50,9 @@ function stateFiles(root) {
   return out;
 }
 
-// `git ls-files -s` text -> fingerprint (pure: test/code-hash.js feeds it synthetic listings)
+// `git ls-files -s` text -> fingerprint (pure: test/code-hash.js feeds it synthetic listings). State files and DATA stay out.
 function codeHash(lsFiles, state, nodeVersion) {
-  const lines = String(lsFiles).split('\n').filter(Boolean).filter((l) => !state.has(l.split('\t')[1]));
+  const lines = String(lsFiles).split('\n').filter(Boolean).filter((l) => { const p = l.split('\t')[1]; return !state.has(p) && !isData(p); });
   return crypto.createHash('sha256').update('o463-v1\n' + nodeVersion + '\n' + lines.join('\n')).digest('hex').slice(0, 40);
 }
 
@@ -49,7 +62,7 @@ function lsFiles(root) {
   return r.stdout;
 }
 
-module.exports = { CONFIG_JSON, stateFiles, codeHash, lsFiles };
+module.exports = { CONFIG_JSON, DATA_JSON, isData, stateFiles, codeHash, lsFiles };
 
 if (require.main === module) {
   const state = stateFiles(ROOT);
@@ -57,7 +70,8 @@ if (require.main === module) {
   if (process.argv.includes('--explain')) {
     const rootJson = ls.split('\n').filter(Boolean).map((l) => l.split('\t')[1]).filter((p) => /^[^/]+\.json$/.test(p));
     process.stderr.write('state (skipped): ' + [...state].sort().join(' ') + '\n');
-    process.stderr.write('config json (hashed): ' + rootJson.filter((p) => !state.has(p)).join(' ') + '\n');
+    process.stderr.write('config json (hashed): ' + rootJson.filter((p) => !state.has(p) && !isData(p)).join(' ') + '\n');
+    process.stderr.write('data (not hashed; tools/data-check.js): ' + ls.split('\n').filter(Boolean).map((l) => l.split('\t')[1]).filter(isData).join(' ') + '\n');
   }
   process.stdout.write(codeHash(ls, state, process.version) + '\n');
 }

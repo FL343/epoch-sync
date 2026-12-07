@@ -27,10 +27,16 @@ const state = H.stateFiles(ROOT);
   // 2026-11-20: seedcap.yml's playtest / demo twins are retired -> their state files are the frozen final record: still tracked,
   //   written back by no workflow, hashed as hand-kept config
   for (const f of ['pt-seedcap.json', 'demo-seedcap.json']) T('retired seedcap twin state frozen (tracked, no writer, CONFIG_JSON): ' + f, rootJson.includes(f) && !state.has(f) && H.CONFIG_JSON.includes(f));
-  const neither = rootJson.filter((p) => !state.has(p) && !H.CONFIG_JSON.includes(p));
-  const both = rootJson.filter((p) => state.has(p) && H.CONFIG_JSON.includes(p));
-  T('every root json is state (a workflow writes it back) or CONFIG_JSON -- classify a new one in tools/code-hash.js', neither.length === 0, neither.join(' '));
-  T('no root json is both state and CONFIG_JSON', both.length === 0, both.join(' '));
+  // O1247: a third class, DATA_JSON (out of the fingerprint, checked by tools/data-check.js)
+  const classes = (p) => [state.has(p), H.CONFIG_JSON.includes(p), H.DATA_JSON.includes(p)].filter(Boolean).length;
+  const neither = rootJson.filter((p) => classes(p) === 0);
+  const both = rootJson.filter((p) => classes(p) > 1);
+  T('every root json is state (a workflow writes it back), CONFIG_JSON (code) or DATA_JSON (data) -- classify a new one in tools/code-hash.js', neither.length === 0, neither.join(' '));
+  T('no root json is in two of state / CONFIG_JSON / DATA_JSON', both.length === 0, both.join(' '));
+  const listed = H.CONFIG_JSON.concat(H.DATA_JSON);
+  T('CONFIG_JSON and DATA_JSON do not overlap, and neither names a state file', listed.length === new Set(listed).size && !listed.some((p) => state.has(p)), listed.join(' '));
+  T('O1247 data: exactly the key table and the remote numbers are DATA_JSON (the hand-written lists stay code)',
+    H.DATA_JSON.length === 2 && H.DATA_JSON.includes('attest-keys.json') && H.DATA_JSON.includes('rules-cfg.json') && H.DATA_DIRS === undefined, JSON.stringify(H.DATA_JSON));
 }
 
 console.log('-- fingerprint covers code, not state --');
@@ -43,11 +49,63 @@ console.log('-- fingerprint covers code, not state --');
   T('same input -> same fingerprint', H.codeHash(ls({}), st, 'v24.0.0') === base);
   T('a state file changes (every tick) -> same fingerprint', H.codeHash(ls({ p: 'b2' }), st, 'v24.0.0') === base);
   T('validate.js changes -> new fingerprint', H.codeHash(ls({ v: 'a2' }), st, 'v24.0.0') !== base);
-  T('a config json changes -> new fingerprint', H.codeHash(ls({ k: 'c2' }), st, 'v24.0.0') !== base);
+  const cfg = (b) => ls({ extra: ['100644 ' + b + ' 0\tgr-caps.json'] });
+  T('a config json (CONFIG_JSON: code) changes -> new fingerprint', H.codeHash(cfg('f2'), st, 'v24.0.0') !== H.codeHash(cfg('f1'), st, 'v24.0.0'));
   T('a test file is added -> new fingerprint', H.codeHash(ls({ extra: ['100644 e1 0\ttest/y.js'] }), st, 'v24.0.0') !== base);
   T('another node version -> new fingerprint', H.codeHash(ls({}), st, 'v24.1.0') !== base);
+  // O1247: data is not code
+  const add = (...l) => ls({ extra: l.map((p, i) => '100644 g' + i + ' 0\t' + p) });
+  T('O1247 the key table changes (a key added / a retire stamp) -> same fingerprint', H.codeHash(ls({ k: 'c2' }), st, 'v24.0.0') === base);
+  T('O1247 the remote numbers appear / change -> same fingerprint', H.codeHash(add('rules-cfg.json'), st, 'v24.0.0') === base
+    && H.codeHash(ls({ extra: ['100644 h2 0\trules-cfg.json'] }), st, 'v24.0.0') === H.codeHash(ls({ extra: ['100644 h1 0\trules-cfg.json'] }), st, 'v24.0.0'));
+  // the hand-written lists stay code (O1247): their tests guard paying a list twice
+  const lst = (b) => ls({ extra: ['100644 ' + b + ' 0\tlists/giveback.json'] });
+  T('O1247 a hand-written list changes -> new fingerprint (lists stay code)', H.codeHash(lst('l2'), st, 'v24.0.0') !== H.codeHash(lst('l1'), st, 'v24.0.0')
+    && H.codeHash(add('lists/reissue.json'), st, 'v24.0.0') !== base);
+  T('O1247 the exclusion is narrow: a list, a key table in a sub dir, a root lists.json, tools/rules-cfg.json, a renamed copy -> new fingerprint',
+    ['lists/a.json', 'lists/x.js', 'sub/attest-keys.json', 'lists.json', 'tools/rules-cfg.json', 'test/attest-keys.json', 'attest-keys.json.bak', 'Attest-keys.json'].every((p) => H.codeHash(add(p), st, 'v24.0.0') !== base));
+  T('O1247 isData: the two exact root names only', H.isData('attest-keys.json') && H.isData('rules-cfg.json')
+    && ['lists/a.json', 'lists/a/b.json', 'x/attest-keys.json', 'gr-caps.json', 'validate.js', 'rules-cfg.json.orig', 'attest-keys.json5'].every((p) => !H.isData(p)));
   const r = cp.spawnSync(process.execPath, [path.join(ROOT, 'tools', 'code-hash.js')], { cwd: ROOT, encoding: 'utf8' });
   T('CLI prints one fingerprint and exits 0', r.status === 0 && /^[0-9a-f]{40}\n$/.test(r.stdout), (r.stderr || '').slice(0, 200));
+  // O1247: the operators' local push gate (kept outside this repo) copies this file out of the tree into a temp dir, requires
+  //   it there and calls codeHash(ls, state, 'push-gate'): it must load and give the same answer
+  //   without the repo around it (no repo-relative require, no I/O at load)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'code-hash-copy-'));
+  try {
+    const copy = path.join(tmp, 'push-gate-codehash-x.js');
+    fs.copyFileSync(path.join(ROOT, 'tools', 'code-hash.js'), copy);
+    const C = require(copy);
+    T('O1247 a copy loaded from a temp dir (the push gate\'s way) gives the same fingerprints, data left out',
+      typeof C.codeHash === 'function' && C.codeHash(ls({}), st, 'push-gate') === H.codeHash(ls({}), st, 'push-gate') && C.codeHash(ls({ k: 'c9' }), st, 'push-gate') === C.codeHash(ls({}), st, 'push-gate'));
+    // mutations: the checks above must see each one
+    const src = fs.readFileSync(copy, 'utf8');
+    const mutSrc = src.replace('return !state.has(p) && !isData(p);', 'return !state.has(p);');
+    const mut = path.join(tmp, 'mut-no-data-filter.js');
+    fs.writeFileSync(mut, mutSrc);
+    const M = require(mut);
+    T('O1247 mutation "the data filter dropped from codeHash" -> the key-table case turns red', mutSrc !== src && M.codeHash(ls({ k: 'c2' }), st, 'v24.0.0') !== M.codeHash(ls({}), st, 'v24.0.0'));
+    const mut2Src = src.replace('function isData(p) { return DATA_JSON.indexOf(p) >= 0; }', "function isData(p) { return DATA_JSON.indexOf(p) >= 0 || p.startsWith('lists/'); }");
+    const mut2 = path.join(tmp, 'mut-lists-out.js');
+    fs.writeFileSync(mut2, mut2Src);
+    const M2 = require(mut2);
+    T('O1247 mutation "the lists left out as well" -> the lists case turns red', mut2Src !== src && M2.codeHash(add('lists/reissue.json'), st, 'v24.0.0') === M2.codeHash(ls({}), st, 'v24.0.0'));
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+console.log('-- pretest.yml: the pass is saved only when every shard is green --');
+{
+  // O1210 (k) / O1247: no fail-fast (a red shard no longer cancels the other three, so one run names every red file), and the
+  //   cache entry the reconcile reads is still written only after all four shards passed (mark: needs the test job, no status
+  //   function in its if = success() of everything it needs)
+  const src = fs.readFileSync(path.join(WF, 'pretest.yml'), 'utf8');
+  const job = (name) => (src.match(new RegExp('\\n  ' + name + ':\\n([\\s\\S]*?)(?=\\n  [a-z][\\w-]*:\\n|$)')) || [])[1] || '';
+  const test = job('test'), mark = job('mark');
+  T('pretest test job: four shards, fail-fast off', /\n      fail-fast: false\n/.test(test) && /\n        shard: \[0, 1, 2, 3\]\n/.test(test), test.slice(0, 300));
+  const markIf = (mark.match(/\n    if: ([^\n]+)/) || [])[1] || '';
+  T('pretest mark: needs the key and test jobs, its if has no status function (success() of all of them implied)',
+    /(^|\n)    needs: \[key, test\]\n/.test(mark) && !!markIf && !/\b(always|failure|cancelled|success)\(\)/.test(markIf), markIf);
+  T('pretest mark: saves the reconcile\'s entry (.tests-passed under the code key)', /actions\/cache\/save@[0-9a-f]{40}/.test(mark) && /path: \.tests-passed/.test(mark) && /key: \$\{\{ needs\.key\.outputs\.key \}\}/.test(mark));
 }
 
 console.log('-- validate.yml wiring --');
