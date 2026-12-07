@@ -10574,7 +10574,8 @@ function pruneRatingHist(st, seasonId) {
 //     every roster member holding a row on that week's board gets it (a named-only seat never does). The verdicts live in the chain
 //     memory (endless-solo.json `cup`, no new state file).
 //   - honor board (endless_cup_honor, one row per winner): score = the settled week; details [magic | ver << 8, week,
-//     (pc << 8 | place) x <= 4]. Rows of an older week are deleted when the next week settles; a row is written once per week (a
+//     (pc << 8 | place) x <= 4]. Rows of an older week are deleted when the next week settles (a winner of that week too has his
+//     written over instead -- see cupHonorPlan, 2026-12-07); a row is written once per week (a
 //     row moved off the board elsewhere -- a sanction exile -- is not written back). A seedcap conviction of the run that set a
 //     winner's row revokes that winner's mark the next run; the places are NOT re-awarded (architecture rule 10: a player
 //     promoted into a mark could be the next one to lose it).
@@ -10729,13 +10730,15 @@ function cupHonorDecode(score, det) {
   return { week: det[1] | 0, marks };
 }
 // honor board upkeep: existing { sid: { s, det } }, want = cupMarksOf(settled), landed { sid: 1 } (rows written for this week) ->
-//   writes = winners whose row is absent / differs and was not yet written this week; deletes = rows of another week or no winner
+//   writes = winners whose row is absent / differs and was not yet written this week; deletes = rows of accounts with no mark now.
+//   A winner's row is never deleted here (2026-12-07, edition 3 lost six marks): a winner of two editions in a row had last week's
+//   row on the board, so the plan held a write (this week's row) AND a delete (last week's); the upkeep writes first and deletes
+//   after, Steam keeps one row per account, and the delete took the row just written -- hw.ok had it as written, so it was never
+//   written back (the rule for a row the sanctions job moved away). Last week's row is written over instead (ForceUpdate); one
+//   written this week that a lagging read still shows as last week's is left alone.
 function cupHonorPlan(existing, want, week, landed) {
   const writes = [], deletes = [], keep = [];
-  for (const sid of Object.keys(existing || {})) {
-    const h = cupHonorDecode(existing[sid].s, existing[sid].det);
-    if (!h || h.week !== (week | 0) || !want[sid]) deletes.push(sid);
-  }
+  for (const sid of Object.keys(existing || {})) if (!(want && want[sid])) deletes.push(sid);
   for (const sid of Object.keys(want || {})) {
     const det = cupHonorEncode(week, want[sid]), cur = (existing || {})[sid];
     if (cur && (cur.s | 0) === (week | 0) && JSON.stringify((cur.det || []).map((x) => x | 0)) === JSON.stringify(det)) keep.push(sid);

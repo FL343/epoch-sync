@@ -21,6 +21,8 @@
 //   [9] mutation self-checks
 //   [10] cloud audit Q392: every written state file of the e2e runs is free of raw steamIDs (pod / rv / hw.ok hold pids); a write owed
 //       past the settle run reaches the right steamID; a cup written before Q392 is scrubbed; mutation self-checks over main()
+//   [11] 2026-12-07 (edition 3 lost six marks): a winner of two editions in a row keeps this week's row -- his last week's row is
+//       written over, never deleted after the write (unit + e2e over main() + mutation)
 // Usage: node test/endless-cup.js
 // ============================================================
 const fs = require('fs'), path = require('path');
@@ -106,11 +108,11 @@ console.log('-- [4] marks + honor rows --');
   T('[4] honor decode rejects another magic / version 0', v.cupHonorDecode(1, [0xEC, 202647, 257]) === null && v.cupHonorDecode(1, [C.HONOR_MAGIC, 202647, 257]) === null);
   const existing = {
     [SID(1)]: { s: 202647, det: det },                                                  // current -> kept
-    [SID(2)]: { s: 202646, det: v.cupHonorEncode(202646, [{ pc: 1, place: 1 }]) },     // last week's row of a winner -> deleted + rewritten
+    [SID(2)]: { s: 202646, det: v.cupHonorEncode(202646, [{ pc: 1, place: 1 }]) },     // last week's row of a winner -> written over, NOT deleted (12-07, see [11])
     [SID(8)]: { s: 202646, det: v.cupHonorEncode(202646, [{ pc: 3, place: 3 }]) },     // last week's row, no mark now -> deleted
   };
   const plan = v.cupHonorPlan(existing, mk, 202647, { [SID(9)]: 1 });
-  eq('[4] upkeep: stale rows deleted, a current row kept, an absent row written once (one already written this week is not written back)', [plan.deletes.sort(), plan.keep, plan.writes.map((w) => w.sid)], [[SID(2), SID(8)].sort(), [SID(1)], [SID(2)]]);
+  eq('[4] upkeep: a no-mark row deleted, a current row kept, a winner\'s stale row written over (not deleted), an absent row written once (one already written this week is not written back)', [plan.deletes.sort(), plan.keep, plan.writes.map((w) => w.sid)], [[SID(8)], [SID(1)], [SID(2)]]);
 }
 
 // ---- [5] carrier + held masks + revoke + prune ----
@@ -352,6 +354,81 @@ const sidsSet = (r) => S.setPosts(r, BOARD.honor).map((p) => field(p, 'steamid')
     const script = path.join(__dirname, '..', '.mutant-endless-cup-q392-' + process.pid + '.js');
     try { fs.writeFileSync(script, src); T('[10] mutant (' + label + ') is caught', check(script)); }
     finally { try { fs.unlinkSync(script); } catch (e) {} }
+  }
+}
+
+// ---- [11] a winner of two editions in a row keeps this week's row (2026-12-07: edition 3 lost six marks) ----
+// The settle run of 2026-W49 (edition 3) had six winners whose W48 row was still on the honor board: the upkeep planned a write (this
+//   week's row) and a delete (last week's row) for each, wrote first and deleted after, and Steam keeps one row per account -- the
+//   delete took the row just written; hw.ok had it as written, so it was never written back. A winner's row is never deleted now.
+console.log('-- [11] a winner of two editions in a row --');
+{
+  const want = { [SID(2)]: [{ pc: 1, place: 1 }] };
+  const ex = { [SID(2)]: { s: 202646, det: v.cupHonorEncode(202646, [{ pc: 1, place: 2 }]) }, [SID(8)]: { s: 202646, det: v.cupHonorEncode(202646, [{ pc: 1, place: 3 }]) } };
+  const p1 = v.cupHonorPlan(ex, want, 202647, {});
+  eq('[11] last week\'s row of this week\'s winner: written over, not deleted; a winner of last week only: deleted', [p1.writes.map((w) => w.sid), p1.deletes], [[SID(2)], [SID(8)]]);
+  const p2 = v.cupHonorPlan(ex, want, 202647, { [SID(2)]: 1 });
+  eq('[11] written this week but a lagging read still shows last week\'s row: neither written again nor deleted', [p2.writes.length, p2.deletes], [0, [SID(8)]]);
+  const p3 = v.cupHonorPlan({ [SID(2)]: { s: 202647, det: [1, 2, 3] } }, want, 202647, {});
+  eq('[11] a winner\'s unreadable row: written over, not deleted', [p3.writes.map((w) => w.sid), p3.deletes], [[SID(2)], []]);
+  // two editions in a row from the verdicts themselves: the same player, the same team, another place, another family, then revoked
+  const vd46 = { n: [40, 15, 15, 0], h: [1, 1, 1, 0], pod: { 1: [[1, 900, [SID(1)]], [2, 800, [SID(2)]]], 2: [[1, 600, [SID(5), SID(6)]]], 3: [[1, 500, [SID(7), SID(3), SID(4)]]] } };
+  const vd47 = { n: [40, 15, 15, 0], h: [1, 1, 1, 0], pod: { 1: [[1, 990, [SID(2)]], [2, 880, [SID(1)]]], 2: [[1, 610, [SID(5), SID(6)]], [2, 590, [SID(3), SID(4)]]], 3: [[1, 510, [SID(9), SID(10), SID(11)]]] } };
+  const rowsOf = (wk, marks) => { const o = {}; for (const s of Object.keys(marks)) o[s] = { s: wk, det: v.cupHonorEncode(wk, marks[s]) }; return o; };
+  const m47 = v.cupMarksOf(vd47, []), ex46 = rowsOf(202646, v.cupMarksOf(vd46, []));
+  const p4 = v.cupHonorPlan(ex46, m47, 202647, {});
+  const rep = [SID(1), SID(2), SID(3), SID(4), SID(5), SID(6)].sort();   // solo 1 <-> 2 swap places; duo champions again; trio 3 + 4 now a duo
+  eq('[11] verdicts W46 -> W47: every repeat winner (same player, same team, another place, trio -> duo) written, none deleted; the W46-only winner deleted',
+    [p4.writes.map((w) => w.sid).filter((s) => rep.indexOf(s) >= 0).sort(), p4.deletes.sort(), p4.writes.length], [rep, [SID(7)], rep.length + 3]);
+  eq('[11] the repeat winners\' rows carry this week\'s marks (solo 2 -> 1, trio 1 -> duo 2)', [p4.writes.find((w) => w.sid === SID(2)).details.slice(1), p4.writes.find((w) => w.sid === SID(3)).details.slice(1)],
+    [[202647, (1 << 8) | 1], [202647, (2 << 8) | 2]]);
+  const p5 = v.cupHonorPlan(ex46, v.cupMarksOf(vd47, [SID(2)]), 202647, {});
+  T('[11] a repeat winner revoked (seedcap conviction): his stale row deleted, nothing written for him', p5.deletes.indexOf(SID(2)) >= 0 && !p5.writes.some((w) => w.sid === SID(2)));
+  // e2e over the real main(): the W47 champion's W46 row is on the honor board when W47 settles
+  const champ = SID(100), duo1 = [SID(300), SID(301)];   // W47 solo champion + duo champion pair, each with a W46 row (other places)
+  const lastWk = [{ steamID: champ, score: 202646, details: v.cupHonorEncode(202646, [{ pc: 1, place: 2 }]) }]
+    .concat(duo1.map((s) => ({ steamID: s, score: 202646, details: v.cupHonorEncode(202646, [{ pc: 2, place: 3 }]) })));
+  const honorPostsOf = (r, sid) => r.posts.filter((p) => new RegExp('leaderboardid=' + BOARD.honor + '(&|$)').test(p.body) && field(p, 'steamid') === sid);
+  const lastIsWrite = (r, sid) => { const ps = honorPostsOf(r, sid || champ), last = ps[ps.length - 1]; return !!last && /SetLeaderboardScore/.test(last.url) && Number(field(last, 'score')) === wk10; };
+  const e1 = run(world([], weekBoards10().concat(cupBoards10(lastWk))), { SOLO_FILE: solo10() });
+  T('[11] e2e: the solo champion\'s and the duo champions\' last-week rows on the board -> each one\'s last honor post is this week\'s row (no delete after it), every winner written once',
+    e1.code === 0 && [champ].concat(duo1).every((s) => lastIsWrite(e1, s)) && delTo(e1, BOARD.honor).length === 0 && JSON.stringify(sidsSet(e1)) === JSON.stringify(expW10.slice().sort()),
+    [champ].concat(duo1).map((s) => honorPostsOf(e1, s).map((p) => (/Delete/.test(p.url) ? 'del' : 'set ' + field(p, 'score'))).join('+')).join(' / '));
+  PRIV.push(['[11] repeat winner', e1]);
+  T('[11] repeat winner run: state free of raw steamIDs', rawIn(e1).length === 0, rawIn(e1).join(','));
+  // the repeat champion convicted after the settle: next run deletes his (new) row and writes nothing for him; the duo pair keeps theirs
+  const honorAfter = S.setPosts(e1, BOARD.honor).map((p) => ({ steamID: field(p, 'steamid'), score: Number(field(p, 'score')), details: S.postDetails(p.body) }));
+  const soloRv11 = JSON.parse(JSON.stringify(e1.state.SOLO_FILE));
+  soloRv11.cup.w[wk10].rv = [v.pid(champ)];
+  const e2 = run(world([], weekBoards10().concat(cupBoards10(honorAfter))), { SOLO_FILE: soloRv11 });
+  T('[11] e2e: the repeat champion revoked next run: his row deleted, nobody written, the repeat duo pair untouched',
+    e2.code === 0 && delTo(e2, BOARD.honor).map((p) => field(p, 'steamid')).join() === champ && S.setPosts(e2, BOARD.honor).length === 0, e2.out.split('\n').filter((l) => /cup honor/.test(l)).join(' | '));
+  PRIV.push(['[11] repeat winner revoked', e2]);
+  // the chain stalled a week: one run settles two editions (W47 + W48); the W48 winners (W47's too) have an older row on the board
+  const wkB = 202648;
+  const weekBoardsB = () => [{ id: 62, name: 'endless_comp_solo_w' + wkB, entries: rowsAsEntries(soloRows(C.THR_SOLO)) }, { id: 63, name: 'endless_comp_duo_w' + wkB, entries: rowsAsEntries(duoTeams(C.THR_TEAM)) }];
+  const e3 = run(world([], weekBoards10().concat(weekBoardsB(), cupBoards10(lastWk))), { SOLO_FILE: solo10() }, { SEASON_NOW: NOW_W49 });
+  const cupB = (e3.state.SOLO_FILE || {}).cup || {};
+  const lastWriteOf = (r, sid) => { const ps = honorPostsOf(r, sid), last = ps[ps.length - 1]; return last && /SetLeaderboardScore/.test(last.url) ? Number(field(last, 'score')) : 0; };
+  T('[11] e2e: one run settles two editions (the chain stalled a week): both settled, each repeat winner\'s last honor post is the later week\'s row, no delete for them',
+    e3.code === 0 && cupB.s === wkB && !!(cupB.w || {})[wk10] && !!(cupB.w || {})[wkB] && [champ].concat(duo1).every((s) => lastWriteOf(e3, s) === wkB)
+      && delTo(e3, BOARD.honor).every((p) => [champ].concat(duo1).indexOf(field(p, 'steamid')) < 0),
+    'cup.s=' + cupB.s + ' ' + [champ].concat(duo1).map((s) => honorPostsOf(e3, s).map((p) => (/Delete/.test(p.url) ? 'del' : 'set ' + field(p, 'score'))).join('+')).join(' / '));
+  PRIV.push(['[11] two editions in one run', e3]);
+  // mutation over main(): the old plan (every row of another week deleted) puts the delete back after the write
+  const SRCV = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
+  const from = '  for (const sid of Object.keys(existing || {})) if (!(want && want[sid])) deletes.push(sid);\n';
+  const to = '  for (const sid of Object.keys(existing || {})) { const h = cupHonorDecode(existing[sid].s, existing[sid].det); if (!h || h.week !== (week | 0) || !want[sid]) deletes.push(sid); }\n';
+  if (SRCV.split(from).length !== 2) bad('[11] mutant: anchor not found exactly once');
+  else {
+    const script = path.join(__dirname, '..', '.mutant-endless-cup-repeat-' + process.pid + '.js');
+    try {
+      fs.writeFileSync(script, SRCV.replace(from, () => to));
+      const m = S.runCron(world([], weekBoards10().concat(cupBoards10(lastWk))), { SOLO_FILE: solo10() }, { SEASON_NOW: NOW_W48 }, script, 'endless-cup-mut');
+      T('[11] mutant (the pre-12-07 plan: a winner\'s stale row deleted after its write) is caught', m.code === 0 && !lastIsWrite(m), honorPostsOf(m, champ).map((p) => (/Delete/.test(p.url) ? 'del' : 'set')).join(', '));
+      const m3 = S.runCron(world([], weekBoards10().concat(weekBoardsB(), cupBoards10(lastWk))), { SOLO_FILE: solo10() }, { SEASON_NOW: NOW_W49 }, script, 'endless-cup-mut');
+      T('[11] mutant caught on the two-editions run too', m3.code === 0 && ![champ].concat(duo1).every((s) => lastWriteOf(m3, s) === wkB), [champ].concat(duo1).map((s) => honorPostsOf(m3, s).map((p) => (/Delete/.test(p.url) ? 'del' : 'set')).join('+')).join(' / '));
+    } finally { try { fs.unlinkSync(script); } catch (e) {} }
   }
 }
 
