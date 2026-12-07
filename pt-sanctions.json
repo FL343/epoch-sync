@@ -1,1 +1,1 @@
-{"lastLogId":"aae7a914-56df-4bae-b828-ebb331135478","boards":{"ban_board":20762432},"events":[{"id":1,"t":29942831,"src":"sa","p":"50ad30401ea734e2","sev":2,"ctx":{"a":2,"x":1}}],"evSeq":1}
+{"lastLogId":"0e33fd14-caf5-48ef-b3b1-c2cbd1092633","boards":{"ban_board":20762432},"events":[{"id":1,"t":29942831,"src":"sa","p":"50ad30401ea734e2","sev":2,"ctx":{"a":2,"x":1}},{"id":2,"t":29944250,"src":"sa","p":"50ad30401ea734e2","sev":0,"ctx":{"u":1}},{"id":3,"t":29944250,"src":"sa","p":"50ad30401ea734e2","sev":2,"ctx":{"a":2,"x":1}}],"evSeq":3}
