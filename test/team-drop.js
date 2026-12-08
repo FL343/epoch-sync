@@ -288,6 +288,43 @@ try {
       const y = v.rejoinAsideVerdict(warm);
       T('[1] Q435 in a turned match: the early refusal set aside, the warm-rejoin record read as agreeing -- the group reads as turned, no conflict',
         !!y && y.aside.length === 1 && y.g.length === 5 && v.team2WinTeamOf(y.g) === v.T2_CONV && J(v.sanityFlags(y.g)) === '[]' && y.g.every((r) => (r.d[6] | 0) >= 1 && (r.d[6] | 0) <= 6), J(y && y.g.map((r) => r.d[6])));
+      // the cap audit's side of the same case (td-open checklist 4, the reader's only change seedcap sees): seedcap.js reads the key
+      //   through validate.rejoinAsideVerdict, unstamped (rejoinAsideTeam stamps it). The early refusal carries the scores of the
+      //   level it was written at, so only a reading that takes a turned key's ranks as places (not team claims) sets it aside and
+      //   leaves one vector to audit; read as claims the key conflicts, the early record stays, the vectors differ and the key is
+      //   never audited while the reconcile settles it
+      {
+        const sc = require(path.join(__dirname, '..', 'seedcap.js'));
+        // the money mixes the teams (places 1 / 3 / 4 / 5 on seats 0 / 2 / 5 / 1: as claims seat 1's "my team lost" is the other
+        //   team's win, a conflict); seat 3 (the rejoiner, second by money) refuses as in the warm case above
+        const SCX = [9000, 5000, 7000, 8000, 100, 6000], EARLY = SCX.map((x) => (x / 3) | 0);
+        const asSc = (r) => ({ d: r.d, roster: r.roster, w: String(r.steamID) });
+        const X = (seat, rank, tail, o) => R6(seat, rank, tail, Object.assign({ scores: SCX }, o));
+        const warmSc = () => [X(0, 1, BLK()), X(1, 5, BLK()), X(2, 3, BLK()), X(5, 4, BLK()), X(3, 0, CHARS(6), { disp: 4, levels: 2, scores: EARLY }), X(3, 0, BLK())].map(asSc);
+        const km = keyOf(9, 77);
+        const px = sc.pendingOfGroup({ audited: {}, chain: {} }, km, warmSc());
+        T('[1] cap audit (seedcap pendingOfGroup) of a turned 3V3 with a warm rejoin, its early refusal at level 2: audited on the finished vector, marked ra',
+          !!px && px.ra === 1 && J(px.scores) === J(SCX), J(px && { s: px.scores, ra: px.ra }));
+        const pk = sc.pickAuditable({ audited: {}, chain: {} }, { [km]: warmSc() });
+        T('[1] cap audit: the key picked once, marked ra, a first audit', pk.length === 1 && pk[0].ra === 1 && !pk[0].re, J(pk.map((x) => ({ ra: x.ra, re: x.re }))));
+        // mutant: team2WinTeamOf reads a turned key's ranks as team claims again (taking teamDropEnsure alone out of rejoinAsideTeam
+        //   is not enough: team2WinTeamOf reads the key itself when nothing stamped it); seedcap beside it, requiring that copy
+        const mvs = mutant([['    if (td) continue;   // a place, not a claim\n', ''],
+          ['    if (rd.says && teamDropSays(r)) { if (rd.abst) continue; return null; }   // a place in a key that did not turn: abstains, or conflicts\n', '']], 'sc1');
+        if (mvs) {
+          const SCSRC = fs.readFileSync(path.join(__dirname, '..', 'seedcap.js'), 'utf8'), REQ = "const v = require('./validate.js');";
+          if (SCSRC.split(REQ).length !== 2) bad('[1] cap audit mutant: the seedcap require anchor not found exactly once');
+          else {
+            const scm = path.join(__dirname, '..', '.mutant-team-drop-' + process.pid + '-sc1s.js');
+            fs.writeFileSync(scm, SCSRC.replace(REQ, "const v = require('./" + path.basename(mvs) + "');"));
+            mutants.push(scm);
+            const ms = require(scm);
+            const mx = ms.pendingOfGroup({ audited: {}, chain: {} }, km, warmSc());
+            T('[1] cap audit mutant (a turned key\'s ranks read as team claims): the check above goes red -- the key the reconcile settles is never audited',
+              mx === null && ms.pickAuditable({ audited: {}, chain: {} }, { [km]: warmSc() }).length === 0, J(mx && { s: mx.scores, ra: mx.ra }));
+          }
+        }
+      }
       // Q43: two refusers name a seat. Under the verdict there is no winning side, so the two readings that ask "is a namer on
       //   the winning side" (costly) / "are the namers all losers" (quit) come out on the lenient side: nobody is struck
       const NAME = (m) => [0x74320000 | m].concat(BLK());
