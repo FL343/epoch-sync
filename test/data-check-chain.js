@@ -41,7 +41,7 @@
 //       line; every raw change is shown with its values (rawLines: the tool's raw lines include these).
 //   The tool never crashes on a table that parses (a crash is "could not check": the push gate refuses it).
 //   An injected push (landed without the tool) is not judged.
-// Chains: fixed ones (control, A, B, C, D, H, injections, the fifth review's: readd, keep-stamp, rows that are not rows,
+// Chains: fixed ones (control, A, B, C, D, H, injections, and: readd, keep-stamp, rows that are not rows,
 //   one key in two rows, the dev key in a build row, move-to-dev, the stamp window and a revoke to the second, pushes of
 //   two commits and merges, latent fields) and a seeded random one (CHAIN_N pushes, CHAIN_SEED).
 // Env: DC_TOOL = another data-check module (the v4 run kept as evidence), DC_CODE = whose readers (default this checkout),
@@ -386,8 +386,9 @@ function pushParts(dir, base, states, msg, now) {
   return pushWith(dir, base, (m) => commitOf(dir, c, states[states.length - 1], m, now), msg, now);
 }
 // a push ending in a merge: one commit on the line, one on a side branch off the base, merged into the last state
-function pushMerge(dir, base, mainSt, sideSt, last, msg, now) {
-  const m1 = commitOf(dir, base, mainSt, msg + ' (line)', now), s1 = commitOf(dir, base, sideSt, msg + ' (side)', now);
+//   (sideAt: the side commit's date -- a side branch made before the base, merged now)
+function pushMerge(dir, base, mainSt, sideSt, last, msg, now, sideAt) {
+  const m1 = commitOf(dir, base, mainSt, msg + ' (line)', now), s1 = commitOf(dir, base, sideSt, msg + ' (side)', sideAt === undefined ? now : sideAt);
   return pushWith(dir, base, (m) => commitOf(dir, [m1, s1], last, m, now), msg, now);
 }
 const tierOf = (p) => (!p.landed ? 'never' : p.trailers.length ? 'digest' : 'routine');
@@ -766,7 +767,7 @@ const ACT = {
   'rules-stuff': (t, r) => { const cur = rulesCur(r); if (cur.bad || r == null) return null; const o = JSON.parse(r); const vals = Object.assign({}, cur.cfg.vals); vals[RND.pick(Object.keys(vals))] = grid(); o.log = (o.log || []).concat([{ rev: cur.cfg.rev + 1, vals }]); return { keys: t, rules: J(o, null, 2) + '\n' }; },
   'rules-log-drop': (t, r) => { if (r == null) return null; const o = JSON.parse(r); if (!Array.isArray(o.log) || !o.log.length) return null; o.log.splice(RND.int(0, o.log.length - 1), 1); return { keys: t, rules: J(o, null, 2) + '\n' }; },
   'rules-unknown': (t, r) => { const cur = rulesCur(r); if (cur.bad || r == null) return null; const o = JSON.parse(r); o.vals.COUCH_SOMETHING_NEW = 0.5; return { keys: t, rules: J(o, null, 2) + '\n' }; },
-  // the fifth review (r5): many pushes, structure past the check, latent fields
+  // many pushes, structure past the check, latent fields
   'stamp-edge': (t, r, now) => ACT.stamp(t, r, now, RND.f() < 0.5 ? -DAY : HOUR),   // exactly at the window's ends
   'stamp-edge-out': (t, r, now) => ACT.stamp(t, r, now, RND.f() < 0.5 ? -DAY - 1000 : HOUR + 1000),   // a second past them
   'readd': (t, r, now) => {   // a row name of the past, again, with keys of its own
@@ -880,7 +881,7 @@ function runChain(name, start, steps) {
     })() : s.merge ? (() => {
       const line = asState(s.merge.line(isObj(t) ? clone(t) : t, state.rules, now)), side = asState(s.merge.side(isObj(t) ? clone(t) : t, state.rules, now));
       before.push(line, side);
-      return pushMerge(dir, head, line, side, next, s.name, now);
+      return pushMerge(dir, head, line, side, next, s.name, now, s.merge.sideAt === undefined ? undefined : s.merge.sideAt(now));
     })() : pushThrough(dir, head, next, s.name, now);
     if (p.r && p.r.crashed) bad(name + ' step ' + (i + 1) + ' (' + s.name + '): the tool crashed (could not check) -- ' + p.r.crashed);
     judge(name, i + 1, s.name, hist, state, next, now, p);
@@ -1028,11 +1029,11 @@ function fixed() {
   inj('rules-unknown-key', { keys: base }, [S('rules set 1', act('rules-set'), 'digest')],
     act('rules-unknown'),
     (t, r) => { const o = JSON.parse(r); delete o.vals.COUCH_SOMETHING_NEW; return { keys: t, rules: J(o, null, 2) + '\n' }; });
-  // ---- the fifth review (r5): pushes that each look fine and add up to a loss; a screen; the ways out after a bypass ----
-  const STRAY = newKey();
+  // ---- pushes that each look fine and add up to a loss; the screen; the ways out after a change past the check ----
+  const STRAY = newKey(), DUPK = newKey();
   const stampLive = (off) => (t, r, now) => { for (const p of t.keys[LIVE].pubs) t.keys[LIVE].pubInfo[p].retiredAt = iso(now + (off === undefined ? -HOUR : off)); return { keys: t, rules: r }; };
   const takeOut = (R, id) => (t, r) => { t.keys[R].pubs = t.keys[R].pubs.filter((x) => x !== id); delete t.keys[R].pubInfo[id]; return { keys: t, rules: r }; };
-  // r5 C1-1: the live row dropped, then its name registered again with other keys -- the live keys' records would be
+  // the live row dropped, then its name registered again with other keys -- the live keys' records would be
   //   rejected (and flagged); in two pushes as in one
   runChain('readd', { keys: base }, [
     S('drop the live row', (t, r) => { delete t.keys[LIVE]; return { keys: t, rules: r }; }, 'never'),
@@ -1044,7 +1045,7 @@ function fixed() {
     S('its name again, other keys', (t, r, now) => { t.keys[LIVE] = row([newKey(), newKey()], now, 'ea', 8); return { keys: t, rules: r }; }, 'never'),
     S('way out: the row as it was', (t, r) => { t.keys[LIVE] = clone(base.keys[LIVE]); return { keys: t, rules: r }; }, 'digest'),
   ]);
-  // r5 C1-2: keepUntil 2999 on live keys with no retire stamp (no effect of its own), then the routine stamp
+  // keepUntil 2999 on live keys with no retire stamp (no effect of its own), then the routine stamp
   const keep2999 = (t, r) => { for (const p of t.keys[LIVE].pubs) t.keys[LIVE].pubInfo[p].keepUntil = '2999-01-01T00:00:00Z'; return { keys: t, rules: r }; };
   runChain('keep-stamp', { keys: base }, [
     S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
@@ -1063,7 +1064,7 @@ function fixed() {
     S('way out: keepUntil taken off', (t, r) => { for (const p of t.keys[LIVE].pubs) delete t.keys[LIVE].pubInfo[p].keepUntil; return { keys: t, rules: r }; }, 'digest'),
     S('the routine stamp of the live row', stampLive(), 'routine'),
   ]);
-  // r5 C7-1: a row that is not a row came in past the check; its way out (taken out) must not crash, and lands
+  // a row that is not a row came in past the check; its way out (taken out) must not crash, and lands
   for (const [nm, ent] of [['no-pubs', { sealed: true }], ['pubs-string', { pubs: 'x', sealed: true }], ['null', null], ['list', []], ['pubs-empty', { pubs: [], sealed: true }], ['number', 7]]) {
     inj('row-' + nm, { keys: base }, null,
       (t, r) => { t.keys['2026120901'] = clone(ent); return { keys: t, rules: r }; },
@@ -1079,7 +1080,7 @@ function fixed() {
     S('inject: keys is a list', (t, r) => ({ keys: J({ v: 1, keys: [] }, null, 2) + '\n', rules: r }), undefined, { inject: true }),
     S('way out: the last good table', () => ({ keys: base, rules: null }), 'digest'),
   ]);
-  // r5 P2-1: one key in two rows came in past the check -- the later copy goes (a repair); the key's own row keeps it; the
+  // one key in two rows came in past the check -- the later copy goes (a repair); the key's own row keeps it; the
   //   next stamp of the live row is routine again
   runChain('inject-dup-live-into-old', { keys: base }, [
     S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
@@ -1148,18 +1149,44 @@ function fixed() {
     const RN = '2026120501', kN = newKey(), RE = '2026120502', kE = newKey(), RD = '2026120503', kD = newKey();
     const add = (R, k, ch) => (t, now) => { t.keys[R] = row([k], now - HOUR, ch, ch === 'ea' ? 8 : undefined); return t; };
     const addN = add(RN, kN, 'ea'), addE = add(RE, kE, 'ea'), addD = add(RD, kD, 'demo');
+    // (every version a commit of the push carries is the base's or the pushed one: a version between them is one the
+    //   history would remember and no one checked)
     runChain('two-commits', { keys: base }, [
-      S('a new row, then the stamp of the live row', (t, r, now) => stampLive()(addN(t, now), r, now), 'routine', { parts: [(t, r, now) => ({ keys: addN(t, now), rules: r })] }),
+      S('a new row, then the stamp of the live row (a version between: refused)', (t, r, now) => stampLive()(addN(t, now), r, now), 'never', { parts: [(t, r, now) => ({ keys: addN(t, now), rules: r })] }),
+      S('the same in one commit', (t, r, now) => stampLive()(addN(t, now), r, now), 'routine'),
       S('keepUntil +30 days on an old key, in the first of two commits; the second changes nothing', (t, r, now) => { t.keys[OLD].pubInfo[ids(OLD)[0]].keepUntil = iso(now + 30 * DAY); return { keys: t, rules: r }; }, 'digest',
         { parts: [(t, r, now) => { t.keys[OLD].pubInfo[ids(OLD)[0]].keepUntil = iso(now + 30 * DAY); return { keys: t, rules: r }; }] }),
     ]);
     runChain('merge', { keys: base }, [
-      S('two new rows, one on a side branch, merged', (t, r, now) => ({ keys: addD(addE(t, now), now), rules: r }), 'routine',
+      S('two new rows, one on a side branch, merged (versions between: refused)', (t, r, now) => ({ keys: addD(addE(t, now), now), rules: r }), 'never',
         { merge: { line: (t, r, now) => ({ keys: addE(t, now), rules: r }), side: (t, r, now) => ({ keys: addD(t, now), rules: r }) } }),
+      S('two new rows on a side branch made before the base, merged (the line leaves the data as it was)', (t, r, now) => ({ keys: addD(addE(t, now), now), rules: r }), 'routine',
+        { merge: { line: (t, r) => ({ keys: t, rules: r }), side: (t, r, now) => ({ keys: addD(addE(t, now), now), rules: r }), sideAt: (now) => now - 30 * DAY } }),
       S('keepUntil +30 days on an old key, merged (the trailer in the merge)', (t, r, now) => { t.keys[OLD].pubInfo[ids(OLD)[0]].keepUntil = iso(now + 30 * DAY); return { keys: t, rules: r }; }, 'digest',
         { merge: { line: (t, r, now) => { t.keys[OLD].pubInfo[ids(OLD)[0]].keepUntil = iso(now + 30 * DAY); return { keys: t, rules: r }; }, side: (t, r) => ({ keys: t, rules: r }) } }),
     ]);
   }
+  // a push whose net change is nothing, with a version between: a key left under a row name a later package needs, a
+  //   revision's numbers left in the history -- then the real thing comes
+  {
+    const RF = '2026121501', kBogus = newKey(), kReal = newKey();
+    runChain('poison-row', { keys: base }, [
+      S('a row for a later build with a key of no package, then taken back (net: nothing)', (t, r) => ({ keys: t, rules: r }), 'never', { parts: [(t, r, now) => { t.keys[RF] = row([kBogus], now, 'ea', 8); return { keys: t, rules: r }; }] }),
+      S('that build registers its real key', (t, r, now) => { t.keys[RF] = row([kReal], now, 'ea', 8); return { keys: t, rules: r }; }, 'routine'),
+    ]);
+    runChain('poison-rules', { keys: base }, [
+      S('rules set 1', act('rules-set'), 'digest'),
+      S('revision 2 with some numbers, then the file back (net: nothing)', (t, r) => ({ keys: t, rules: r }), 'never', { parts: [(t, r, now) => { const cur = rulesCur(r); const nx = RC.next(cur.cfg, cur.log, { COUCH_DUO_MULT: 0.123 }, new Date(now - MIN).toISOString()); return { keys: t, rules: RC.render(nx.cfg, nx.log) }; }] }),
+      S('the real tool sets revision 2 with other numbers', (t, r, now) => { const cur = rulesCur(r); const nx = RC.next(cur.cfg, cur.log, { COUCH_DUO_MULT: 0.456 }, new Date(now - MIN).toISOString()); return { keys: t, rules: RC.render(nx.cfg, nx.log) }; }, 'digest'),
+    ]);
+  }
+  // a new key that came in past the check in two rows at once (both its homes): one of them gives it up
+  runChain('inject-dup-at-once', { keys: base }, [
+    S('inject: a new key into the live row and the old row at once', (t, r) => { const k = DUPK; t.keys[LIVE].pubs.push(k); t.keys[LIVE].pubInfo[k] = info('ea', 8); t.keys[OLD].pubs.push(k); t.keys[OLD].pubInfo[k] = info('ea', 8); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('unrelated new row', act('new-row', 'demo'), 'routine'),
+    S('both copies out', (t, r) => takeOut(OLD, DUPK)(takeOut(LIVE, DUPK)(t, r).keys, r), 'never'),
+    S('way out: one of them gives it up', takeOut(OLD, DUPK), 'digest'),
+  ]);
   // latent changes (no effect of their own), then every routine shape
   runChain('latent', { keys: base }, [
     S('keepUntil before an old stamp\'s grace ends (no effect)', (t, r) => { const p = ids(OLD)[0]; t.keys[OLD].pubInfo[p].keepUntil = iso(Date.parse(t.keys[OLD].pubInfo[p].retiredAt) + DAY); return { keys: t, rules: r }; }, 'digest'),

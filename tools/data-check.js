@@ -40,8 +40,10 @@
 //     down or skips, keeps its number with other numbers, or takes a number it last had in force with other numbers · the
 //     log, as written, is not the base's (same revision: entry for entry; the next revision: the base's current numbers in
 //     front, until an ISO time not after the push + 1 h, then the base's log, 126 entries at most) · a name the head's
-//     reader does not know and the base does not have · the self-check (the format -- keepUntil only beside retiredAt --;
-//     the numbers usable; no logged revision at or above the current one, none twice, none the reader drops).
+//     reader does not know and the base does not have · a commit of the push carries a version of a data file that is
+//     neither the base's nor the pushed one (the history would remember a version no one checked: push one by one, or
+//     squash) · the self-check (the format -- keepUntil only beside retiredAt --; the numbers usable; no logged revision at
+//     or above the current one, none twice, none the reader drops).
 //     preexisting: a self-check finding of a row (or the top of the table, or the remote numbers file) this push leaves
 //     as it was is a note, not a finding -- something that came in past the check must not block every later push. If one
 //     must land, only the push gate's override with the user's yes (this check, run on main, then alerts once).
@@ -481,12 +483,13 @@ function loadReaders(code) {
 //      (the newest version it was in force), lastGood: { [file]: { text, blob } }, versions,
 //      homes: Map id -> Set rows (the rows a key is in when it first appears; a home it later leaves while it stays in
 //      another of its homes was a copy taken out, and stops being one) }
-// (--full-history: a merge's side is history too, git's default simplification could drop it)
+// (--full-history: a merge's side is history too, git's default simplification could drop it; --topo-order: a commit comes
+//   after its children whatever its date, so "first appears" is read in the order the history was made)
 function memory(root, base, ctx, bs) {
   const mem = { stamped: new Map(), ids: new Set(), rows: new Set(), revLast: new Map(), lastGood: {}, versions: 0, homes: new Map() };
   const git = gitIn(root);
   if (String(git(['rev-parse', '--is-shallow-repository'])).trim() === 'true') throw new Error('a shallow clone: the history (the memory) is not all there');
-  const log = String(git(['log', '-m', '--full-history', '--raw', '--no-abbrev', '--format=C %H', base, '--', KEYS_FILE, RULES_FILE]));
+  const log = String(git(['log', '-m', '--full-history', '--topo-order', '--raw', '--no-abbrev', '--format=C %H', base, '--', KEYS_FILE, RULES_FILE]));
   const vers = [], seenBlob = new Set(), keySeq = [];   // keySeq: the key table's versions as history has them, newest first
   for (const l of log.split('\n')) {
     const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\t(.+)$/.exec(l);
@@ -665,6 +668,22 @@ function run(ctx, root, opts, now) {
   for (const f of headFind) { if (f.units.every(unitSame) && baseMsgs.has(f.msg)) pre.push('preexisting: ' + f.msg); else never(f.msg); }
   const rulesBaseFind = rulesAbs(rulesEff(rbText, ctx.base || ctx));   // (the base's readers)
   for (const m of rulesHeadFind) { if (rh === rbText && rulesBaseFind.indexOf(m) >= 0) pre.push('preexisting: ' + m); else never(m); }
+  // every version of a data file a commit of this push carries is the base's or the pushed one: the history remembers every
+  //   version (a key's home, a row name, the numbers a revision had), and a version between them is one no one checked -- a
+  //   push whose net change is nothing could leave a key under a row name a later package needs, or numbers under a revision
+  if (opts.head) {
+    const seen = new Set();
+    let c = '';
+    for (const l of String(gitIn(root)(['log', '-m', '--full-history', '--raw', '--no-abbrev', '--format=C %H', base + '..' + opts.head, '--', KEYS_FILE, RULES_FILE])).split('\n')) {
+      if (l.startsWith('C ')) { c = l.slice(2).trim(); continue; }
+      const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\t(.+)$/.exec(l);
+      if (!m || (m[2] !== KEYS_FILE && m[2] !== RULES_FILE)) continue;
+      const blob = /^0+$/.test(m[1]) ? '-' : m[1];
+      if (blob === B.blob(m[2], m[2] === KEYS_FILE ? kbText : rbText) || blob === H.blob(m[2], m[2] === KEYS_FILE ? kh : rh) || seen.has(m[2] + c)) continue;
+      seen.add(m[2] + c);
+      never(m[2] + ': commit ' + c.slice(0, 9) + ' of this push carries a version that is neither the base\'s nor the pushed one -- the history remembers every version (a key\'s home, a row name, a revision\'s numbers) and no one checked this one; push the commits one by one, or squash them');
+    }
+  }
   // a key that went live is not in its row in the base (it came in past the check)
   for (const [id, rs] of mem.stamped) for (const R of rs) if ((mem.homes.get(id) || new Set()).has(R) && identsOf(KA[R]).indexOf(id) < 0) pre.push('preexisting: key ' + short(id) + ' went live in row ' + R + ' and is not in that row in the base');
   // base rows that fail the self-check and that this push changes: repaired (no sealed rule, never routine)
