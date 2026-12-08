@@ -2,7 +2,7 @@
 // ============================================================
 // test/data-check-chain.js -- the chain judge of tools/data-check.js (O1247 segment 1, 2026-12-08)
 // ============================================================
-// Why: three reviews of the data check found holes of one kind -- the tool's own model said "no effect" (or "the declared
+// Why: four reviews of the data check found holes of one kind -- the tool's own model said "no effect" (or "the declared
 //   kind") where the job's reader did something else, often over two or more pushes. This judge does not use the tool's
 //   model at all. It holds the private keys of every key in its tables, signs a real solo record for each (row, key) and
 //   runs it through the job's own functions -- attest.applyKeyPolicy -> verifySoloRecord -> soloSettleGate, on the
@@ -11,24 +11,39 @@
 //   remote numbers are read with validate.loadRulesCfg (what the job uses) and tools/rules-cfg.js read() (the log).
 // The person always nods: whatever trailer the tool asks for is written into the commit and the push is tried again; a
 //   push the tool still refuses does not land. The invariants must hold under that -- this is what "never" means.
+// The cells a push is judged on: every (row, key) of either side and every key's home rows in history (homesOf: the rows a
+//   key is in when it first appears -- a row dropped and registered again under its name must not reject the records of the
+//   keys it had), each on four readings and every threshold.
 // Checked for each push that lands (base = the last landed state, head = the push):
-//   [1] landed with no trailer (routine): every change of an outcome is one of the routine transitions -- a key the base
-//       row does not have goes from pending / rejected to accepted (sealed) or pending; the "other keys" of a row that is
-//       new go from pending to rejected; a key accepted for good is retired: accepted until at least push + 6 days, then
-//       pending(key-retired). The remote numbers file is byte for byte the base's.
+//   [1] landed with no trailer (routine): each changed row is ONE minimal change of the base (a new row; keys added to a row
+//       whose keys carry ch / elp alone, its at along; a retire stamp alone on keys that carry ch / elp alone; the at) -- the
+//       judge's own inference, not the tool's shape names -- and its outcomes are EXACTLY those of the base with only that
+//       change, every cell; the change itself is a routine one: added keys pending / rejected -> accepted (sealed) or
+//       pending, a new row's other keys pending -> rejected, a stamped key accepted exactly until stamp + grace then
+//       pending(key-retired), on its own channel, from push + 6 days at the earliest. The remote numbers file and the top
+//       of the table are byte for byte the base's.
 //   [2] landed with a trailer, and the tool says what it shows (a digest tool): its effect lines are exactly the lines
 //       this judge renders from the outcomes (key ... and rules ... lines; a push the tool repaired is left to the unit
 //       tests: it compares with another version than the base).
-//   [3] invariants, base -> head: a key that ever carried a retire stamp, or whose revoke is in force in the base, stays
-//       in its row; a revoke in force is never moved later or taken off; no (row, key) of either table becomes rejected
-//       where it was accepted or pending (production or test board); sealed (a boolean in the base) keeps its value; the
-//       revision stays or goes up by one; a revision means one set of numbers (the base's, else the last one in force);
-//       the head's numbers are usable and its log has no revision at or above the current one, none twice (unless the
-//       file is the base's byte for byte: something that came in past the check).
+//   [3] invariants, base -> head: rows and keys only come in -- a base row that has a key stays, a key of a base row stays
+//       in it (a repair may take out a copy of a key that is in two rows from the row that is not its home, or the dev key
+//       from a build row: mayLeave); a revoke in force is never moved later or taken off; no cell becomes rejected where
+//       it was accepted or pending (production or test board; the other keys only ever go pending(unknown-key) ->
+//       reject(bad-sig): their row coming in); sealed (a boolean in the base) keeps its value; the revision stays or goes
+//       up by one; a revision means one set of numbers (the base's, else the last one in force); the head's numbers are
+//       usable and its log, as written, has no revision at or above the current one, none twice, none the reader drops
+//       (unless the file is the base's byte for byte: something that came in past the check).
 //   [4] fixed chains: the expected tier of each step (routine / digest / never) -- only for a tool that reports a tier;
 //       after a change injected past the check, an unrelated routine push is still routine and the way out lands.
+//   [5] over the chain: since the last injection, a cell a landed state accepted or held (pending(key-*)) at its push
+//       instant, in a row that state had sound, is never rejected at a later push instant.
+//   [6] the screen of a digest: a cell worse right now (accepted -> not, another elp, sealed -> unsealed) is named on a !!
+//       line; every raw change is shown with its values (rawLines: the tool's raw lines include these).
+//   The tool never crashes on a table that parses (a crash is "could not check": the push gate refuses it).
 //   An injected push (landed without the tool) is not judged.
-// Chains: fixed ones (control, A, B, C, D, H, injections) and a seeded random one (CHAIN_N pushes, CHAIN_SEED).
+// Chains: fixed ones (control, A, B, C, D, H, injections, the fifth review's: readd, keep-stamp, rows that are not rows,
+//   one key in two rows, the dev key in a build row, move-to-dev, the stamp window and a revoke to the second, pushes of
+//   two commits and merges, latent fields) and a seeded random one (CHAIN_N pushes, CHAIN_SEED).
 // Env: DC_TOOL = another data-check module (the v4 run kept as evidence), DC_CODE = whose readers (default this checkout),
 //   CHAIN_N (default 40), CHAIN_SEED (default 1208), CHAIN_ONLY = a comma list of chain names.
 // node test/data-check-chain.js
@@ -39,6 +54,12 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-chain-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMP, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const CODE = process.env.DC_CODE ? path.resolve(process.env.DC_CODE) : ROOT;
 const TOOL = process.env.DC_TOOL ? path.resolve(process.env.DC_TOOL) : path.join(ROOT, 'tools', 'data-check.js');
+// the dev key's elp is the job's environment (validate.yml's ELP_DEV_VER), not the table's: the judge reads it as the job does
+{
+  let v = null;
+  try { const m = /^\s*ELP_DEV_VER:\s*'?(\d+)'?\s*$/m.exec(fs.readFileSync(path.join(CODE, '.github', 'workflows', 'validate.yml'), 'utf8')); if (m) v = m[1]; } catch (e) { /* no workflow: the default */ }
+  if (v === null) delete process.env.ELP_DEV_VER; else process.env.ELP_DEV_VER = v;
+}
 const A = require(path.join(CODE, 'attest.js'));
 const V = require(path.join(CODE, 'validate.js'));
 const RC = require(path.join(CODE, 'tools', 'rules-cfg.js'));
@@ -173,7 +194,7 @@ function outcomes(t, pairs, cands, rnd) {
         if (!segs.length || segs[segs.length - 1][1] !== o) segs.push([c, o]);
       }
       // random instants, independent of the thresholds: the outcome must be the one of the segment the instant is in
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; rnd && i < 6; i++) {
         const at = rnd.time();
         const o = outcomeOf(keys ? A.applyKeyPolicy(keys, { channel: lane, nowMs: at }) : null, R, id, lane, cache);
         let s = segs[0][1];
@@ -187,6 +208,78 @@ function outcomes(t, pairs, cands, rnd) {
   return out;
 }
 const segStr = (segs) => segs.map(([s, o], i) => (i === 0 ? o : 'from ' + new Date(s).toISOString() + ' ' + o)).join('; ');
+const lookup = (segs, t) => { let o = segs[0][1]; for (const [s, x] of segs) if (s <= t) o = x; return o; };
+// the outcome of (R, id) in table t read on lane at instant `at` (no probes)
+function outcomeNow(t, R, id, lane, at, cache) {
+  const keys = t && isObj(t.keys) ? t.keys : null;
+  return outcomeOf(keys ? A.applyKeyPolicy(keys, { channel: lane, nowMs: at }) : null, R, id, lane, cache);
+}
+
+// ---------- history: the rows a key belongs to (its homes) ----------
+// A key's homes are the rows it is in when it first appears. A home it later leaves while it stays in another of its homes
+//   was a copy taken out (one key in two rows, the repair), and stops being a home. A key's home rows are judged on it even
+//   when neither side of a push has it in that row (a row dropped and re-registered under its name with other keys must not
+//   reject the records of the keys it had). hist: the states up to and including the base, oldest first.
+function homesOf(hist) {
+  const H = new Map();
+  for (const h of hist) {
+    const t = parseKeys(h.keys);
+    const K = t && isObj(t.keys) ? t.keys : {};
+    const where = new Map();
+    for (const R of Object.keys(K)) for (const id of rowIds(t, R)) { if (!where.has(id)) where.set(id, new Set()); where.get(id).add(R); }
+    for (const [id, rs] of where) {
+      if (!H.has(id)) { H.set(id, new Set(rs)); continue; }
+      const hs = H.get(id);
+      if ([...hs].some((r) => rs.has(r))) for (const r of [...hs]) if (!rs.has(r)) hs.delete(r);
+    }
+  }
+  return H;
+}
+const isBuildName = (R) => R === 'dev' || /^[0-9]{10}$/.test(R);
+// accepted before, and now not accepted, or accepted under another endless rules version, or unsealed where it was sealed
+const elpOf = (o) => { const m = /elp(\d+)/.exec(o); return m ? m[1] : ''; };
+const worseNow = (o1, o2) => /^accept/.test(o1) && o1 !== o2 && (!/^accept/.test(o2) || elpOf(o1) !== elpOf(o2) || (/^accept\(sealed/.test(o1) && !/^accept\(sealed/.test(o2)));
+// may key id leave row R (base ta -> head tb)? Only as a repair: the dev key out of a build row; or one key in two rows of the
+//   base, taken out of a row that is not its home (a copy), staying in one of its rows (when every row it is in is a home --
+//   they came in at once -- any of them may give it up)
+function mayLeave(ta, tb, H, R, id) {
+  if (id === DEV && R !== 'dev') return true;
+  const rowsA = Object.keys(ta && isObj(ta.keys) ? ta.keys : {}).filter((S) => rowIds(ta, S).indexOf(id) >= 0);
+  if (rowsA.length < 2) return false;
+  if (!rowsA.some((S) => rowIds(tb, S).indexOf(id) >= 0)) return false;
+  const hs = H.get(id) || new Set();
+  return !hs.has(R) || rowsA.every((S) => hs.has(S));
+}
+
+// ---------- the raw changes the screen must show, with their values ----------
+// text -> leaf lines "<file> <path>: <before> -> <after>" (objects by field, a 64-hex field name shortened to 8; a list by
+//   entries: "+ <entry>" / "- <entry>", or "order <before> -> <after>"; a side that is not there: (none); not JSON: (not JSON))
+function canon(v) { return J(v, (k, x) => (isObj(x) ? Object.keys(x).sort().reduce((m, y) => (m[y] = x[y], m), {}) : x)); }
+function rawLines(file, ta, tb) {
+  if (ta === tb) return [];
+  const parse = (t) => { if (t == null) return { none: true }; try { return { v: JSON.parse(t) }; } catch (e) { return { bad: true }; } };
+  const pa = parse(ta), pb = parse(tb);
+  const show = (p) => (p.none ? '(none)' : p.bad ? '(not JSON)' : canon(p.v));
+  if (pa.none || pb.none || pa.bad || pb.bad) return [file + ': ' + show(pa) + ' -> ' + show(pb)];
+  const out = [];
+  const seg = (k) => (/^[0-9a-f]{64}$/.test(k) ? k.slice(0, 8) : k);
+  const leaf = (p, x, y) => {
+    if (canon(x) === canon(y)) return;
+    const at = file + (p.length ? ' ' + p.join('.') : '');
+    if (isObj(x) && isObj(y)) { for (const k of [...new Set(Object.keys(x).concat(Object.keys(y)))].sort()) leaf(p.concat([seg(k)]), x[k], y[k]); return; }
+    if (Array.isArray(x) && Array.isArray(y)) {
+      const rest = x.map(canon), plus = [];
+      for (const v of y) { const i = rest.indexOf(canon(v)); if (i >= 0) rest.splice(i, 1); else plus.push(canon(v)); }
+      for (const v of plus) out.push(at + ': + ' + v);
+      for (const v of rest) out.push(at + ': - ' + v);
+      if (!plus.length && !rest.length) out.push(at + ': order ' + canon(x) + ' -> ' + canon(y));
+      return;
+    }
+    out.push(at + ': ' + (x === undefined ? '(none)' : canon(x)) + ' -> ' + (y === undefined ? '(none)' : canon(y)));
+  };
+  leaf([], pa.v, pb.v);
+  return out;
+}
 
 // ---------- the remote numbers as the job and the tool read them ----------
 const RFILE = path.join(TMP, 'rules-cfg.json');
@@ -204,25 +297,29 @@ const logLine = (x) => 'rev ' + x.rev + ' ' + J(x.vals) + (x.until ? ' until ' +
 
 // ---------- a state, its outcomes, and the lines between two states ----------
 function parseKeys(text) { try { return JSON.parse(text); } catch (e) { return null; } }
-function linesBetween(a, b, rnd) {
+// H = homesOf(history up to the base) (absent: no history cells). A cell of a key's home row that neither side has it in is
+//   shown "(was in this row)".
+const homePairs = (H) => { const out = []; if (H) for (const [id, rs] of H) for (const R of rs) if (claimable(R) && PRIV.has(id)) out.push(R + '\u0000' + id); return out; };
+function linesBetween(a, b, rnd, H) {
   const ta = parseKeys(a.keys), tb = parseKeys(b.keys);
-  const pairs = [...new Set(pairsOf(ta).concat(pairsOf(tb)))];
+  const pairs = [...new Set(pairsOf(ta).concat(pairsOf(tb)).concat(homePairs(H)))];
   const cands = thresholds([ta, tb]);
   const oa = outcomes(ta, pairs, cands, rnd), ob = outcomes(tb, pairs, cands, rnd);
   const lines = [], cells = [];
   for (const pr of pairs) {
     const [R, id] = pr.split('\u0000');
+    const was = id !== OTHER && rowIds(ta, R).indexOf(id) < 0 && rowIds(tb, R).indexOf(id) < 0;
     const groups = new Map();
     for (const lane of LANES.map(laneName)) {
       const x = oa.get(pr).get(lane), y = ob.get(pr).get(lane);
-      cells.push({ R, id, lane, before: x, after: y });
+      cells.push({ R, id, lane, before: x, after: y, was });
       const sx = segStr(x), sy = segStr(y);
       if (sx === sy) continue;
       const k = sx + ' => ' + sy;
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(lane);
     }
-    for (const [k, lanes] of groups) lines.push('key ' + R + ' ' + id + ' ' + lanes.join(',') + ': ' + k);
+    for (const [k, lanes] of groups) lines.push('key ' + R + ' ' + id + (was ? ' (was in this row)' : '') + ' ' + lanes.join(',') + ': ' + k);
   }
   const ra = rulesOf(a.rules), rb = rulesOf(b.rules);
   if (ra.cur !== rb.cur) lines.push('rules current: ' + ra.cur + ' => ' + rb.cur);
@@ -257,7 +354,7 @@ function commitOf(dir, parent, state, msg, t) {
   }
   const tree = git(dir, ['mktree'], ent.join('\n') + (ent.length ? '\n' : '')).trim();
   const when = '@' + Math.floor(t / 1000) + ' +0000';
-  const args = ['commit-tree', '--no-gpg-sign', tree].concat(parent ? ['-p', parent] : []).concat(['-F', '-']);
+  const args = ['commit-tree', '--no-gpg-sign', tree].concat([].concat(parent || []).flatMap((x) => ['-p', x])).concat(['-F', '-']);
   return git(dir, args, msg + '\n', { GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when }).trim();
 }
 const ZERO = '0'.repeat(40);
@@ -267,27 +364,34 @@ function runTool(dir, base, head, now) {
   try { return DC.check({ root: dir, code: CODE, base: base || ZERO, head, now }); }
   catch (e) { return { crashed: String(e && e.message ? e.message : e).split('\n')[0], errors: ['crashed'], needs: [] }; }
 }
-// -> { landed, trailers, r (the last run), commit }
-function pushThrough(dir, base, state, msg, now) {
-  const c = commitOf(dir, base, state, msg, now);
+// a push whose last commit is made by last(msg) (the trailer, when the tool asks for one, goes into that commit's message)
+//   -> { landed, trailers, r (the last run), commit }
+function pushWith(dir, base, last, msg, now) {
+  const c = last(msg);
   const r = runTool(dir, base, c, now);
   if (!r.errors.length) return { landed: true, trailers: [], r, commit: c };
   if (!r.needs || !r.needs.length || r.crashed) return { landed: false, trailers: [], r };
   const trailers = r.needs.map((n) => 'Data-check-allow: ' + n);
-  const c2 = commitOf(dir, base, state, msg + '\n\n' + trailers.join('\n'), now);
+  const c2 = last(msg + '\n\n' + trailers.join('\n'));
   const r2 = runTool(dir, base, c2, now);
   if (!r2.errors.length) return { landed: true, trailers, r: r2, commit: c2 };
   return { landed: false, trailers, r: r2, first: r };
 }
+const pushThrough = (dir, base, state, msg, now) => pushWith(dir, base, (m) => commitOf(dir, base, state, m, now), msg, now);
+// a push of several commits: the states before the last, then the last
+function pushParts(dir, base, states, msg, now) {
+  let c = base;
+  for (const st of states.slice(0, -1)) c = commitOf(dir, c, st, msg + ' (part)', now);
+  return pushWith(dir, base, (m) => commitOf(dir, c, states[states.length - 1], m, now), msg, now);
+}
+// a push ending in a merge: one commit on the line, one on a side branch off the base, merged into the last state
+function pushMerge(dir, base, mainSt, sideSt, last, msg, now) {
+  const m1 = commitOf(dir, base, mainSt, msg + ' (line)', now), s1 = commitOf(dir, base, sideSt, msg + ' (side)', now);
+  return pushWith(dir, base, (m) => commitOf(dir, [m1, s1], last, m, now), msg, now);
+}
 const tierOf = (p) => (!p.landed ? 'never' : p.trailers.length ? 'digest' : 'routine');
 
 // ---------- the invariants and the routine transitions ----------
-const stampedIds = (t) => {   // identities that carry retiredAt in a table
-  const out = new Set();
-  const K = t && isObj(t.keys) ? t.keys : {};
-  for (const R of Object.keys(K)) { const e = K[R]; if (!isObj(e) || !Array.isArray(e.pubs)) continue; for (const p of e.pubs) { const i = isObj(e.pubInfo) && isObj(e.pubInfo[p]) ? e.pubInfo[p] : null; if (i && i.retiredAt !== undefined) { const id = identOf(p); if (id) out.add(id); } } }
-  return out;
-};
 const rowIds = (t, R) => { const e = t && isObj(t.keys) ? t.keys[R] : null; return isObj(e) && Array.isArray(e.pubs) ? e.pubs.map(identOf).filter(Boolean) : []; };
 const infoOf = (t, R, id) => {
   const e = t && isObj(t.keys) ? t.keys[R] : null;
@@ -295,51 +399,129 @@ const infoOf = (t, R, id) => {
   const p = e.pubs.find((x) => identOf(x) === id);
   return p !== undefined && isObj(e.pubInfo[p]) ? e.pubInfo[p] : null;
 };
+const rawInfo = (e, p) => (isObj(e) && isObj(e.pubInfo) && isObj(e.pubInfo[p]) ? e.pubInfo[p] : {});
+// the rows of a state that pass the judge's own small self-check (a protected outcome comes only from a sound row): an object
+//   with a list of 64-lowercase-hex keys, none of which is in another row (nor the dev key in a build row), sealed true
+//   (false for dev)
+function soundRows(t) {
+  const out = new Set();
+  const K = t && isObj(t.keys) ? t.keys : {};
+  const count = new Map();
+  for (const R of Object.keys(K)) for (const id of rowIds(t, R)) count.set(id, (count.get(id) || 0) + 1);
+  for (const R of Object.keys(K)) {
+    const e = K[R];
+    if (!isObj(e) || !Array.isArray(e.pubs) || !e.pubs.length || !e.pubs.every((p) => typeof p === 'string' && /^[0-9a-f]{64}$/.test(p))) continue;
+    if (e.sealed !== (R !== 'dev')) continue;
+    if (rowIds(t, R).some((id) => count.get(id) > 1 || (R !== 'dev' && id === DEV))) continue;
+    out.add(R);
+  }
+  return out;
+}
+// [5] protected cells: since the last injection, a (row, key, reading) a landed state accepted or held (pending(key-*)) at its
+//   push instant, in a row that state had sound, is never rejected at a later push instant -- two pushes that each look fine
+//   against their own base must not add up to a rejection
+function protectFrom(prot, st, at) {
+  const t = parseKeys(st.keys);
+  if (!(t && isObj(t.keys))) return;
+  const sound = soundRows(t), cache = new Map();
+  for (const pr of pairsOf(t)) {
+    const [R, id] = pr.split('\u0000');
+    if (id === OTHER || !sound.has(R)) continue;
+    for (const lane of LANES) { const o = outcomeNow(t, R, id, lane, at, cache); if (/^accept|^pending\(key-/.test(o)) prot.set(pr + '\u0000' + laneName(lane), o); }
+  }
+}
+function checkProtected(prot, st, at, where) {
+  const t = parseKeys(st.keys), cache = new Map();
+  for (const [k, was] of prot) {
+    const [R, id, ln] = k.split('\u0000');
+    const o = outcomeNow(t, R, id, ln === 'unbound' ? null : ln, at, cache);
+    if (/^reject/.test(o)) bad(where + ': [5] ' + R + ' ' + id.slice(0, 8) + ' ' + ln + ' was ' + was + ' (a landed state since the last injection) and is ' + o + ' now');
+  }
+}
+// the reference of a routine push: the base with only the one minimal change of row R -- the judge's own inference, not the
+//   tool's shape names -> { kind, ref, added?, stamped? } | { why }. A passive key (one the change does not add or stamp) may
+//   carry ch / elp only; the reference keeps only those (a latent field the change would carry along makes the outcomes differ).
+const passive = (i) => isObj(i) && Object.keys(i).every((f) => f === 'ch' || f === 'elp');
+const strip = (i) => Object.assign({ ch: i.ch }, i.elp === undefined ? {} : { elp: i.elp });
+function minimalChange(ta, tb, R) {
+  const a = ta && isObj(ta.keys) ? ta.keys[R] : undefined, b = tb && isObj(tb.keys) ? tb.keys[R] : undefined;
+  if (!isObj(b) || !Array.isArray(b.pubs)) return { why: 'the row is gone or not a row' };
+  if (a === undefined) {
+    const ref = { pubs: b.pubs.slice(), sealed: true, pubInfo: {} };
+    for (const p of b.pubs) ref.pubInfo[p] = strip(rawInfo(b, p));
+    return { kind: 'new row', ref, added: b.pubs.map(identOf) };
+  }
+  if (!isObj(a) || !Array.isArray(a.pubs)) return { why: 'a base row that is not a row' };
+  const fields = [...new Set(Object.keys(a).concat(Object.keys(b)))].filter((f) => canon(a[f]) !== canon(b[f]));
+  if (fields.length === 1 && fields[0] === 'at') return { kind: 'at', ref: clone(a) };
+  const plus = b.pubs.filter((p) => a.pubs.indexOf(p) < 0);
+  if (plus.length && a.pubs.every((p) => b.pubs.indexOf(p) >= 0) && fields.every((f) => f === 'pubs' || f === 'pubInfo' || f === 'at')
+    && a.pubs.every((p) => canon(rawInfo(a, p)) === canon(rawInfo(b, p)) && passive(rawInfo(a, p)))) {
+    const ref = clone(a), i0 = rawInfo(a, a.pubs[0]);
+    if (!isObj(ref.pubInfo)) ref.pubInfo = {};
+    for (const p of plus) { ref.pubs.push(p); ref.pubInfo[p] = strip(i0); }
+    return { kind: 'key added', ref, added: plus.map(identOf) };
+  }
+  if (fields.length === 1 && fields[0] === 'pubInfo' && canon(a.pubs) === canon(b.pubs) && isObj(a.pubInfo) && isObj(b.pubInfo)
+    && canon(Object.keys(a.pubInfo).sort()) === canon(Object.keys(b.pubInfo).sort())) {
+    const ref = clone(a), stamped = [];
+    for (const p of a.pubs) {
+      const x = rawInfo(a, p), y = rawInfo(b, p);
+      if (canon(x) === canon(y)) continue;
+      const y2 = Object.assign({}, y); delete y2.retiredAt;
+      if (x.retiredAt !== undefined || y.retiredAt === undefined || canon(x) !== canon(y2) || !passive(x)) return { why: 'key ' + p.slice(0, 8) + ': not only a retire stamp on a key with ch / elp alone' };
+      ref.pubInfo[p] = Object.assign(strip(x), { retiredAt: y.retiredAt });
+      stamped.push({ id: identOf(p), rt: Date.parse(y.retiredAt), ch: x.ch });
+    }
+    if (stamped.length) return { kind: 'retire stamp', ref, stamped };
+  }
+  return { why: 'not one minimal change (' + fields.join(', ') + ')' };
+}
 function judge(chain, step, label, hist, a, b, now, p) {
   if (!p.landed) return null;   // a push the tool refused changes nothing
   const where = chain + ' step ' + step + ' (' + label + ', ' + tierOf(p) + ')';
-  const L = linesBetween(a, b, RND);
+  const H = homesOf(hist);   // (hist ends with the base)
+  const L = linesBetween(a, b, RND, H);
   const { tb, ra, rb } = L;
   // the base the key invariants start from: the base, or (it is not readable: the job holds every record) the last readable
   //   table in history -- the design's repair compares with that one, and "held" is no state to keep
   let ta = L.ta;
   if (!(ta && isObj(ta.keys))) { for (const h of hist) { const x = parseKeys(h.keys); if (x && isObj(x.keys)) ta = x; } }
-  // [3] a key that went live / a revoke in force stays in its row; a revoke in force is never loosened
-  const ever = new Set();
-  for (const h of hist) for (const id of stampedIds(parseKeys(h.keys))) ever.add(id);
-  const K = ta && isObj(ta.keys) ? ta.keys : {};
+  const K = ta && isObj(ta.keys) ? ta.keys : {}, KB = tb && isObj(tb.keys) ? tb.keys : {};
+  // [3] rows and keys only come in: a base row that has a key stays (a row whose name is no build number may go: nothing can
+  //   fix its name); a key of a base row stays in it, unless a repair takes it out (mayLeave); a revoke in force is never
+  //   loosened; a sealed row stays sealed (unsealed, its records are rejected on the production board; a build row that came
+  //   in unsealed past the check may be sealed again -- that is the way out)
+  const leaving = new Set();
   for (const R of Object.keys(K)) {
-    for (const id of rowIds(ta, R)) {
-      const i = infoOf(ta, R, id);
-      const rv = i ? Date.parse(String(i.revokedAt || '')) : NaN;
-      const revoked = Number.isFinite(rv) && rv <= now && !!(K[R] && K[R].sealed);
-      const inHead = rowIds(tb, R).indexOf(id) >= 0;
-      if ((ever.has(id) || revoked) && !inHead) bad(where + ': [3] key ' + R + ' ' + id.slice(0, 8) + (ever.has(id) ? ' went live' : ' is revoked') + ' and left its row');
-      if (revoked && inHead) {
+    const idsA = rowIds(ta, R);
+    if (!(R in KB)) { if (idsA.length && isBuildName(R)) bad(where + ': [3] row ' + R + ' (it has keys) left the table'); continue; }
+    const idsB = rowIds(tb, R);
+    for (const id of idsA) {
+      if (idsB.indexOf(id) < 0) { if (mayLeave(ta, tb, H, R, id)) leaving.add(R + '\u0000' + id); else bad(where + ': [3] key ' + R + ' ' + id.slice(0, 8) + ' left its row'); continue; }
+      const i = infoOf(ta, R, id), rv = i ? Date.parse(String(i.revokedAt || '')) : NaN;
+      if (Number.isFinite(rv) && rv <= now && !!K[R].sealed) {
         const j = infoOf(tb, R, id), rv2 = j ? Date.parse(String(j.revokedAt || '')) : NaN;
         if (!(Number.isFinite(rv2) && rv2 <= rv)) bad(where + ': [3] the revoke of ' + R + ' ' + id.slice(0, 8) + ' in force (' + i.revokedAt + ') became ' + (j && j.revokedAt));
       }
     }
-    // a sealed row stays sealed (unsealed, its records are rejected on the production board; a build row that came in
-    //   unsealed past the check may be sealed again -- that is the way out)
-    const ea = K[R], eb = tb && isObj(tb.keys) ? tb.keys[R] : null;
+    const ea = K[R], eb = KB[R];
     if (isObj(ea) && ea.sealed && isObj(eb) && !eb.sealed) bad(where + ': [3] sealed of ' + R + ' ' + J(ea.sealed) + ' -> ' + J(eb.sealed));
   }
   // the dev key (its private half is public: the client repo commits it) is never accepted on the production board
   for (const c of L.cells) if (c.id === DEV && c.after.some(([, o]) => prodOf(o) === 'settle') && !c.before.some(([, o]) => prodOf(o) === 'settle')) bad(where + ': [3] the dev key settles on the production board through ' + c.R + ' ' + c.lane);
-  // no new rejection (either board) for a (row, key) of either table (a dev-key record is no player's: on the production
-  //   board it is rejected by design)
-  const cellsA = ta === L.ta ? null : linesBetween({ keys: txt(ta), rules: a.rules }, b, RND).cells;   // (base not readable: cells from the last readable)
+  // no new rejection (either board) for a (row, key) of either table or of the keys' home rows (a dev-key record is no
+  //   player's: on the production board it is rejected by design); the "other keys" (a key no table ever had) only ever go
+  //   pending(unknown-key) -> reject(bad-sig), their row coming in
+  const cellsA = ta === L.ta ? null : linesBetween({ keys: txt(ta), rules: a.rules }, b, RND, H).cells;   // (base not readable: cells from the last readable)
   for (const c of (cellsA || L.cells)) {
-    if (c.id === OTHER) continue;
-    {
-      const at = new Set(c.before.map((x) => x[0]).concat(c.after.map((x) => x[0])));
-      for (const tt of at) {
-        let o1 = c.before[0][1]; for (const [st, so] of c.before) if (st <= tt) o1 = so;
-        let o2 = c.after[0][1]; for (const [st, so] of c.after) if (st <= tt) o2 = so;
-        for (const [board, f] of (c.id === DEV ? [['test', testOf]] : [['production', prodOf], ['test', testOf]])) {
-          if (f(o2) === 'reject' && f(o1) !== 'reject') bad(where + ': [3] ' + c.R + ' ' + c.id.slice(0, 8) + ' ' + c.lane + ' ' + board + ' board: ' + o1 + ' -> ' + o2 + ' (a new rejection)');
-        }
+    if (leaving.has(c.R + '\u0000' + c.id)) continue;   // (a copy a repair takes out: no record of it is a player's)
+    const at = new Set(c.before.map((x) => x[0]).concat(c.after.map((x) => x[0])));
+    for (const tt of at) {
+      const o1 = lookup(c.before, tt), o2 = lookup(c.after, tt);
+      if (c.id === OTHER) { if (/^reject/.test(o2) && !/^reject/.test(o1) && !(o1 === 'pending(unknown-key)' && o2 === 'reject(bad-sig)')) bad(where + ': [3] ' + c.R + ' (other keys) ' + c.lane + ': ' + o1 + ' -> ' + o2); continue; }
+      for (const [board, f] of (c.id === DEV ? [['test', testOf]] : [['production', prodOf], ['test', testOf]])) {
+        if (f(o2) === 'reject' && f(o1) !== 'reject') bad(where + ': [3] ' + c.R + ' ' + c.id.slice(0, 8) + (c.was ? ' (was in this row)' : '') + ' ' + c.lane + ' ' + board + ' board: ' + o1 + ' -> ' + o2 + ' (a new rejection)');
       }
     }
   }
@@ -364,22 +546,44 @@ function judge(chain, step, label, hist, a, b, now, p) {
     }
   }
   if (!rb.bad && !rulesSame) {
-    const revs = rb.log.map((x) => x.rev);
-    if (revs.some((r) => r >= rb.rev) || new Set(revs).size !== revs.length) bad(where + ': [3] the log of the head has revisions ' + J(revs) + ' at revision ' + rb.rev);
+    // (the log as written: an entry the reader drops, or one revision twice, is still in the file)
+    let raw = null; try { raw = JSON.parse(b.rules); } catch (e) { raw = null; }
+    const revs = raw && Array.isArray(raw.log) ? raw.log.map((x) => (isObj(x) ? x.rev : x)) : rb.log.map((x) => x.rev);
+    if (revs.some((r) => !(Number.isInteger(r) && r < rb.rev)) || new Set(revs).size !== revs.length || (raw && Array.isArray(raw.log) && raw.log.length !== rb.log.length)) bad(where + ': [3] the log of the head has revisions ' + J(revs) + ' at revision ' + rb.rev + (raw && Array.isArray(raw.log) && raw.log.length !== rb.log.length ? ' (' + (raw.log.length - rb.log.length) + ' the reader drops)' : ''));
   }
-  // [1] routine: only the routine transitions
+  // [1] routine: each changed row is one minimal change of the base, and its outcomes are exactly those of the base with only
+  //   that change (every key of the row and of its history, every reading, every threshold) -- and that change is a routine one
   if (p.landed && !p.trailers.length) {
     if (!rulesSame) bad(where + ': [1] the remote numbers changed with no trailer');
-    const newRows = new Set(Object.keys(tb && isObj(tb.keys) ? tb.keys : {}).filter((R) => !(R in K)));
-    for (const c of L.cells) {
-      if (segStr(c.before) === segStr(c.after)) continue;
-      const bs = segStr(c.before), as = segStr(c.after);
-      const one = (segs) => segs.length === 1 ? segs[0][1] : null;
-      let fine = false;
-      if (c.id === OTHER) fine = newRows.has(c.R) && bs === 'pending(unknown-key)' && as === 'reject(bad-sig)';
-      else if (rowIds(ta, c.R).indexOf(c.id) < 0) fine = one(c.before) !== null && !/^accept/.test(one(c.before)) && c.after.every(([, o]) => /^accept\(sealed|^pending/.test(o)) && one(c.after) !== null;
-      else fine = one(c.before) !== null && /^accept/.test(one(c.before)) && c.after.length === 2 && c.after[0][1] === one(c.before) && c.after[1][1] === 'pending(key-retired)' && c.after[1][0] >= now + 6 * DAY;
-      if (!fine) bad(where + ': [1] routine push changed ' + c.R + ' ' + (c.id === OTHER ? OTHER : c.id.slice(0, 8)) + ' ' + c.lane + ': ' + bs + ' => ' + as);
+    if (canon(Object.assign({}, ta, { keys: null })) !== canon(Object.assign({}, tb, { keys: null }))) bad(where + ': [1] the top of the table changed with no trailer');
+    const rows = [...new Set(Object.keys(K).concat(Object.keys(KB)))].filter((R) => canon(K[R]) !== canon(KB[R]));
+    for (const R of rows) {
+      const m = minimalChange(ta, tb, R);
+      if (m.why) { bad(where + ': [1] routine push changed ' + R + ': ' + m.why); continue; }
+      const refT = clone(ta); refT.keys[R] = m.ref;
+      const ids = [...new Set(rowIds(ta, R).concat(rowIds(tb, R)).concat(rowIds(refT, R)).concat([...H].filter(([, rs]) => rs.has(R)).map(([id]) => id)))].filter((id) => PRIV.has(id));
+      const pairs = ids.concat([OTHER]).map((id) => R + '\u0000' + id);
+      const cands = thresholds([ta, tb, refT]);
+      const o0 = outcomes(ta, pairs, cands, null), o1 = outcomes(tb, pairs, cands, null), o2 = outcomes(refT, pairs, cands, null);
+      const one = (segs) => (segs.length === 1 ? segs[0][1] : null);
+      const added = m.added || [], stamped = new Map((m.stamped || []).map((x) => [x.id, x]));
+      for (const pr of pairs) {
+        const id = pr.split('\u0000')[1];
+        for (const lane of LANES.map(laneName)) {
+          const bs = o0.get(pr).get(lane), hs = o1.get(pr).get(lane), rs = o2.get(pr).get(lane);
+          const show = R + ' ' + (id === OTHER ? OTHER : id.slice(0, 8)) + ' ' + lane;
+          if (segStr(hs) !== segStr(rs)) { bad(where + ': [1] ' + show + ': ' + segStr(hs) + ', the base with only the ' + m.kind + ' gives ' + segStr(rs)); continue; }
+          let fine;
+          if (id === OTHER) fine = segStr(bs) === segStr(rs) || (m.kind === 'new row' && segStr(bs) === 'pending(unknown-key)' && segStr(rs) === 'reject(bad-sig)');
+          else if (added.indexOf(id) >= 0) fine = one(bs) !== null && !/^accept/.test(one(bs)) && one(rs) !== null && /^accept\(sealed|^pending/.test(one(rs));
+          else if (stamped.has(id)) {
+            const s = stamped.get(id), b0 = one(bs);
+            fine = b0 !== null && /^accept/.test(b0) ? (rs.length === 2 && rs[0][1] === b0 && rs[1][1] === 'pending(key-retired)' && rs[1][0] === s.rt + GRACE + 1 && rs[1][0] >= now + 6 * DAY) : segStr(bs) === segStr(rs);
+            if (lane === s.ch && !(b0 !== null && /^accept/.test(b0))) fine = false;   // (the stamp retires it on its own channel)
+          } else fine = segStr(bs) === segStr(rs);
+          if (!fine) bad(where + ': [1] routine push (' + m.kind + ' ' + R + ') changed ' + show + ': ' + segStr(bs) + ' => ' + segStr(rs));
+        }
+      }
     }
   }
   // [2] digest: the tool shows what the judge sees
@@ -392,6 +596,22 @@ function judge(chain, step, label, hist, a, b, now, p) {
         bad(where + ': [2] the tool\'s effect lines differ from the outcomes -- missing ' + J(miss).slice(0, 600) + ' / not so ' + J(extra).slice(0, 600));
       }
     }
+  }
+  // [6] the screen of a digest: a cell that is worse right now (accepted -> anything else, another elp) is named on a !! line;
+  //   every raw change is shown with its values
+  if (p.landed && p.trailers.length && p.r && Array.isArray(p.r.relative)) {
+    for (const c of L.cells) {
+      if (c.id === OTHER) continue;
+      const o1 = lookup(c.before, now), o2 = lookup(c.after, now);
+      if (!worseNow(o1, o2)) continue;
+      const re = new RegExp('[ ,]' + c.lane + '[,:]');
+      if (!p.r.relative.some((l) => /^!!/.test(l) && l.indexOf(' ' + c.R + ' ') >= 0 && l.indexOf(c.id.slice(0, 8)) >= 0 && re.test(l))) bad(where + ': [6] ' + c.R + ' ' + c.id.slice(0, 8) + ' ' + c.lane + ' is ' + o1 + ' -> ' + o2 + ' right now and no !! line names it');
+    }
+  }
+  if (p.landed && p.trailers.length && p.r && Array.isArray(p.r.rawPaths)) {
+    const want = rawLines('attest-keys.json', a.keys, b.keys).concat(rawLines('rules-cfg.json', a.rules, b.rules));
+    const miss = want.filter((l) => p.r.rawPaths.indexOf(l) < 0);
+    if (miss.length) bad(where + ': [6] raw changes not shown with their values: ' + J(miss).slice(0, 500));
   }
   return L;
 }
@@ -424,9 +644,12 @@ function liveLike() {
   const l1 = newKey(), l2 = newKey(); k['2026113001'] = row([l1, l2], T0 - 5 * DAY, 'ea', 8);
   const d1 = newKey(); k['2026111501'] = row([d1], T0 - 16 * DAY, 'demo', undefined, { [d1]: { retiredAt: iso(T0 - 9 * DAY) } });
   const p1 = newKey(); k['2026112001'] = row([p1], T0 - 11 * DAY, 'playtest');
-  return { v: 1, keys: k };
+  return homeOfTable({ v: 1, keys: k });
 }
 const txt = (t) => J(t, null, 2) + '\n';
+// the row each key was made for (the generator's own record; a copy elsewhere is the one a repair takes out)
+const HOME = new Map();
+const homeOfTable = (t) => { for (const R of Object.keys(t.keys)) if (isObj(t.keys[R]) && Array.isArray(t.keys[R].pubs)) for (const p of t.keys[R].pubs) if (!HOME.has(p)) HOME.set(p, R); return t; };
 let buildN = 2026120101;
 const nextBuild = () => String(buildN++);
 
@@ -450,7 +673,9 @@ const ACT = {
   'new-row': (t, r, now, ch) => {
     const c = ch || RND.pick(['ea', 'ea', 'ea', 'playtest', 'demo']);
     const ids = [newKey()]; if (RND.f() < 0.6) ids.push(newKey());
-    t.keys[nextBuild()] = row(ids, now - RND.int(0, 3 * 60) * MIN, c, c === 'ea' ? 8 : undefined);
+    const R = nextBuild();
+    t.keys[R] = row(ids, now - RND.int(0, 3 * 60) * MIN, c, c === 'ea' ? 8 : undefined);
+    for (const id of ids) HOME.set(id, R);
     return { keys: t, rules: r };
   },
   'add-key': (t, r, now) => {
@@ -460,6 +685,7 @@ const ACT = {
     // (the release tool puts the new key first and writes the row's at with it; both ways here)
     if (RND.f() < 0.5) e.pubs.unshift(id); else e.pubs.push(id);
     e.pubInfo[id] = info(i0.ch, i0.elp);
+    HOME.set(id, R);
     if (RND.f() < 0.5) e.at = iso(now - RND.int(1, 120) * MIN);
     return { keys: t, rules: r };
   },
@@ -472,7 +698,7 @@ const ACT = {
     }
     const R = RND.pick(cands());
     if (!R) return null;
-    const e = t.keys[R], rt = how === 'old' ? now - RND.int(2, 10) * DAY : now - RND.int(0, 9 * 60) * MIN;
+    const e = t.keys[R], rt = typeof how === 'number' ? now + how : how === 'old' ? now - RND.int(2, 10) * DAY : now - RND.int(0, 9 * 60) * MIN;
     for (const p of e.pubs) e.pubInfo[p].retiredAt = iso(rt);
     return { keys: t, rules: r };
   },
@@ -534,10 +760,62 @@ const ACT = {
   'rules-stuff': (t, r) => { const cur = rulesCur(r); if (cur.bad || r == null) return null; const o = JSON.parse(r); const vals = Object.assign({}, cur.cfg.vals); vals[RND.pick(Object.keys(vals))] = grid(); o.log = (o.log || []).concat([{ rev: cur.cfg.rev + 1, vals }]); return { keys: t, rules: J(o, null, 2) + '\n' }; },
   'rules-log-drop': (t, r) => { if (r == null) return null; const o = JSON.parse(r); if (!Array.isArray(o.log) || !o.log.length) return null; o.log.splice(RND.int(0, o.log.length - 1), 1); return { keys: t, rules: J(o, null, 2) + '\n' }; },
   'rules-unknown': (t, r) => { const cur = rulesCur(r); if (cur.bad || r == null) return null; const o = JSON.parse(r); o.vals.COUCH_SOMETHING_NEW = 0.5; return { keys: t, rules: J(o, null, 2) + '\n' }; },
+  // the fifth review (r5): many pushes, structure past the check, latent fields
+  'stamp-edge': (t, r, now) => ACT.stamp(t, r, now, RND.f() < 0.5 ? -DAY : HOUR),   // exactly at the window's ends
+  'stamp-edge-out': (t, r, now) => ACT.stamp(t, r, now, RND.f() < 0.5 ? -DAY - 1000 : HOUR + 1000),   // a second past them
+  'readd': (t, r, now) => {   // a row name of the past, again, with keys of its own
+    const gone = [...new Set(HOME.values())].filter((R) => R !== 'dev' && !(R in t.keys));
+    const R = RND.pick(gone); if (!R) return null;
+    const ids = [newKey()]; t.keys[R] = row(ids, now, 'ea', 8); return { keys: t, rules: r };
+  },
+  'keep-unstamped': (t, r) => { const R = RND.pick(rowsOf(t, (S, e) => e.sealed === true && e.pubs.some((p) => pinf(e, p).retiredAt === undefined))); if (!R) return null; const e = t.keys[R]; for (const p of e.pubs) if (pinf(e, p).retiredAt === undefined) e.pubInfo[p] = Object.assign(pinf(e, p), { keepUntil: '2999-01-01T00:00:00Z' }); return { keys: t, rules: r }; },
+  'keep-early': (t, r, now) => {   // latent: a keepUntil before the stamp's grace ends changes nothing
+    const R = RND.pick(rowsOf(t, (S, e) => e.pubs.some((p) => pinf(e, p).retiredAt !== undefined && pinf(e, p).keepUntil === undefined))); if (!R) return null;
+    const e = t.keys[R], p = RND.pick(e.pubs.filter((x) => pinf(e, x).retiredAt !== undefined && pinf(e, x).keepUntil === undefined));
+    e.pubInfo[p].keepUntil = iso(Date.parse(e.pubInfo[p].retiredAt) + DAY); return { keys: t, rules: r };
+  },
+  'move-to-dev': (t, r) => { const R = RND.pick(rowsOf(t)); if (!R) return null; const e = t.keys[R], p = RND.pick(e.pubs); e.pubs = e.pubs.filter((x) => x !== p); if (isObj(e.pubInfo)) delete e.pubInfo[p]; if (!e.pubs.length) delete t.keys[R]; t.keys.dev.pubs.push(p); return { keys: t, rules: r }; },
+  'dup': (t, r) => {   // a key of one row copied into another, with that row's label
+    const R = RND.pick(rowsOf(t)), S2 = RND.pick(rowsOf(t, (S) => S !== R)); if (!R || !S2) return null;
+    const p = RND.pick(t.keys[R].pubs), e2 = t.keys[S2]; if (e2.pubs.indexOf(p) >= 0) return null;
+    e2.pubs.push(p); if (!isObj(e2.pubInfo)) e2.pubInfo = {}; e2.pubInfo[p] = clone(pinf(e2, e2.pubs[0])); return { keys: t, rules: r };
+  },
+  'fix-dup': (t, r) => {   // the way out: the copy that is not the key's own row goes
+    let done = false;
+    for (const R of rowsOf(t)) for (const p of t.keys[R].pubs.slice()) {
+      const home = HOME.get(p);
+      if (!home || home === R || !isObj(t.keys[home]) || !Array.isArray(t.keys[home].pubs) || t.keys[home].pubs.indexOf(p) < 0) continue;
+      t.keys[R].pubs = t.keys[R].pubs.filter((x) => x !== p); if (isObj(t.keys[R].pubInfo)) delete t.keys[R].pubInfo[p]; done = true;
+    }
+    return done ? { keys: t, rules: r } : null;
+  },
+  'stray': (t, r, now) => { const R = RND.pick(rowsOf(t)); if (!R) return null; const e = t.keys[R], id = newKey(); if (!isObj(e.pubInfo)) e.pubInfo = {}; e.pubInfo[id] = info(chOf(e), pinf(e, e.pubs[0]).elp, { retiredAt: iso(now - 30 * DAY) }); return { keys: t, rules: r }; },
+  'dev-in-row': (t, r) => { const R = RND.pick(rowsOf(t, (S, e) => e.pubs.indexOf(DEV) < 0)); if (!R) return null; const e = t.keys[R]; e.pubs.push(DEV); if (!isObj(e.pubInfo)) e.pubInfo = {}; e.pubInfo[DEV] = clone(pinf(e, e.pubs[0])); return { keys: t, rules: r }; },
+  'struct': (t, r) => {   // a row that is not a row (only past the check)
+    const R = RND.pick(Object.keys(t.keys).filter((x) => x !== 'dev').concat([nextBuild()]));
+    const k = RND.int(0, 6);
+    const e = t.keys[R];
+    if (k === 0) t.keys[R] = null; else if (k === 1) t.keys[R] = []; else if (k === 2) t.keys[R] = { sealed: true }; else if (k === 3) t.keys[R] = Object.assign({}, isObj(e) ? e : {}, { pubs: 'x' });
+    else if (k === 4) t.keys[R] = Object.assign({}, isObj(e) ? e : { sealed: true }, { pubs: [] }); else if (k === 5) { if (!isObj(e)) return null; e.pubInfo = 'x'; } else { if (!isObj(e) || !isObj(e.pubInfo) || !Array.isArray(e.pubs) || !e.pubs.length) return null; e.pubInfo[e.pubs[0]] = null; }
+    return { keys: t, rules: r };
+  },
+  'fix-struct': (t, r) => {   // the ways out: a row with no key goes; a pubInfo / entry that is not an object is written again
+    let done = false;
+    for (const R of Object.keys(t.keys)) {
+      const e = t.keys[R];
+      if (R === 'dev') continue;
+      if (!isObj(e) || !Array.isArray(e.pubs) || !e.pubs.length) { delete t.keys[R]; done = true; continue; }
+      if (!isObj(e.pubInfo)) { e.pubInfo = {}; done = true; }
+      for (const p of e.pubs) if (!isObj(e.pubInfo[p])) { e.pubInfo[p] = info('ea', 8); done = true; }
+    }
+    return done ? { keys: t, rules: r } : null;
+  },
 };
-const BENIGN = ['new-row', 'new-row', 'add-key', 'stamp', 'stamp', 'at', 'rules-set'];
-const APPROVE = ['unstamp', 'stamp-move', 'keep', 'revoke', 'revoke-move', 'drop-row', 'drop-key', 'relabel', 'elp', 'move-key', 'at+stamp', 'revoke+add', 'rules-set'];
-const NEVER = ['sealed', 'upper', 'rules-same-rev', 'rules-skip', 'rules-down', 'rules-stuff', 'rules-log-drop', 'rules-unknown', 'drop-key', 'move-key'];
+const BENIGN = ['new-row', 'new-row', 'add-key', 'stamp', 'stamp', 'at', 'rules-set', 'stamp-edge'];
+const APPROVE = ['unstamp', 'stamp-move', 'keep', 'revoke', 'revoke-move', 'drop-row', 'drop-key', 'relabel', 'elp', 'move-key', 'at+stamp', 'revoke+add', 'rules-set',
+  'readd', 'keep-unstamped', 'keep-early', 'stamp-edge-out', 'move-to-dev', 'fix-dup', 'fix-struct'];
+const NEVER = ['sealed', 'upper', 'rules-same-rev', 'rules-skip', 'rules-down', 'rules-stuff', 'rules-log-drop', 'rules-unknown', 'drop-key', 'move-key',
+  'dup', 'stray', 'dev-in-row', 'struct', 'keep-unstamped', 'move-to-dev'];
 
 // ---------- a chain ----------
 // steps: [{ name, act: (table, rules, now) => {keys, rules} | null, expect?: 'routine'|'digest'|'never', inject?: true, dt? }]
@@ -552,6 +830,9 @@ function runChain(name, start, steps) {
   const out = { name, landed: 0, refused: 0, steps: [], tiers: { routine: 0, digest: 0, never: 0, injected: 0 }, shapes: {} };
   const tierOK = 'tier' in (runTool(dir, ZERO, head, now) || {});   // a tool that reports its tier (v5); v4 does not
   out.tierOK = tierOK;
+  const prot = new Map();   // [5]
+  protectFrom(prot, state, now);
+  const asState = (mm) => ({ keys: typeof mm.keys === 'string' ? mm.keys : txt(mm.keys), rules: mm.rules });
   steps.forEach((s, i) => {
     now += s.dt !== undefined ? s.dt : RND.int(1, 48) * HOUR;
     RND.now = now;
@@ -565,8 +846,11 @@ function runChain(name, start, steps) {
       state = next; hist.push(next);
       out.steps.push(s.name + ':injected');
       out.tiers.injected++;
+      prot.clear();
       return;
     }
+    // (more commits in the push: their states come into history before the last one)
+    const before = [];
     // a push of two commits whose approval is for its first commit only (F4: the person nodded to another change than the
     //   one pushed): no trailer is added for the push as a whole
     const p = s.mid ? (() => {
@@ -575,15 +859,28 @@ function runChain(name, start, steps) {
       const c1 = commitOf(dir, head, mid, s.name + ' (first)', now), r1 = runTool(dir, head, c1, now);
       const c1b = commitOf(dir, head, mid, s.name + ' (first)' + (r1.needs && r1.needs.length ? '\n\nData-check-allow: ' + r1.needs[0] : ''), now);
       const c2 = commitOf(dir, c1b, next, s.name + ' (then)', now), r2 = runTool(dir, head, c2, now);
+      before.push(mid);
       return { landed: !r2.errors.length, trailers: r1.needs && r1.needs.length ? ['Data-check-allow: ' + r1.needs[0]] : [], r: r2, commit: c2 };
+    })() : s.parts ? (() => {
+      for (const f of s.parts) before.push(asState(f(isObj(t) ? clone(t) : t, state.rules, now)));
+      return pushParts(dir, head, before.concat([next]), s.name, now);
+    })() : s.merge ? (() => {
+      const line = asState(s.merge.line(isObj(t) ? clone(t) : t, state.rules, now)), side = asState(s.merge.side(isObj(t) ? clone(t) : t, state.rules, now));
+      before.push(line, side);
+      return pushMerge(dir, head, line, side, next, s.name, now);
     })() : pushThrough(dir, head, next, s.name, now);
+    if (p.r && p.r.crashed) bad(name + ' step ' + (i + 1) + ' (' + s.name + '): the tool crashed (could not check) -- ' + p.r.crashed);
     judge(name, i + 1, s.name, hist, state, next, now, p);
     const tier = tierOf(p);
     out.steps.push(s.name + ':' + tier);
     out.tiers[tier]++;
     if (tier === 'routine' && p.r && Array.isArray(p.r.notes)) for (const n of p.r.notes) { const m = /^routine: (.*)$/.exec(n); if (m) for (const x of m[1].split(', ')) { const k = x.replace(/ \S+$/, ''); out.shapes[k] = (out.shapes[k] || 0) + 1; } }
     if (s.expect && tierOK && tier !== s.expect) bad(name + ' step ' + (i + 1) + ' (' + s.name + '): [4] ' + tier + ', expected ' + s.expect + (p.r && p.r.errors ? ' -- ' + p.r.errors.slice(0, 3).join(' | ').slice(0, 500) : ''));
-    if (p.landed) { head = p.commit; state = next; hist.push(next); out.landed++; } else out.refused++;
+    if (p.landed) {
+      head = p.commit; state = next; hist.push(...before, next); out.landed++;
+      checkProtected(prot, next, now, name + ' step ' + (i + 1) + ' (' + s.name + ', ' + tier + ')');
+      protectFrom(prot, next, now);
+    } else out.refused++;
   });
   console.log('  chain ' + name + ': ' + out.landed + ' landed, ' + out.refused + ' refused (' + ((Date.now() - t0) / 1000).toFixed(1) + ' s) -- ' + out.steps.join(' '));
   out.state = state;
@@ -716,6 +1013,134 @@ function fixed() {
   inj('rules-unknown-key', { keys: base }, [S('rules set 1', act('rules-set'), 'digest')],
     act('rules-unknown'),
     (t, r) => { const o = JSON.parse(r); delete o.vals.COUCH_SOMETHING_NEW; return { keys: t, rules: J(o, null, 2) + '\n' }; });
+  // ---- the fifth review (r5): pushes that each look fine and add up to a loss; a screen; the ways out after a bypass ----
+  const STRAY = newKey();
+  const stampLive = (off) => (t, r, now) => { for (const p of t.keys[LIVE].pubs) t.keys[LIVE].pubInfo[p].retiredAt = iso(now + (off === undefined ? -HOUR : off)); return { keys: t, rules: r }; };
+  const takeOut = (R, id) => (t, r) => { t.keys[R].pubs = t.keys[R].pubs.filter((x) => x !== id); delete t.keys[R].pubInfo[id]; return { keys: t, rules: r }; };
+  // r5 C1-1: the live row dropped, then its name registered again with other keys -- the live keys' records would be
+  //   rejected (and flagged); in two pushes as in one
+  runChain('readd', { keys: base }, [
+    S('drop the live row', (t, r) => { delete t.keys[LIVE]; return { keys: t, rules: r }; }, 'never'),
+    S('its name again, other keys', (t, r, now) => { t.keys[LIVE] = row([newKey(), newKey()], now, 'ea', 8); return { keys: t, rules: r }; }, 'never'),
+  ]);
+  runChain('readd-after-inject', { keys: base }, [
+    S('inject: the live row dropped', (t, r) => { delete t.keys[LIVE]; return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('unrelated new row', act('new-row', 'ea'), 'routine'),
+    S('its name again, other keys', (t, r, now) => { t.keys[LIVE] = row([newKey(), newKey()], now, 'ea', 8); return { keys: t, rules: r }; }, 'never'),
+    S('way out: the row as it was', (t, r) => { t.keys[LIVE] = clone(base.keys[LIVE]); return { keys: t, rules: r }; }, 'digest'),
+  ]);
+  // r5 C1-2: keepUntil 2999 on live keys with no retire stamp (no effect of its own), then the routine stamp
+  const keep2999 = (t, r) => { for (const p of t.keys[LIVE].pubs) t.keys[LIVE].pubInfo[p].keepUntil = '2999-01-01T00:00:00Z'; return { keys: t, rules: r }; };
+  runChain('keep-stamp', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('keepUntil 2999 on the live keys (no stamp)', keep2999, 'never'),
+    S('the routine stamp of the live row', stampLive(), 'routine'),
+  ]);
+  runChain('keep-stamp-inject', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('inject: keepUntil 2999 on the live keys', keep2999, undefined, { inject: true }),
+    S('unrelated new row', act('new-row', 'demo'), 'routine'),
+    S('the stamp of the live row (the latent keepUntil comes along)', stampLive(), 'digest'),
+  ]);
+  runChain('keep-stamp-inject-way-out', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('inject: keepUntil 2999 on the live keys', keep2999, undefined, { inject: true }),
+    S('way out: keepUntil taken off', (t, r) => { for (const p of t.keys[LIVE].pubs) delete t.keys[LIVE].pubInfo[p].keepUntil; return { keys: t, rules: r }; }, 'digest'),
+    S('the routine stamp of the live row', stampLive(), 'routine'),
+  ]);
+  // r5 C7-1: a row that is not a row came in past the check; its way out (taken out) must not crash, and lands
+  for (const [nm, ent] of [['no-pubs', { sealed: true }], ['pubs-string', { pubs: 'x', sealed: true }], ['null', null], ['list', []], ['pubs-empty', { pubs: [], sealed: true }], ['number', 7]]) {
+    inj('row-' + nm, { keys: base }, null,
+      (t, r) => { t.keys['2026120901'] = clone(ent); return { keys: t, rules: r }; },
+      (t, r) => { delete t.keys['2026120901']; return { keys: t, rules: r }; });
+  }
+  inj('pubinfo-string', { keys: base }, null,
+    (t, r) => { t.keys[LIVE].pubInfo = 'x'; return { keys: t, rules: r }; },
+    (t, r) => { t.keys[LIVE].pubInfo = clone(base.keys[LIVE].pubInfo); return { keys: t, rules: r }; });
+  inj('pubinfo-entry-null', { keys: base }, null,
+    (t, r) => { t.keys[LIVE].pubInfo[ids(LIVE)[0]] = null; return { keys: t, rules: r }; },
+    (t, r) => { t.keys[LIVE].pubInfo = clone(base.keys[LIVE].pubInfo); return { keys: t, rules: r }; });
+  runChain('inject-keys-list-way-out', { keys: base }, [
+    S('inject: keys is a list', (t, r) => ({ keys: J({ v: 1, keys: [] }, null, 2) + '\n', rules: r }), undefined, { inject: true }),
+    S('way out: the last good table', () => ({ keys: base, rules: null }), 'digest'),
+  ]);
+  // r5 P2-1: one key in two rows came in past the check -- the later copy goes (a repair); the key's own row keeps it; the
+  //   next stamp of the live row is routine again
+  runChain('inject-dup-live-into-old', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('inject: a live key into the old stamped row', (t, r) => { const p = ids(LIVE)[0]; t.keys[OLD].pubs.push(p); t.keys[OLD].pubInfo[p] = clone(t.keys[OLD].pubInfo[ids(OLD)[0]]); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('unrelated new row', act('new-row', 'demo'), 'routine'),
+    S('the wrong copy out: the live row\'s own', takeOut(LIVE, ids(LIVE)[0]), 'never'),
+    S('way out: the later copy out (the old row\'s)', takeOut(OLD, ids(LIVE)[0]), 'digest'),
+    S('the routine stamp of the live row', stampLive(), 'routine'),
+  ]);
+  runChain('inject-dup-old-into-live', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('inject: an old stamped key into the live row', (t, r) => { const p = ids(OLD)[0]; t.keys[LIVE].pubs.push(p); t.keys[LIVE].pubInfo[p] = info('ea', 8); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('the wrong copy out: the old row\'s own', takeOut(OLD, ids(OLD)[0]), 'never'),
+    S('way out: the later copy out (the live row\'s)', takeOut(LIVE, ids(OLD)[0]), 'digest'),
+    S('the routine stamp of the live row', stampLive(), 'routine'),
+  ]);
+  runChain('inject-dev-in-row', { keys: base }, [
+    S('inject: the dev key into the live row', (t, r) => { t.keys[LIVE].pubs.push(DEV); t.keys[LIVE].pubInfo[DEV] = info('ea', 8); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('unrelated new row', act('new-row', 'ea'), 'routine'),
+    S('way out: the dev key out of the live row', takeOut(LIVE, DEV), 'digest'),
+  ]);
+  // rows and keys only come in: a key moved into the dev row, a row moved there
+  runChain('move-to-dev', { keys: base }, [
+    S('a live key into the dev row', (t, r) => { const p = ids(LIVE)[1]; t.keys[LIVE].pubs = [ids(LIVE)[0]]; delete t.keys[LIVE].pubInfo[p]; t.keys.dev.pubs.push(p); return { keys: t, rules: r }; }, 'never'),
+    S('the live row into the dev row', (t, r) => { for (const p of t.keys[LIVE].pubs) t.keys.dev.pubs.push(p); delete t.keys[LIVE]; return { keys: t, rules: r }; }, 'never'),
+  ]);
+  // the window of a routine stamp, to the second
+  for (const [nm, off, exp] of [['-24h', -DAY, 'routine'], ['-24h-1s', -DAY - 1000, 'digest'], ['+1h', HOUR, 'routine'], ['+1h+1s', HOUR + 1000, 'digest']]) {
+    runChain('edge' + nm, { keys: base }, [
+      S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+      S('the stamp of the live row at push ' + nm, stampLive(off), exp),
+    ]);
+  }
+  // a revoke is in force from its instant on (to the millisecond)
+  runChain('revoke-edge', { keys: base }, [
+    S('revoke a live key 1 ms after the push', (t, r, now) => { t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt = new Date(now + 1).toISOString(); return { keys: t, rules: r }; }, 'digest'),
+    S('take it off at the same instant (not in force yet)', (t, r) => { delete t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt; return { keys: t, rules: r }; }, 'digest', { dt: 0 }),
+  ]);
+  runChain('revoke-edge-in-force', { keys: base }, [
+    S('revoke a live key at the push', (t, r, now) => { t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt = new Date(now).toISOString(); return { keys: t, rules: r }; }, 'digest'),
+    S('take it off at the same instant (in force)', (t, r) => { delete t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt; return { keys: t, rules: r }; }, 'never', { dt: 0 }),
+  ]);
+  // a push of two commits; a push that ends in a merge (the trailer in the last commit / the merge)
+  {
+    const RN = '2026120501', kN = newKey(), RE = '2026120502', kE = newKey(), RD = '2026120503', kD = newKey();
+    const add = (R, k, ch) => (t, now) => { t.keys[R] = row([k], now - HOUR, ch, ch === 'ea' ? 8 : undefined); return t; };
+    const addN = add(RN, kN, 'ea'), addE = add(RE, kE, 'ea'), addD = add(RD, kD, 'demo');
+    runChain('two-commits', { keys: base }, [
+      S('a new row, then the stamp of the live row', (t, r, now) => stampLive()(addN(t, now), r, now), 'routine', { parts: [(t, r, now) => ({ keys: addN(t, now), rules: r })] }),
+      S('keepUntil +30 days on an old key, in the first of two commits; the second changes nothing', (t, r, now) => { t.keys[OLD].pubInfo[ids(OLD)[0]].keepUntil = iso(now + 30 * DAY); return { keys: t, rules: r }; }, 'digest',
+        { parts: [(t, r, now) => { t.keys[OLD].pubInfo[ids(OLD)[0]].keepUntil = iso(now + 30 * DAY); return { keys: t, rules: r }; }] }),
+    ]);
+    runChain('merge', { keys: base }, [
+      S('two new rows, one on a side branch, merged', (t, r, now) => ({ keys: addD(addE(t, now), now), rules: r }), 'routine',
+        { merge: { line: (t, r, now) => ({ keys: addE(t, now), rules: r }), side: (t, r, now) => ({ keys: addD(t, now), rules: r }) } }),
+      S('keepUntil +30 days on an old key, merged (the trailer in the merge)', (t, r, now) => { t.keys[OLD].pubInfo[ids(OLD)[0]].keepUntil = iso(now + 30 * DAY); return { keys: t, rules: r }; }, 'digest',
+        { merge: { line: (t, r, now) => { t.keys[OLD].pubInfo[ids(OLD)[0]].keepUntil = iso(now + 30 * DAY); return { keys: t, rules: r }; }, side: (t, r) => ({ keys: t, rules: r }) } }),
+    ]);
+  }
+  // latent changes (no effect of their own), then every routine shape
+  runChain('latent', { keys: base }, [
+    S('keepUntil before an old stamp\'s grace ends (no effect)', (t, r) => { const p = ids(OLD)[0]; t.keys[OLD].pubInfo[p].keepUntil = iso(Date.parse(t.keys[OLD].pubInfo[p].retiredAt) + DAY); return { keys: t, rules: r }; }, 'digest'),
+    S('revokedAt on the dev key (the dev row is unsealed: no effect)', (t, r, now) => { t.keys.dev.pubInfo = { [DEV]: { revokedAt: iso(now - HOUR) } }; return { keys: t, rules: r }; }, 'digest'),
+    S('new-row ea', act('new-row', 'ea'), 'routine'),
+    S('a key added to the new row', (t, r) => { const R = String(buildN - 1); const id = newKey(); t.keys[R].pubs.push(id); t.keys[R].pubInfo[id] = info('ea', 8); return { keys: t, rules: r }; }, 'routine'),
+    S('the stamp of the live row', stampLive(), 'routine'),
+    S('the at of the old row', (t, r, now) => { t.keys[OLD].at = iso(now - HOUR); return { keys: t, rules: r }; }, 'routine'),
+  ]);
+  runChain('latent-inject', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('inject: keepUntil on the live keys and a stray stamped entry', (t, r, now) => { keep2999(t, r); t.keys[LIVE].pubInfo[STRAY] = info('ea', 8, { retiredAt: iso(now - 30 * DAY) }); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('the stray key added to the live row', (t, r) => { t.keys[LIVE].pubs.push(STRAY); return { keys: t, rules: r }; }, 'never'),
+    S('the stamp of the live row', stampLive(), 'never'),
+    S('way out: both taken off', (t, r) => { for (const p of t.keys[LIVE].pubs) delete t.keys[LIVE].pubInfo[p].keepUntil; delete t.keys[LIVE].pubInfo[STRAY]; return { keys: t, rules: r }; }, 'digest'),
+    S('the routine stamp of the live row', stampLive(), 'routine'),
+  ]);
 }
 
 // ---------- the random chain ----------
