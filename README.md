@@ -388,7 +388,9 @@ put in the trailer block of a commit of the push. Some changes never pass: rows 
 never removed, a key never leaves its row -- to stop taking a key, revoke it), a revoke in force moved later, a
 record that waited or settled becoming rejected (also a key the row had before: a row dropped and registered
 again with other keys), `keepUntil` without `retiredAt`, a revision going down, skipping or meaning other
-numbers, a log that is not the previous one's as written. After something came in past the check, its way out
+numbers, a log that is not the previous one's as written, a commit of the push carrying a version of a data file
+that is neither the previous one nor the pushed one (push such commits one by one, or squash them). After
+something came in past the check, its way out
 lands with an approval: the table as it was, a row that is not a row taken out, a copy of a key taken out of
 the row that is not its own. Proving a code version inside the 10-minute reconcile runs
 took 38 minutes on 2026-12-05 (the yield flag went up and the fallback layers took over), so a code version is
