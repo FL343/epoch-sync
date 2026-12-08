@@ -371,9 +371,22 @@ state are stored as keyed hashes, never raw IDs.
 
 ## Pushing code to main
 
-Every tracked file except the state files is part of the code fingerprint (`tools/code-hash.js`): a push of
-code, a key table (`attest-keys.json`), a re-settlement list or the remote rules (`rules-cfg.json`) makes the
-reconcile job prove the new version before it settles again. Proving it inside the 10-minute reconcile runs
+Every tracked file except the state files and two data files is part of the code fingerprint
+(`tools/code-hash.js`): a push of code or of a re-settlement list (`lists/`) makes the reconcile job prove the
+new version before it settles again. The key table (`attest-keys.json`) and the remote rules (`rules-cfg.json`)
+are data, out of the fingerprint since 2026-12-08: a push of one settles at once. They have their own check,
+`tools/data-check.js`, run before every push to main and on main by `.github/workflows/data-check.yml` (an
+alert, outside the settle path). It works out what the job would do with the data -- for each (row, key) the
+outcome of a record on each channel over time: accepted (under which endless rules), pending (why) or rejected;
+for the remote numbers the revision and its numbers -- and sorts a push into three tiers. Routine changes pass
+(a new row of keys, a key added to a row with no stamp, a retire stamp put on at the push with a successor row
+of the same channel, a row's `at`; one of these per row, and the outcomes must change only that way). Changes
+that are not routine need the approval of the person who pushes: the check prints the effect lines and a
+trailer, `Data-check-allow: dc5-<16 hex>` (a digest of those lines and of the two files), to put in the trailer
+block of a commit of the push. Some changes never pass: a key that went live leaving its row, a revoke in force
+moved later, a record that waited or settled becoming rejected (a key registered by mistake is revoked and the
+right one added in the same push), a revision going down, skipping or meaning other numbers, a log that is not
+the previous one's. Proving a code version inside the 10-minute reconcile runs
 took 38 minutes on 2026-12-05 (the yield flag went up and the fallback layers took over), so a code version is
 proved first by `.github/workflows/pretest.yml` (four shards at once; it saves the very cache entry the
 reconcile's `tests passed before?` step looks up):

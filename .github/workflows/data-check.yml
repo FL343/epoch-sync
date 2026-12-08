@@ -1,0 +1,42 @@
+name: data-check
+# O1247 (2026-12-08): the key table and the remote numbers are out of the code fingerprint (tools/code-hash.js DATA_JSON), so
+# a push of one no longer makes the reconcile prove the whole suite. Their own check is tools/data-check.js: before every push
+# to main (the operators' push gate), and here, on main, after every push -- the outcomes compared with the commit before the
+# push, the facts of the past from the history of the two files, approvals (Data-check-allow: dc5-...) read from the trailer
+# blocks of the pushed commits only, the readers taken from the pushed tree, the clock as the push instant. (The hand-written
+# lists stay code: their tests guard them.)
+# Every push, not only the ones that touch a data file: a push that changes only the readers (attest.js, points-plan.js,
+# validate.js, tools/rules-cfg.js) can turn the live data bad as well, and nothing else looks at the live data any more (the
+# base's own readers decide what was there before).
+# Red here = an alert (GitHub's workflow-failure e-mail to the owner, as for the canary), never a stalled settle: this is
+# deliberately not a step of validate.yml. The fallback layers run only that workflow's run step, so a "check, then settle"
+# step there would stop the primary on bad data while the fallback settled the same data 30 minutes later.
+# A bot push (the 5-minute state commits) never starts a workflow. No concurrency group: a run only reads, and a group would
+# cancel a queued run -- the base..head stretch of that push would then be compared by nobody.
+# No secret, read-only token, nothing written.
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'FL343/epoch-sync'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # the whole history without file contents: the commit before the push, the pushed commits' messages and the history of
+      # the two data files (the memory) are reachable; their contents are fetched on demand (a shallow clone is refused: exit 2)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: data check
+        run: |
+          set +e
+          node tools/data-check.js --base "${{ github.event.before }}" --head "${{ github.sha }}" > data-check.out 2>&1
+          rc=$?
+          cat data-check.out
+          sed -n 's/^BAD  /::error title=data-check::/p' data-check.out
+          [ "$rc" = 2 ] && echo "::error title=data-check::could not check (see the output above) - the data was not verified"
+          exit $rc
