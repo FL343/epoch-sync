@@ -111,6 +111,12 @@ const CASES = [
   ['a row whose keys are all held, signed by another key', { [R]: { pubs: [K2.pub], sealed: true, pubInfo: { [K2.pub]: { ch: 'ea', elp: 8, revokedAt: new Date(NOW - DAY).toISOString() } } } }, 'reject(bad-sig)'],
   ['the key in its row, sealed', { [R]: ent() }, 'accept(sealed)'],
   ['an unsealed row', { [R]: { pubs: [K.pub], sealed: false } }, 'accept(unsealed)'],
+  // the order of a row's keys changes no outcome (the data check lets a key added stand anywhere in the list: the release
+  //   tool puts the new key first) -- the tool's second lock holds no private key and cannot see this, so it is pinned here
+  ['a row of two keys, the signing key first', { [R]: { pubs: [K.pub, K2.pub], sealed: true, pubInfo: { [K.pub]: { ch: 'ea', elp: 8 }, [K2.pub]: { ch: 'ea', elp: 8 } } } }, 'accept(sealed)'],
+  ['a row of two keys, the signing key last', { [R]: { pubs: [K2.pub, K.pub], sealed: true, pubInfo: { [K.pub]: { ch: 'ea', elp: 8 }, [K2.pub]: { ch: 'ea', elp: 8 } } } }, 'accept(sealed)'],
+  ['a row of two keys, the signing key first and revoked', { [R]: { pubs: [K.pub, K2.pub], sealed: true, pubInfo: { [K.pub]: { ch: 'ea', elp: 8, revokedAt: new Date(NOW - DAY).toISOString() }, [K2.pub]: { ch: 'ea', elp: 8 } } } }, 'pending(key-revoked)'],
+  ['a row of two keys, the signing key last and revoked', { [R]: { pubs: [K2.pub, K.pub], sealed: true, pubInfo: { [K.pub]: { ch: 'ea', elp: 8, revokedAt: new Date(NOW - DAY).toISOString() }, [K2.pub]: { ch: 'ea', elp: 8 } } } }, 'pending(key-revoked)'],
 ];
 const recs = {};
 for (const name of Object.keys(BUILD)) recs[name] = BUILD[name](ROW, K.priv);
@@ -120,6 +126,13 @@ for (const [label, keys, want] of CASES) {
   const got = Object.keys(VERIFY).map((n) => n + ' ' + classOf(VERIFY[n](recs[n], t)));
   const off = got.filter((g) => g.split(' ')[1] !== want);
   T('[1] ' + label + ': the tool says ' + tool + ', all seven verifiers say ' + want, tool === want && off.length === 0, 'tool ' + tool + ' / ' + off.join(' | '));
+}
+{
+  // (mutation) a verifier that tried only the first key of a row would fail the "signing key last" case above
+  const [, keys, want] = CASES.find((c) => /signing key last$/.test(c[0]));
+  const t = A.applyKeyPolicy(JSON.parse(J(keys)), { channel: 'ea', nowMs: NOW });
+  const firstOnly = {}; for (const k of Object.keys(t)) firstOnly[k] = Object.assign({}, t[k], { pubs: t[k].pubs.slice(0, 1) });
+  T('[1] (mutation) a verifier that tries only the first key of a row: the "signing key last" case turns', classOf(A.verifySoloRecord(recs.solo, firstOnly)) !== want);
 }
 {
   const t = A.applyKeyPolicy({ [R]: { pubs: [K.pub], sealed: false } }, { channel: 'ea', nowMs: NOW });
