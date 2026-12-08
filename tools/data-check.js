@@ -23,41 +23,56 @@
 //     current numbers, a settled couch match carries its revision and is never read again).
 //   The readers (attest.js, validate.js, points-plan.js, tools/rules-cfg.js -- loaded by path: a push gate that refuses
 //   "this tool and the data in one push" names them) are the ones of the tree pushed (--head): its *.js files are read out
-//   of the commit. Whether a self-check finding was there before is asked of the base's own readers (a push that changes
-//   only the readers and so turns the live data bad is this push's). The facts of the past (a key that ever carried a
-//   retire stamp, a row name or a key ever seen, the numbers a revision last had in force) come from the git history of
-//   the two files up to the base -- they must be kept in a file before that history is ever squashed.
+//   of the commit, and its .github/workflows/validate.yml for the job's ELP_DEV_VER (the dev key's endless rules version
+//   is the job's environment, never the shell running this tool). Whether a self-check finding was there before is asked
+//   of the base's own readers (a push that changes only the readers and so turns the live data bad is this push's). The
+//   facts of the past (a key that ever carried a retire stamp, a row name or a key ever seen, a key's home rows -- the rows
+//   it is in when it first appears --, the numbers a revision last had in force) come from the git history of the two files
+//   up to the base (--full-history) -- they must be kept in a file before that history is ever squashed.
+//   The cells of a changed row: every key of either side, every key whose home is that row (in neither side as it may be:
+//   effect lines mark it "(was in this row)"), and the row's other keys (a key never seen).
 // Three tiers for a push (--base -> --head):
 //   never (no trailer lets it through) -- judged base -> head, the facts from history:
-//     a key that went live (a retire stamp in any version so far, or a revoke in force in the base) leaves its row ·
-//     a revoke in force is moved later or taken off · a (row, key) of either side becomes rejected where it was accepted or
-//     pending (on either board) · the dev key becomes accepted on the production board · sealed (a boolean in a base row
-//     that passes the self-check) changes · the revision goes down or skips, keeps its number with other numbers, or takes
-//     a number it last had in force with other numbers · the log is not the base's (same revision: entry for entry; the
-//     next revision: the base's current numbers in front, until an ISO time not after the push + 1 h, then the base's log,
-//     126 entries at most) · a name the head's reader does not know and the base does not have · the self-check (the
-//     format; the numbers usable; no logged revision at or above the current one, none twice).
+//     rows and keys only come in: a row of the base is removed · a key of a base row leaves it (a key that went live says
+//     so) -- except the repairs below · a revoke in force is moved later or taken off · a cell becomes rejected where it
+//     was accepted or pending (on either board; the dev keys -- by home -- on the test board) · the dev key becomes accepted
+//     on the production board · sealed (a boolean in a base row that passes the self-check) changes · the revision goes
+//     down or skips, keeps its number with other numbers, or takes a number it last had in force with other numbers · the
+//     log, as written, is not the base's (same revision: entry for entry; the next revision: the base's current numbers in
+//     front, until an ISO time not after the push + 1 h, then the base's log, 126 entries at most) · a name the head's
+//     reader does not know and the base does not have · the self-check (the format -- keepUntil only beside retiredAt --;
+//     the numbers usable; no logged revision at or above the current one, none twice, none the reader drops).
 //     preexisting: a self-check finding of a row (or the top of the table, or the remote numbers file) this push leaves
 //     as it was is a note, not a finding -- something that came in past the check must not block every later push. If one
 //     must land, only the push gate's override with the user's yes (this check, run on main, then alerts once).
+//     The repairs (never routine; their cells are not "a new rejection"): a row the base's reader cannot use as a row (not
+//     an object, no list of keys, no key it can read) or whose name no edit can fix goes; a key leaves a row that is not its
+//     home (a copy, or a row it was moved to past the check) while the head has it in a home -- a row of such copies goes;
+//     the dev key or an all-0 / all-f key leaves a build row; a base the reader cannot read is compared with the last one
+//     it can.
 //   routine (no trailer) -- every changed row has exactly ONE of these shapes (the same shape on several of its keys is
-//     fine), the remote numbers file is the base's byte for byte, nothing outside the rows changed, AND the outcomes
-//     change only the way the shape says (the second lock: a shape is not trusted on its own):
+//     fine), the remote numbers file is the base's byte for byte, nothing outside the rows changed, AND the outcomes of each
+//     changed row are EXACTLY those of the base with only that change (the second lock: the reference built from the
+//     shape's own parameters, every cell, every threshold; a shape is not trusted on its own). A passive key -- one the
+//     shape does not add or stamp -- carries ch / elp only:
 //     new row (name and keys never seen, no stamp, sealed, ea keys with elp): its keys pending / rejected -> accepted or
 //       pending; its other keys pending -> rejected · key added (not the dev row; no key of the base row carries a stamp; the
 //       key never seen, no stamp, the row's ch and elp; the row's at may change with it -- the only shape that may take
 //       the at along): rejected -> accepted or pending · retire stamp (only retiredAt
-//       added; the key never stamped before; push - 24 h <= stamp <= push + 1 h; the head has a successor of the key's
-//       channel: a sealed row with a larger build number, a key of that channel, no key stamped or revoked): accepted for
-//       good -> accepted until push + 6 days or later, then pending(key-retired), on its own channel at least · at changed:
-//       no outcome changes.
+//       added; the key never stamped in this row before; push - 24 h <= stamp <= push + 1 h; the head has a successor of
+//       the key's channel: a sealed row with a larger build number, a key of that channel, no key stamped or revoked):
+//       accepted exactly until stamp + grace, then pending(key-retired), on its own channel, from push + 6 days at the
+//       earliest · at changed: no outcome changes.
 //   digest (the person approves the effect lines; a commit of the push carries Data-check-allow: dc5-<16 hex> in its
 //     trailer block, as git parses it) -- the rest. The digest is sha256 over the blob ids of both files on both sides and
-//     the sorted effect lines; a digest no change uses, or a trailer not in that form, is red.
-// Usage: node tools/data-check.js --base <rev|000...0> [--head <rev>] [--json] [--root <dir>]
+//     the sorted effect lines; a digest no change uses, or a trailer not in that form, is red. The screen also shows (not in
+//     the digest): "!! ... right now" for a cell accepted before and not now (or under another elp, or unsealed), what
+//     starts later, and the raw changes of both files with their values (rawLines).
+// Usage: node tools/data-check.js --base <rev|0{40}> [--head <rev>] [--json] [--root <dir>]
 //        node tools/data-check.js --self-only [--head <rev>] [--json] [--root <dir>]
-//   --head absent = the files on disk, read with the code on disk; --base all-zero = a new branch: the self-check only.
-//   No --now: the push instant is the clock (the module's check({ now }) is for tests).
+//   --head absent = the files on disk, read with the code on disk; --base 40 (or 64) zeros = a new branch: the self-check
+//   only (the last line says "self-check only, nothing compared"); --root absent = the checkout this file is in (not the
+//   current directory). No --now: the push instant is the clock (the module's check({ now }) is for tests).
 // Exit: 0 good · 1 the data is not pushed / not kept as is · 2 could not check (usage, an unknown rev, a shallow clone, a
 //   blob of the history that cannot be read, a reader that crashed). Never 0 for "could not check".
 // ============================================================

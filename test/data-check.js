@@ -12,8 +12,10 @@
 //   [3] the outcome model against the job's own functions: over a grid of stamp mixes x instants x the four readings, the
 //       tool's outcome equals verifySoloRecord + soloSettleGate on a record signed by the key; segment edges are exact; the
 //       recovery lane stays inert
-//   [4] the key table, push by push on a throwaway git repo: each routine shape, what is not routine, what never passes,
-//       the digest and its trailers, preexisting findings, repairs, the memory (history)
+//   [4] the key table, push by push on a throwaway git repo: each routine shape, what is not routine, what never passes
+//       (rows and keys only come in; the keys a row had in history), the digest and its trailers, the screen (!! right
+//       now, the raw changes with their values), preexisting findings, repairs and the way out of each kind of change past
+//       the check (a fuzz: no base that parses makes the tool throw), the second lock (equality), the memory (history)
 //   [5] the remote numbers: the real tool's writes, the revision, the log, the numbers a revision had, names the reader does
 //       not know, repairs
 //   [6] the command: --base required, no --now / --allow, --self-only, a tree / an empty value, a data file that cannot be

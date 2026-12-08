@@ -192,32 +192,108 @@ const atWatch = (keys) => {
 }
 
 console.log('-- [2] the list of verifiers is closed --');
-// every signature check of the job's code (a crypto.verify call) sits in one of the seven functions above
-const verifySites = (src) => {
-  const code = String(src).replace(/\/\/.*$/gm, '');
-  const out = [];
-  for (const m of code.matchAll(/crypto\.verify\s*\(/g)) {
-    const before = code.slice(0, m.index);
-    const fn = [...before.matchAll(/function\s+(\w+)\s*\(/g)].pop();
-    out.push(fn ? fn[1] : '(top level)');
+// every call that can check a signature -- crypto.verify( / a Verify object's .verify( / verify( destructured / createVerify( /
+//   subtle.verify( -- attributed to the innermost function it is in (a declaration, a method, or a function / an arrow given
+//   a name), over every code file of the repo, however deep (not tests, fixtures, lists, node_modules)
+const blank = (src) => {   // comments and strings to spaces (the positions kept: a brace in a string or a comment is not code)
+  let out = '', i = 0;
+  const s = String(src);
+  while (i < s.length) {
+    const c = s[i], d = s[i + 1];
+    if (c === '/' && d === '/') { while (i < s.length && s[i] !== '\n') { out += ' '; i++; } continue; }
+    if (c === '/' && d === '*') { const e = s.indexOf('*/', i + 2), end = e < 0 ? s.length : e + 2; out += s.slice(i, end).replace(/[^\n]/g, ' '); i = end; continue; }
+    if (c === '\'' || c === '"' || c === '`') { let j = i + 1; while (j < s.length && s[j] !== c) j += s[j] === '\\' ? 2 : 1; out += c + s.slice(i + 1, j).replace(/[^\n]/g, ' ') + (j < s.length ? c : ''); i = j + 1; continue; }
+    out += c; i++;
   }
   return out;
 };
+const closeOf = (code, open) => {   // the index after the bracket that closes the one at `open`
+  const pair = { '(': ')', '{': '}', '[': ']' }, want = [pair[code[open]]];
+  for (let i = open + 1; i < code.length; i++) {
+    const c = code[i];
+    if (pair[c]) want.push(pair[c]); else if (c === want[want.length - 1]) { want.pop(); if (!want.length) return i + 1; }
+  }
+  return code.length;
+};
+const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'new', 'with']);
+function functionRanges(code) {
+  const out = [];
+  const body = (name, from) => {   // from: just after the parameter list's "(": its body is a block, or an arrow's expression
+    let i = closeOf(code, from - 1);
+    while (/\s/.test(code[i] || '')) i++;
+    if (code.slice(i, i + 2) === '=>') { i += 2; while (/\s/.test(code[i] || '')) i++; }
+    if (code[i] === '{') { out.push({ name, start: i, end: closeOf(code, i) }); return; }
+    let j = i, depth = 0;   // an arrow's expression: to the end of its statement
+    for (; j < code.length; j++) { const c = code[j]; if ('([{'.indexOf(c) >= 0) depth++; else if (')]}'.indexOf(c) >= 0) { if (!depth) break; depth--; } else if ((c === ';' || c === ',' || c === '\n') && !depth) break; }
+    out.push({ name, start: i, end: j });
+  };
+  for (const m of code.matchAll(/\bfunction\s*\*?\s*(\w*)\s*\(/g)) body(m[1] || '(anonymous)', m.index + m[0].length);
+  for (const m of code.matchAll(/\b(\w+)\s*(?:=|:)\s*(?:async\s+)?(?:function\b[^(]*\(|\(|(\w+)\s*=>)/g)) {
+    if (m[2]) { const at = code.indexOf('=>', m.index) + 2; out.push({ name: m[1], start: at, end: (() => { let j = at, depth = 0; for (; j < code.length; j++) { const c = code[j]; if ('([{'.indexOf(c) >= 0) depth++; else if (')]}'.indexOf(c) >= 0) { if (!depth) break; depth--; } else if ((c === ';' || c === ',' || c === '\n') && !depth) break; } return j; })() }); continue; }
+    if (/function\b/.test(m[0])) { body(m[1], m.index + m[0].length); continue; }   // (a function given a name: name = / name: function)
+    const open = m.index + m[0].length - 1, close = closeOf(code, open);
+    if (/^\s*=>/.test(code.slice(close))) body(m[1], open + 1);
+  }
+  for (const m of code.matchAll(/^\s*(?:async\s+)?(\w+)\s*\(/gm)) {   // a method: name(...) { ... }
+    if (KEYWORDS.has(m[1])) continue;
+    const open = m.index + m[0].length - 1, close = closeOf(code, open);
+    if (/^\s*\{/.test(code.slice(close))) body(m[1], open + 1);
+  }
+  return out;
+}
+const verifySites = (src) => {
+  const code = blank(src), fns = functionRanges(code), out = [];
+  for (const m of code.matchAll(/(?:\bcreateVerify|\bverify)\s*\(/g)) {
+    const before = code.slice(Math.max(0, m.index - 30), m.index);
+    if (/function\s*\*?\s*$/.test(before)) continue;   // a function named verify, not a call
+    const open = m.index + m[0].length - 1, after = code.slice(closeOf(code, open));
+    if (/^\s*\{/.test(after) && /(^|[\n;{}])\s*(async\s+)?$/.test(before)) continue;   // a method named verify(...) { }
+    const inner = fns.filter((f) => f.start <= m.index && m.index < f.end).sort((a, b) => (a.end - a.start) - (b.end - b.start) || (a.name === '(anonymous)') - (b.name === '(anonymous)'))[0];
+    out.push(inner ? inner.name : '(top level)');
+  }
+  return out;
+};
+const SKIP_DIR = /^(test|tests|fixtures|lists|node_modules|\.git)$/;
+function codeFiles(dir, rel, RL) {
+  const out = [];
+  for (const n of fs.readdirSync(dir)) {
+    if (SKIP_DIR.test(n) || (!rel && RL && RL.isScratch(n))) continue;
+    const p = path.join(dir, n), r = rel ? rel + '/' + n : n;
+    const st = fs.statSync(p);
+    if (st.isDirectory()) out.push(...codeFiles(p, r, RL)); else if (n.endsWith('.js')) out.push(r);
+  }
+  return out;
+}
 {
   const RL = require(path.join(__dirname, 'root-listing.js'));
-  const files = [];
-  for (const n of RL.rootEntries(ROOT)) {
-    if (/^(test|node_modules|\.git|lists)$/.test(n) || RL.isScratch(n)) continue;
-    const p = path.join(ROOT, n);
-    if (fs.statSync(p).isDirectory()) { for (const m of fs.readdirSync(p)) if (m.endsWith('.js') && !RL.isScratch(m)) files.push(n + '/' + m); } else if (n.endsWith('.js')) files.push(n);
-  }
+  const files = codeFiles(ROOT, '', RL);
   const found = new Set();
   for (const f of files) for (const fn of verifySites(fs.readFileSync(path.join(ROOT, f), 'utf8'))) found.add(f + ':' + fn);
   const WANT = ['attest.js:verifySoloRecord', 'attest.js:verifyCouchRecord', 'attest.js:verifyMatchSig', 'campaign.js:verifyCampaignRecord', 'campaign-endless.js:verifyGrRecord',
     'campaign-story.js:verifyStoryRecord', 'rfduo.js:verifyRfduoRecord'];
-  T('[2] every signature check of the job sits in one of the seven verifiers of the matrix (' + files.length + ' code files scanned)', J([...found].sort()) === J(WANT.slice().sort()), J([...found].sort()));
+  T('[2] every signature check of the job sits in one of the seven verifiers of the matrix (' + files.length + ' code files scanned, every depth)', J([...found].sort()) === J(WANT.slice().sort()), J([...found].sort()));
   T('[2] the matrix has the seven', J(Object.keys(VERIFY).length) === '7' && J(Object.keys(BUILD).length) === '7' && J(Object.keys(GATE).length) === '7');
-  T('[2] (mutation) the scan sees a check in a new function', J(verifySites('function a(d) {}\nfunction verifyNewRecord(d, t) { return crypto.verify(null, b, k, s); }')) === J(['verifyNewRecord']));
+  // (mutations: the forms of a check the scan must see, and where it puts them)
+  const cases = [
+    ['a check in a new function', 'function a(d) {}\nfunction verifyNewRecord(d, t) { return crypto.verify(null, b, k, s); }', ['verifyNewRecord']],
+    ['a check in an arrow given a name (not the function before it)', 'function verifySoloRecord(d) { return 1; }\nconst verifyArrow = (d) => crypto.verify(null, b, k, s);', ['verifyArrow']],
+    ['a check in an arrow with a block', 'function before() {}\nconst checkIt = async (d) => {\n  return crypto.verify(null, b, k, s);\n};', ['checkIt']],
+    ['a check in an anonymous callback is its function\'s', 'function verifyStoryRecord(d, t) { return t.pubs.some((p) => crypto.verify(null, b, p, s)); }', ['verifyStoryRecord']],
+    ['a method', 'const o = {\n  verifyLater(d) {\n    return crypto.verify(null, b, k, s);\n  },\n};', ['verifyLater']],
+    ['a property function', 'module.exports = { check: function (d) { return crypto.verify(null, b, k, s); } };', ['check']],
+    ['createVerify', 'function viaStream(d) { const v = crypto.createVerify(\'sha256\'); v.update(b); return v.verify(k, s); }', ['viaStream', 'viaStream']],
+    ['a destructured verify', 'const { verify } = require(\'crypto\');\nfunction bare(d) { return verify(null, b, k, s); }', ['bare']],
+    ['subtle.verify', 'async function web(d) { return crypto.subtle.verify(\'Ed25519\', k, s, b); }', ['web']],
+    ['not a call: a comment, a string, a function or a method named verify', '// crypto.verify(\nconst s = "crypto.verify(";\nfunction verify(a) { return a; }\nconst o = { verify(x) { return x; } };', []],
+  ];
+  for (const [name, src, want] of cases) T('[2] (mutation) the scan: ' + name, J(verifySites(src)) === J(want), J(verifySites(src)));
+  { const tmp = fs.mkdtempSync(path.join(require('os').tmpdir(), 'dc-ver-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'a', 'b'), { recursive: true }); fs.mkdirSync(path.join(tmp, 'shadow', 'test'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'a', 'b', 'deep.js'), 'x'); fs.writeFileSync(path.join(tmp, 'shadow', 'test', 't.js'), 'x'); fs.writeFileSync(path.join(tmp, 'top.js'), 'x');
+      T('[2] (mutation) the walk goes every depth and leaves tests out', J(codeFiles(tmp, '', null).sort()) === J(['a/b/deep.js', 'top.js']), J(codeFiles(tmp, '', null)));
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
 }
 
 console.log(failN ? '\n[data-check-verifiers] FAIL ' + failN : '\n[data-check-verifiers] ALL PASS');

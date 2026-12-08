@@ -379,14 +379,18 @@ are data, out of the fingerprint since 2026-12-08: a push of one settles at once
 alert, outside the settle path). It works out what the job would do with the data -- for each (row, key) the
 outcome of a record on each channel over time: accepted (under which endless rules), pending (why) or rejected;
 for the remote numbers the revision and its numbers -- and sorts a push into three tiers. Routine changes pass
-(a new row of keys, a key added to a row with no stamp, a retire stamp put on at the push with a successor row
-of the same channel, a row's `at`; one of these per row, and the outcomes must change only that way). Changes
-that are not routine need the approval of the person who pushes: the check prints the effect lines and a
-trailer, `Data-check-allow: dc5-<16 hex>` (a digest of those lines and of the two files), to put in the trailer
-block of a commit of the push. Some changes never pass: a key that went live leaving its row, a revoke in force
-moved later, a record that waited or settled becoming rejected (a key registered by mistake is revoked and the
-right one added in the same push), a revision going down, skipping or meaning other numbers, a log that is not
-the previous one's. Proving a code version inside the 10-minute reconcile runs
+(a new row of keys, a key added to a row with no stamp (its `at` may come along), a retire stamp put on at the
+push with a successor row of the same channel, a row's `at`; one of these per row, and the outcomes must be
+exactly those of the previous table with only that change). Changes that are not routine need the approval of
+the person who pushes: the check prints the effect lines, what is worse right now (`!!`), the raw changes with
+their values, and a trailer, `Data-check-allow: dc5-<16 hex>` (a digest of those lines and of the two files), to
+put in the trailer block of a commit of the push. Some changes never pass: rows and keys only come in (a row is
+never removed, a key never leaves its row -- to stop taking a key, revoke it), a revoke in force moved later, a
+record that waited or settled becoming rejected (also a key the row had before: a row dropped and registered
+again with other keys), `keepUntil` without `retiredAt`, a revision going down, skipping or meaning other
+numbers, a log that is not the previous one's as written. After something came in past the check, its way out
+lands with an approval: the table as it was, a row that is not a row taken out, a copy of a key taken out of
+the row that is not its own. Proving a code version inside the 10-minute reconcile runs
 took 38 minutes on 2026-12-05 (the yield flag went up and the fallback layers took over), so a code version is
 proved first by `.github/workflows/pretest.yml` (four shards at once; it saves the very cache entry the
 reconcile's `tests passed before?` step looks up):
