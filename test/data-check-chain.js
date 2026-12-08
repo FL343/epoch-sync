@@ -1186,6 +1186,9 @@ function fixed() {
     S('unrelated new row', act('new-row', 'demo'), 'routine'),
     S('both copies out', (t, r) => takeOut(OLD, DUPK)(takeOut(LIVE, DUPK)(t, r).keys, r), 'never'),
     S('way out: one of them gives it up', takeOut(OLD, DUPK), 'digest'),
+    // (the row that gave it up is no home of it any more: moved there past the check, it goes back to the live row)
+    S('inject: moved from the live row into the old row', (t, r) => { const x = takeOut(LIVE, DUPK)(t, r).keys; x.keys[OLD].pubs.push(DUPK); x.keys[OLD].pubInfo[DUPK] = info('ea', 8); return { keys: x, rules: r }; }, undefined, { inject: true }),
+    S('way out: back into the live row', (t, r) => { const x = takeOut(OLD, DUPK)(t, r).keys; x.keys[LIVE].pubs.push(DUPK); x.keys[LIVE].pubInfo[DUPK] = info('ea', 8); return { keys: x, rules: r }; }, 'digest'),
   ]);
   // latent changes (no effect of their own), then every routine shape
   runChain('latent', { keys: base }, [
@@ -1220,12 +1223,14 @@ function random() {
     const pool = x < 0.5 ? BENIGN : x < 0.88 ? APPROVE : NEVER;
     const n = RND.int(1, x < 0.5 ? 1 : 3);
     const ks = []; for (let j = 0; j < n; j++) ks.push(RND.pick(pool));
-    steps.push({ name: ks.join('+'), act: (t, r, now) => {
+    // (now and then a push of two commits: the first one carries what another action makes of the base -- a version between)
+    const midK = RND.f() < 0.1 ? RND.pick(BENIGN.concat(APPROVE)) : null;
+    steps.push({ name: ks.join('+') + (midK ? ' (two commits, ' + midK + ' first)' : ''), act: (t, r, now) => {
       if (!isObj(t) || !isObj(t.keys)) return null;
       let cur = { keys: t, rules: r }, any = false;
       for (const k of ks) { const m = ACT[k](cur.keys, cur.rules, now); if (m) { cur = m; any = true; } }
       return any ? cur : null;
-    } });
+    }, parts: midK ? [(t, r, now) => ((isObj(t) && isObj(t.keys) && ACT[midK](t, r, now)) || { keys: isObj(t) ? t : String(t), rules: r })] : undefined });
   }
   const out = runChain('random', { keys: liveLike() }, steps);
   if (!out) return;
