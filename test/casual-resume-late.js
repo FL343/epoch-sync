@@ -9,15 +9,18 @@
 //   some checkpoint C <= min(its start, the run's head) would (O903 cut, replayed build, reroll bits kept up to C) waits for the resume
 //   on the chain-wait clock; past COMP.CHAIN_WAIT_MS the old verdict applies, nobody flagged.
 //   [1] unit: casualLateResumeAt -- the resumed session's next segment (its C), a twin with / without the reroll bit, C capped by the
-//       run's head; null for: competitive / classic / a resume / a burnt run / no run / a pick before the first checkpoint rewritten /
-//       a build its log does not replay / a reroll bit ahead of its depth / a run head below the first checkpoint; the couch draw pool
+//       run's head; null for: competitive / classic / a resume / a burnt run / no run / a build its log does not replay / a reroll bit
+//       ahead of its depth / a run head below the first checkpoint; the couch draw pool. O1257 (12-08): a checkpoint level's own pick is
+//       free on a casual resume, so a pick rewritten AT a checkpoint C is explained by a resume at C (the pick at 5 by a resume at 5:
+//       it waits instead of being flagged; the pick at 30 by a resume at 30, was 25)
 //   [2] main(): the reviewer's four orders (solo + couch): nobody flagged, the resumed line settles to its end (ladder 67), the resume
 //       a pass late settles all four segments with the usual order's XP and CP; the dead death seen after the resume waits (Q422's
 //       part), never flagged
 //   [3] main(): a reroll bit the dead timeline took past the checkpoint (reroll-lost): the resumed line's segment waits, then settles
 //   [4] main(): the resume a few days late still settles; the resume that never comes: after the chain wait the segment is rejected,
-//       nobody flagged (perk_chain, after-final, reroll-lost: processed, never waiting forever); still flagged at once: a pick before
-//       the first checkpoint rewritten, a build its log does not replay
+//       nobody flagged (perk_chain, after-final, reroll-lost: processed, never waiting forever); still flagged at once: a build its log
+//       does not replay, a pick before a later resume's checkpoint rewritten; the pick at the first checkpoint rewritten now waits
+//       (O1257), nobody flagged
 //   [6] rework 1 (review round 1): the continue ladder -- a casual token resume keeps the run's continue count once a segment that fits
 //       it was seen before it (casualLateMark / soloAdvance; unit: kept, used up, a shallower mark, not a resume, competitive); the
 //       review's seed 23 shapes (solo + couch): the usual order charges the bound as before, the review's order never above it (no
@@ -313,12 +316,14 @@ if (HAS) {
     eq('[1] ' + tag + ': a resume itself -> null', at(run(), fOf(y13, 60, 65, FL | RES, pc, FL)), null);
     eq('[1] ' + tag + ': a burnt run -> null', at(Object.assign(run(), { burnt: 1 }), fOf(y13, 65, 67, FL, pc, FL)), null);
     eq('[1] ' + tag + ': no run memory -> null', at(undefined, fOf(y13, 65, 67, FL, pc, FL)), null);
-    eq('[1] ' + tag + ': a pick before the first checkpoint rewritten -> null', at(run(), fOf(z13, 65, 67, FL, pc, FL)), null);
+    // O1257 (12-08): the pick at depth 5 is the first checkpoint's OWN pick -- free on a casual resume at 5 (the save row predates it),
+    //   so a resume at 5 now explains a log whose first pick differs (it waits for that resume instead of being flagged at once)
+    eq('[1] ' + tag + ': a pick at the first checkpoint (depth 5) rewritten -> a resume at 5 would explain it (O1257)', at(run(), fOf(z13, 65, 67, FL, pc, FL)), 5);
     eq('[1] ' + tag + ': a build its log does not replay -> null', at(run(), fOf(y13, 65, 67, FL, pc, FL, { build: (replayBuild(y13, SEA, RS1, pc, FL, 67) + 1) >>> 0 })), null);
     eq('[1] ' + tag + ': a reroll bit ahead of its depth -> null', at(run(), fOf(y13, 65, 67, FL, pc, FL, { rerollLo: ((1 << 20) | (1 << 30)) >>> 0 })), null);
     eq('[1] ' + tag + ': the run\'s head below the first checkpoint -> null', at({ max: 4, pk: pk([]) }, fOf(y13, 65, 67, FL, pc, FL)), null);
     const b13 = g1(p12.slice(0, 5).concat([otherAt(p12, 5, SEA, RS1, pc, FL)]), 13, pc, FL);   // the pick at depth 30 rewritten
-    eq('[1] ' + tag + ': a pick at depth 30 rewritten, no resume seen yet -> a resume at 25 would explain it', at(run(), fOf(b13, 65, 67, FL, pc, FL)), 25);
+    eq('[1] ' + tag + ': a pick at depth 30 rewritten, no resume seen yet -> a resume at 30 would explain it (O1257: the checkpoint\'s own pick is free; was 25)', at(run(), fOf(b13, 65, 67, FL, pc, FL)), 30);
     eq('[1] ' + tag + ': ... but after a resume at 60 (run.rd) a later resume starts at 60 or deeper -> null', at(Object.assign(run(), { rd: 60 }), fOf(b13, 65, 67, FL, pc, FL)), null);
     eq('[1] ' + tag + ': run.rd 60 still lets the resumed session at 60 wait', at(Object.assign(run(), { rd: 60 }), fOf(y13, 65, 67, FL, pc, FL)), 60);
   }
@@ -432,7 +437,14 @@ for (const [nm, mk] of [
   } });
   if (!brk(X.rs, 3, '[4] ' + nm)) {
     const last = X.rs[X.rs.length - 1];
-    T('[4] ' + nm + ': still perk REJECT + flagged at once, processed', lastFlag(X) > 0 && procHas(last, X.segs[1].m) && !waitedQ425(X, 1), 'flags ' + lastFlag(X) + '\n' + allLines(X, [1]));
+    if (nm === 'a pick before the first checkpoint rewritten') {
+      // O1257 (12-08): that pick is the first checkpoint's own (depth 5), free on a casual resume at 5 -> the segment waits for such a
+      //   resume (Q425) instead of being flagged; it settles only if a signed resume record comes, and past the wait nobody is flagged
+      T('[4] ' + nm + ' (the pick at depth 5): waits for a resume at 5 (O1257), nobody flagged, not settled', waitedQ425(X, 1) && lastFlag(X) === 0 && !settledAny(X, 1),
+        'flags ' + lastFlag(X) + '\n' + allLines(X, [1]));
+    } else {
+      T('[4] ' + nm + ': still perk REJECT + flagged at once, processed', lastFlag(X) > 0 && procHas(last, X.segs[1].m) && !waitedQ425(X, 1), 'flags ' + lastFlag(X) + '\n' + allLines(X, [1]));
+    }
   }
 }
 stopIfRed();

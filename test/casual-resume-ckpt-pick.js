@@ -6,19 +6,23 @@
 //   from then on). O903's cut (chainCutOf) asks for the first maxDrawsByDepth(C) picks, the checkpoint's own one included -> perk_chain
 //   prefix + a "suspected forgery" flag on an honest player. Live: validate run 48035193876 (12-08), a couch casual two-seat run FINAL at 35
 //   on 11-27 (run.pk 7 picks [1,2,5,4,5,2,5]) resumed 35 -> 36 with the first 6 (picksLo 88401, build 74783404 = the replay of those 6).
-//   Fix (perks.js ckptPickMissing): when the O903 prefix fails, let through only this shape -- a casual token resume (never competitive)
-//   at a draw level, the run's log holding that draw, the record holding exactly the picks before it, equal one by one, nothing after,
-//   the signing record compared as the full cut compares it; the build replayed as for every record.
-//   [1] unit: the live tail -> ok (ckptPick); a take-type miss (the pick at C was a card) -> ok; C = 5 (zero picks before) -> ok
-//   [2] unit: the shapes that must stay rejected -- a pick before C changed / two picks missing / one more pick that differs / not a
-//       resume / competitive / C not a draw level / the signing record differs at C = 20 (declined, or a contract claimed) / a wrong build
+//   Rule (season coordinator 12-08, architecture decision 10) -- perks.js ckptPickFree, consulted only when the O903 prefix fails: on a
+//   casual token resume (never competitive) at a draw level C the checkpoint level's own pick is not part of the prefix -- absent, the
+//   same or different all pass, like the picks past the checkpoint; every pick before it must match; the signing record is compared as
+//   the full cut compares it; the build is replayed as for every record. Competitive resumes are untouched (their save is written at
+//   the shop, after the draw).
+//   [1] unit: the live tail (pick absent) -> ok (ckptPick); the checkpoint pick present but different, also with picks after it -> ok;
+//       a take-type miss -> ok; C = 5 -> ok; C = 15 (the signing point) with the run signed and the resume not -> ok
+//   [2] unit: the shapes that must stay rejected -- a pick before C changed / the pick right before C changed / two picks missing / not
+//       a resume / a competitive resume with the checkpoint pick changed / C not a draw level / the signing record differs at C = 20
+//       (declined either way, a contract claimed) / a wrong build
 //   [3] main(): the live case -- couch casual, two seats, the run memory as the live state had it, the resumed 35 -> 36 FINAL segment
 //       settles (revived by a casual token resume), nobody flagged, the run memory takes the 6-pick log
 //   [4] main(): solo casual -- resumed 15 -> 16 short of the pick at 15 (a card), then a plain 16 -> 21 segment that crosses the draw
 //       level 20 with the same 2-pick log (the client draws no more): both settle, nobody flagged
 //   [5] main(): a resume two picks short -> still perk REJECT (perk_chain: prefix) + flagged
-//   [6] mutations (each must turn this file red): the exception not called / the pick count loosened (more picks after the missing one) /
-//       the draw-level check dropped / the signing rule dropped (= comparing it at the cut one short)
+//   [6] mutations (each must turn this file red): the exception not called / the free pick moved one further back / the draw-level
+//       check dropped / the signing rule dropped (= compared at the cut one short) / the casual-only gate dropped (competitive let in)
 // Usage: node test/casual-resume-ckpt-pick.js [<epoch-sync root>] [--no-mut]   (root defaults to this checkout; --no-mut = the mutation
 //   children). Outside the tree it is the O1257 repro: an epoch-sync without the fix exits 1, with it 0.
 // State isolation is structural (every *_FILE var redirected, cwd = temp dir), harness from test/casual-resume-perk-chain.js.
@@ -47,7 +51,7 @@ const eq = (label, got, want) => T(label, JSON.stringify(got) === JSON.stringify
 
 
 console.log('=== O1257 casual token resume short of the checkpoint level\'s own draw (' + path.basename(ROOT) + ') ===');
-const hasFix = typeof perks.ckptPickMissing === 'function';
+const hasFix = typeof perks.ckptPickFree === 'function';
 const CAS = A.SEG_CASUAL, RES = A.SEG_RESUMED, FIN = A.SEG_FINAL, COUCH = A.SEG_COUCH, COMP = A.SEG_COMP;
 // the live run (12-08): couch casual two seats, season 0; run.pk 7 picks; the resumed tail as the read-only probe read it
 const LIVE = { season: 0, runSeed: 1284301837, picks: [1, 2, 5, 4, 5, 2, 5], pkLo: 1399121, tailLo: 88401, build: 74783404, rrLo: 843 };
@@ -91,7 +95,7 @@ const withS = (arr, S) => P.packPicks(pad(arr), S);
 
 // ---- [1] the shape that now settles ----
 {
-  T('[1] ckptPickMissing exported (the fix is in this tree)', hasFix);
+  T('[1] ckptPickFree exported (the fix is in this tree)', hasFix);
   T('[1] the live fields: run.pk = the 7 picks, the tail = their first 6, flags 86 = final + resumed + casual + couch',
     LIVE7.lo === LIVE.pkLo && LIVE7.hi === 0 && LIVE6.lo === LIVE.tailLo && LIVE6.hi === 0 && (FIN | RES | CAS | COUCH) === 86);
   T('[1] the live build 74783404 = the replay of the first 6 picks (the missing 7th was a skip)',
@@ -111,9 +115,18 @@ const withS = (arr, S) => P.packPicks(pad(arr), S);
   const p1 = packed(dead.slice(0, 1));
   const f5 = { build: 0, picksLo: 0, picksHi: 0, seasonId: 0, runSeed: RS1, startDepth: 5, endDepth: 7, flags: RES | CAS };
   const pv5 = vp(f5, { pk: { lo: p1.lo, hi: p1.hi } }, 1);
-  T('[1] C = 5: the run drew once, the resume has no pick and build 0 -> ok (the exception takes it)', pv5.ok === true && hasFix && perks.ckptPickMissing({ lo: p1.lo, hi: p1.hi }, f5) === true, JSON.stringify(pv5));
+  T('[1] C = 5: the run drew once, the resume has no pick and build 0 -> ok (the exception takes it)', pv5.ok === true && hasFix && perks.ckptPickFree({ lo: p1.lo, hi: p1.hi }, f5) === true, JSON.stringify(pv5));
   const pv5b = vp(Object.assign({}, f5, { build: b2 }), { pk: { lo: p1.lo, hi: p1.hi } }, 1);
   eq('[1] C = 5 with a build but no pick -> still perk_forge (build-without-picks)', rej(pv5b), [false, 'perk_forge', 'build-without-picks']);
+  // C = 15 = the checkpoint AND the signing point (the signing comes right after the 3rd draw, the one at 15): the run's timeline drew
+  //   at 15 and signed; the resumed session holds the 2 picks before it and no signing record. Within a cut of 3 (<= the signing draw)
+  //   the signing record was never compared on a casual resume (O903: the resumed session may sign again) -- unchanged here.
+  const RS3 = 125730, d3 = grow([], 3, 0, RS3, 1, CAS, [1, 2, 3]);
+  const code3 = P.pactCodeOf(P.PACT_IDS[0], 1), b3s = ((replayBuild(d3, 0, RS3, 1, CAS, 15) & 0x7ffffff) | (code3 << 27)) >>> 0;
+  const runSigned = { pk: withS(d3, 1) }, r2 = withS(d3.slice(0, 2), 0), b2u = replayBuild(d3.slice(0, 2), 0, RS3, 1, CAS, 17);
+  T('[1] the run memory used here is a signed one (S 1, contract code in its build)', P.unpackPicks(runSigned.pk.lo, runSigned.pk.hi).pact === 1 && P.pactCodeOfBuild(b3s) === code3);
+  const pv15 = vp({ build: b2u, picksLo: r2.lo, picksHi: r2.hi, seasonId: 0, runSeed: RS3, startDepth: 15, endDepth: 17, flags: RES | CAS }, runSigned, 1);
+  T('[1] C = 15: the run signed after its draw at 15, the resume has the 2 picks before it and no signing -> ok (unsigned from here)', pv15.ok === true && pv15.ckptPick === true, JSON.stringify(pv15));
 }
 
 // ---- [2] the shapes that must stay rejected ----
@@ -127,8 +140,16 @@ const withS = (arr, S) => P.packPicks(pad(arr), S);
   eq('[2] two picks missing (the run\'s 7 -> 5) -> perk_chain prefix',
     rej(vp(liveTail({ build: replayBuild(LIVE.picks.slice(0, 5), LIVE.season, LIVE.runSeed, PC, FL, 36), picksLo: p5.lo }), liveRun, PC)), [false, 'perk_chain', 'prefix']);
   const alt7 = LIVE.picks.slice(0, 6).concat([otherAt(LIVE.picks, 6, LIVE.season, LIVE.runSeed, PC, FL)]), pa = packed(alt7);
-  eq('[2] the 6 picks plus a 7th that differs from the run\'s -> perk_chain prefix (only "nothing after" is let through)',
-    rej(vp(liveTail({ build: replayBuild(alt7, LIVE.season, LIVE.runSeed, PC, FL, 36), picksLo: pa.lo, picksHi: pa.hi }), liveRun, PC)), [false, 'perk_chain', 'prefix']);
+  const pv7d = vp(liveTail({ build: replayBuild(alt7, LIVE.season, LIVE.runSeed, PC, FL, 36), picksLo: pa.lo, picksHi: pa.hi }), liveRun, PC);
+  T('[1] the checkpoint pick present but different from the run\'s (a later client draws it again) -> ok (ckptPick)', pv7d.ok === true && pv7d.n === 7 && pv7d.ckptPick === true, JSON.stringify(pv7d));
+  const alt9 = grow(alt7, 9, LIVE.season, LIVE.runSeed, PC, FL, [1, 2, 3, 5]), p9 = packed(alt9);
+  const pv9 = vp(liveTail({ build: replayBuild(alt9, LIVE.season, LIVE.runSeed, PC, FL, 46), picksLo: p9.lo, picksHi: p9.hi, endDepth: 46 }), liveRun, PC);
+  T('[1] ... and with the picks after it (draws at 40 and 45) -> ok', pv9.ok === true && pv9.n === 9 && pv9.ckptPick === true, JSON.stringify(pv9));
+  const pre6 = LIVE.picks.slice(0, 5).concat([otherAt(LIVE.picks, 5, LIVE.season, LIVE.runSeed, PC, FL)]), pp = packed(pre6);
+  eq('[2] the pick right before the checkpoint (draw at 30) changed -> perk_chain prefix',
+    rej(vp(liveTail({ build: replayBuild(pre6, LIVE.season, LIVE.runSeed, PC, FL, 36), picksLo: pp.lo, picksHi: pp.hi }), liveRun, PC)), [false, 'perk_chain', 'prefix']);
+  eq('[2] a competitive resume with the checkpoint pick changed -> perk_chain prefix (competitive extends the whole log)',
+    rej(vp(liveTail({ build: replayBuild(alt7, LIVE.season, LIVE.runSeed, PC, COUCH | COMP, 36), picksLo: pa.lo, picksHi: pa.hi, flags: FIN | RES | COUCH | COMP }), liveRun, PC)), [false, 'perk_chain', 'prefix']);
   eq('[2] the live tail on a casual segment that is NOT a resume -> perk_chain prefix', rej(vp(liveTail({ flags: FIN | CAS | COUCH }), liveRun, PC)), [false, 'perk_chain', 'prefix']);
   eq('[2] the live tail on a competitive resume -> perk_chain prefix', rej(vp(liveTail({ flags: FIN | RES | COUCH | COMP }), liveRun, PC)), [false, 'perk_chain', 'prefix']);
   eq('[2] resumed + casual + competitive bits together -> perk_chain prefix', rej(vp(liveTail({ flags: FIN | RES | CAS | COUCH | COMP }), liveRun, PC))[1], 'perk_chain');
@@ -145,6 +166,8 @@ const withS = (arr, S) => P.packPicks(pad(arr), S);
   eq('[2] C = 20, the run never met the signing, the resume claims a contract -> perk_chain prefix', rej(vp(t3(1, bC), runPlain, 1)), [false, 'perk_chain', 'prefix']);
   const pvB = vp(liveTail({ build: (LIVE.build + 1) >>> 0 }), liveRun, PC);
   T('[2] the exception does not touch the build replay: a wrong build on the live shape -> perk_forge', pvB.ok === false && pvB.reason === 'perk_forge', JSON.stringify(pvB));
+  eq('[2] a caller that opts out (ckptFree: false -- how casualLateResumeAt would take the late-resume half back) -> perk_chain prefix again',
+    rej(vp(liveTail({ ckptFree: false }), liveRun, PC)), [false, 'perk_chain', 'prefix']);
 }
 
 // ---- main() harness (copied tree + one sealed test key; a stub Steam) ----
@@ -360,10 +383,12 @@ try { scenarios(TREE); } finally { try { fs.rmSync(TREE, { recursive: true, forc
 if (!NO_MUT) {
   const PERKS_SRC = fs.readFileSync(path.join(ROOT, 'perks.js'), 'utf8');
   const MUTS = [
-    ['the exception not called (back to the O903 prefix alone)', 'if (!ckptPickMissing(run.pk, f)) return', 'if (true) return'],
-    ['the pick count loosened (picks after the missing one let through)', 'if (P.picksCount(b) !== cut - 1) return false;', 'if (P.picksCount(b) < cut - 1) return false;'],
+    ['the exception not called (back to the O903 prefix alone)', '&& ckptPickFree(run.pk, f);', '&& false;'],
+    ['the free pick moved one further back (the pick right before the checkpoint freed too)', 'const m = Math.min(na, cut - 1);', 'const m = Math.min(na, cut - 2);'],
     ['the draw-level check dropped (any resume depth)', 'if (P.drawIdxAt((f && f.startDepth) | 0) !== cut - 1) return false;', ''],
-    ['the signing rule dropped (= compared at the cut one short)', 'if (cut > P.PACT_AT_DRAW && (b.pact | 0) !== (a.pact | 0)) return false;', ''],
+    ['the signing rule dropped (= compared at the cut one short)', 'if (cut > P.PACT_AT_DRAW) {', 'if (false) {'],
+    ['the casual-only gate dropped (a competitive or non-resumed segment let in)', "const cut = chainCutOf(f);\n  if (cut == null || cut < 1) return false;\n  if (((f && f.flags) | 0) & require('./attest.js').SEG_COMP) return false;",
+      'const cut = load().maxDrawsByDepth((f && f.startDepth) | 0);\n  if (cut < 1) return false;'],
   ];
   for (const [label, from, to] of MUTS) {
     const n = PERKS_SRC.split(from).length - 1;

@@ -113,7 +113,13 @@ const liveRes = (o) => Object.assign({ build: LIVE.build3, picksLo: LIVE3.lo, pi
   const forged = LIVE.picks.slice(0, 2).concat([otherAt(LIVE.picks, 2, LIVE.season, LIVE.runSeed, 2, CAS | COUCH)]);
   const fp = packed(forged);
   const pvF = perks.verifyPerkPicks(liveRes({ build: replayBuild(forged, LIVE.season, LIVE.runSeed, 2, CAS | COUCH, 15), picksLo: fp.lo, picksHi: fp.hi }), liveRun, 2, 'ea');
-  eq('[2] the checkpoint draw (depth 15) changed on a resume -> still perk_chain prefix', [pvF.ok, pvF.reason, pvF.why], [false, 'perk_chain', 'prefix']);
+  // O1257 (12-08): the checkpoint level's own draw is free on a casual resume (the save row predates it) -- this one now passes;
+  //   a draw BEFORE the checkpoint still has to match (next line)
+  T('[2] the checkpoint draw (depth 15) changed on a resume -> ok since O1257 (the checkpoint level\'s own pick is free)', pvF.ok === true && pvF.ckptPick === true, JSON.stringify(pvF));
+  const forged10 = grow(LIVE.picks.slice(0, 1).concat([otherAt(LIVE.picks, 1, LIVE.season, LIVE.runSeed, 2, CAS | COUCH)]), 3, LIVE.season, LIVE.runSeed, 2, CAS | COUCH, [1, 2, 3, 5]);
+  const fp10 = packed(forged10);
+  const pvF10 = perks.verifyPerkPicks(liveRes({ build: replayBuild(forged10, LIVE.season, LIVE.runSeed, 2, CAS | COUCH, 15), picksLo: fp10.lo, picksHi: fp10.hi }), liveRun, 2, 'ea');
+  eq('[2] a draw before the checkpoint (depth 10) changed on a resume -> still perk_chain prefix', [pvF10.ok, pvF10.reason, pvF10.why], [false, 'perk_chain', 'prefix']);
   const pvN = perks.verifyPerkPicks(liveRes({ flags: CAS | COUCH | FIN }), liveRun, 2, 'ea');
   eq('[2] the same 3-pick log on a casual segment that is NOT a resume -> still perk_chain prefix', [pvN.ok, pvN.reason], [false, 'perk_chain']);
   const pvC = perks.verifyPerkPicks(liveRes({ flags: RES }), liveRun, 1, 'ea');

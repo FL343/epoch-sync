@@ -76,28 +76,40 @@ function chainCutOf(f) {
   if (!(fl & A.SEG_RESUMED) || !(fl & A.SEG_CASUAL)) return null;
   return load().maxDrawsByDepth((f && f.startDepth) | 0);
 }
-// O1257 (2026-12-08): a casual token resume whose save row was written before the checkpoint level's OWN draw settled. The checkpoint C
-//   is a draw level (both come every 5 levels); such a save holds the picks of the draws BEFORE C and not the one at C, so the resumed log
-//   is the run's log without that one pick -- exactly the first maxDrawsByDepth(C) - 1 picks -- and the client does not draw again in
-//   that session (endless-run.js perkDueAt wants drawIdxAt(passed) == drawIdx: one short from then on). chainCutOf (O903) asks for the
-//   first maxDrawsByDepth(C) picks, the checkpoint's own one included -> perk_chain prefix + a forgery flag on an honest player (live
-//   12-08, validate run 48035193876: a couch casual run FINAL at 35 on 11-27, resumed 35 -> 36 with 6 of the run's 7 picks).
-//   Only this one shape passes: a casual token resume (SEG_RESUMED + SEG_CASUAL, never SEG_COMP) at a draw level C, the run's log
-//   holding that draw, the record holding exactly the picks before it -- equal one by one -- and nothing after. The signing record is
+// O1257 (2026-12-08): a casual token resume at a checkpoint that is also a draw level (both come every 5 levels). The casual save row
+//   is the guard's checkpoint snapshot, taken at the level's verdict -- before that level's own draw settles -- so the resumed session
+//   may hold only the picks of the draws BEFORE the checkpoint C (this client then draws no more: perkDueAt is one short from there),
+//   or a later client may draw that pick again and choose differently. chainCutOf (O903) asked for the first maxDrawsByDepth(C) picks,
+//   the checkpoint's own one included -> perk_chain prefix + a forgery flag on an honest player (live 12-08, validate run 48035193876:
+//   a couch casual run FINAL at 35 on 11-27, resumed 35 -> 36 with the first 6 of the run's 7 picks).
+//   Rule (season coordinator 2026-12-08, architecture decision 10): on a casual token resume (SEG_RESUMED + SEG_CASUAL, never SEG_COMP)
+//   at a draw level C, the checkpoint level's own pick is not part of the prefix the record must extend -- absent, the same or
+//   different all pass, like the picks past the checkpoint (O903). Every pick before it must match one by one; the signing record is
 //   compared as the full cut compares it (isPrefix at maxDrawsByDepth(C)), never as a cut one short: at the signing draw that would
-//   fall on the "the resumed session may sign again" side and let a run that never signed claim a contract. The build is then
-//   replayed from the record's own picks as for every record (perk_forge).
-function ckptPickMissing(pk, f) {
+//   fall on the "the resumed session may sign again" side and let a run that never signed claim a contract. Competitive resumes are not
+//   touched (their save is written at the shop, after the draw; they extend the whole log). The build is then replayed from the
+//   record's own picks as for every record (perk_forge).
+//   The same rule also reaches validate.js casualLateResumeAt (Q425: "would a resume at C explain this plain casual segment?" probes
+//   verifyPerkPicks with SEG_RESUMED + startDepth C), so a plain casual segment that differs from the run only at its FIRST pick (the
+//   checkpoint 5's own) now waits for such a resume instead of being flagged at once (the season coordinator accepted it, 12-08). To
+//   take that part back, that probe passes ckptFree: false in its f -- nothing else changes.
+function ckptPickFree(pk, f) {
+  if (f && f.ckptFree === false) return false;   // the caller opted out (see above)
   const cut = chainCutOf(f);
   if (cut == null || cut < 1) return false;
   if (((f && f.flags) | 0) & require('./attest.js').SEG_COMP) return false;
   const P = load();
   if (P.drawIdxAt((f && f.startDepth) | 0) !== cut - 1) return false;   // C is a draw level: its own draw is draw cut - 1
   const a = P.unpackPicks((pk && pk.lo) | 0, (pk && pk.hi) | 0), b = P.unpackPicks((f && f.picksLo) | 0, (f && f.picksHi) | 0);
-  if (P.picksCount(a) < cut) return false;   // the run's log holds the checkpoint's draw
-  if (P.picksCount(b) !== cut - 1) return false;   // the record lacks exactly that one pick and has nothing after it
-  for (let k = 0; k < cut - 1; k++) if ((a[k] | 0) !== (b[k] | 0)) return false;
-  if (cut > P.PACT_AT_DRAW && (b.pact | 0) !== (a.pact | 0)) return false;   // = isPrefix's signing rule at upTo = cut (n = cut there)
+  const na = P.picksCount(a);
+  if (na < 0) return false;
+  const m = Math.min(na, cut - 1);   // the run's picks before the checkpoint's own draw
+  for (let k = 0; k < m; k++) if ((a[k] | 0) !== (b[k] | 0)) return false;
+  if (cut > P.PACT_AT_DRAW) {   // = isPrefix's signing rule at upTo = cut
+    const n = Math.min(na, cut), sp = a.pact | 0, sc = b.pact | 0;
+    if (sp !== 0) { if (n >= P.PACT_AT_DRAW && sc !== sp) return false; }
+    else if (n > P.PACT_AT_DRAW && sc !== 0) return false;
+  }
   return true;
 }
 
@@ -193,18 +205,17 @@ function verifyPerkPicks(f, run, pc, ch) {
   if (S > 4 || (S !== 0 && n < P.PACT_AT_DRAW)) return { ok: false, reason: 'perk_forge', why: 'picks-shape' };
   if ((S >= 1 && S <= 3) !== (code !== 0)) return { ok: false, reason: 'perk_forge', why: 'build-shape' };
   if ((S !== 0 || code !== 0) && compOf(f, pc) && !pactSeasonOk(f)) return { ok: false, reason: 'perk_wait', why: 'pact-season', season: f && f.seasonId, seen: f && f.pactSeen };
-  let ckpt = false;
-  if (run && run.pk && !isPrefix(run.pk.lo | 0, run.pk.hi | 0, lo, hi, chainCutOf(f))) {   // O903: a casual token resume extends the log up to its checkpoint
-    if (!ckptPickMissing(run.pk, f)) return { ok: false, reason: 'perk_chain', why: 'prefix' };
-    ckpt = true;   // O1257: the save row predates the checkpoint level's own draw -- the one shape let through (see ckptPickMissing)
-  }
+  // O1257: on a casual token resume the checkpoint level's own pick is free (see ckptPickFree) -- asked only where the O903 prefix fails;
+  //   the O903 line below stays as it was
+  const ckpt = !!(run && run.pk) && !isPrefix(run.pk.lo | 0, run.pk.hi | 0, lo, hi, chainCutOf(f)) && ckptPickFree(run.pk, f);
+  if (!ckpt && run && run.pk && !isPrefix(run.pk.lo | 0, run.pk.hi | 0, lo, hi, chainCutOf(f))) return { ok: false, reason: 'perk_chain', why: 'prefix' };   // O903: a casual token resume extends the log up to its checkpoint
   if (n === 0) return build === 0 ? { ok: true, n: 0, build: 0 } : { ok: false, reason: 'perk_forge', why: 'build-without-picks' };
   // seasonId also selects the season window of the pool (client knife 3.5d: table entries may carry seasons {from, until};
   //   a perk that opens next season is not offered when replaying this season's log, exactly like the client drew it)
   const r = P.replay(P.seasonSeed(f.seasonId | 0), arr, f.endDepth | 0, replayOpts(f, pc, ch));
   if (!r.ok) return { ok: false, reason: 'perk_forge', why: String(r.why) + (r.at != null ? '@' + r.at : '') };
   if ((r.build >>> 0) !== build) return { ok: false, reason: 'perk_forge', why: 'build-mismatch' };
-  return ckpt ? { ok: true, n, build, ckptPick: true } : { ok: true, n, build };   // O1257: ckptPick = settled through ckptPickMissing (for the caller's log / tests)
+  return ckpt ? { ok: true, n, build, ckptPick: true } : { ok: true, n, build };   // O1257: ckptPick = settled through ckptPickFree (for the caller's log / tests)
 }
 
 // Build in effect at the START of a level after `depth` passed levels (knife 3.5c2a-A, 2026-09-30; seedcap segment-start build):
@@ -279,5 +290,5 @@ function debtCashOf(f, pc, ch, fromDepth, toDepth) {
 //   CLI's rv= token (the high-roller coin envelope takes the table max of that version)
 function rulesVerOf(f, ch) { const P = load(); return (P.rulesVer(ch, (f && f.seasonId) | 0) | 0) || 1; }
 
-module.exports = { PERKS_CFG, VENDOR_DIR, VENDOR_FILES, load, modeOf, isPrefix, chainCutOf, ckptPickMissing, casualOf, replayOpts, verifyPerkPicks, buildAt, buildsOf, debtCashOf, rulesVerOf,
+module.exports = { PERKS_CFG, VENDOR_DIR, VENDOR_FILES, load, modeOf, isPrefix, chainCutOf, ckptPickFree, casualOf, replayOpts, verifyPerkPicks, buildAt, buildsOf, debtCashOf, rulesVerOf,
   PACT_SEASON_MIN, compOf, pactSeasonOk, pactSeen, pactRec, pactHold, pactWaitPrune };   // O1197-C contract slot
