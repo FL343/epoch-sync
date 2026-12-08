@@ -119,8 +119,19 @@ function soloRec(sid, id, runSeed, o) {
 }
 const start7 = (hash, sid, runSeed) => { const p = sidPair(sid); return [0xB2, 1, 7, hash | 0, runSeed, 0, 0, 0, 1, 0, 0, 0, p[0], p[1]]; };   // the guard's single-shape start
 
+// Temp trees are removed through rmTree, from the finally blocks and also from an 'exit' handler: [6] reruns this file with
+//   --fail-fast against each mutated tree, and a mutant that goes red leaves through stopIfRed -> process.exit(1) inside the try
+//   below, which skips its finally. Before 2026-12-08 that left one whole copy of the repo (~68 MB, q454-main-*) in TEMP per red
+//   mutant, six per run; a dev box had 322 of them. The 'exit' handler also runs on process.exit. Retries cover Windows
+//   EBUSY / EPERM, and a tree that still stays is named with the reason instead of being dropped silently.
+function rmTree(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { console.log('  note  could not remove ' + dir + ': ' + (e.code || e.message)); return; }
+  if (fs.existsSync(dir)) console.log('  note  ' + dir + ' is still there after removal');
+}
+
 function copyTree(root, tag) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q454-' + tag + '-'));
+  process.on('exit', () => rmTree(dir));
   require(path.join(root, 'test', 'root-listing')).copyRootTree(root, dir, ['.git', 'test', 'node_modules']);
   const kf = path.join(dir, 'attest-keys.json');
   const j = JSON.parse(fs.readFileSync(kf, 'utf8'));
@@ -180,7 +191,7 @@ function runCron(tree, boards, files) {
     for (const k of FILE_VARS) { try { state[k] = JSON.parse(fs.readFileSync(stateEnv[k], 'utf8')); } catch (err) {} }
     const summary = fs.readFileSync(sumPath, 'utf8');
     return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), posts, state, summary };
-  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) {} }
+  } finally { rmTree(dir); }
 }
 // carry a run's state into the next run as if `ms` of wall time had passed (stored instants move back instead) -- the starts, the
 //   chain memory and its wait clocks, and the writer slot marks (signals.players[].bz: writerPaced reads them against the real clock)
@@ -341,7 +352,7 @@ try {
     }
     stopIfRed();
   }
-} finally { try { fs.rmSync(TREE, { recursive: true, force: true }); } catch (e) {} }
+} finally { rmTree(TREE); }
 
 // ---- [5] class tripwire: every resume kind soloChainVerdict lets through a FINAL run has a late-resume wait in the solo lane ----
 {
@@ -407,7 +418,7 @@ if (!NO_MUT) {
       const r = spawnSync(process.execPath, [path.join(dir, 'test', path.basename(__filename)), dir, '--no-mut', '--fail-fast'], { encoding: 'utf8', timeout: 300000, maxBuffer: 64 * 1024 * 1024 });
       const fails = ((r.stdout || '').match(/^ {2}FAIL {2}.*$/gm) || []);
       T('[6] mutation "' + label + '" -> red (' + fails.length + ' FAIL)', r.status === 1 && fails.length > 0, 'exit ' + r.status + '\n' + (r.stdout || '').slice(-1200) + (r.stderr || '').slice(-600));
-    } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} }
+    } finally { rmTree(dir); }
   }
 }
 
