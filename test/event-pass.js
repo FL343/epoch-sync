@@ -35,6 +35,9 @@
 //       - the event file alone lost (every other state file kept), the same four play again: their rows (60 on the board)
 //         not written, one "BEHIND THE BOARD" warning; a settling run SEED_GAP later writes board + new = 120 once
 //         ([M] the wait dropped: written at once in the lost-file run -- caught)
+//       - PASS_XP '1' (the live literal), a quick table with a pass friend at the guest seat: event on == off for every write
+//         but the event boards' (the friend's pass_xp row included) and every state file but the event one (pass-xp.json
+//         included); the three accounts get their event rows, the friend none ([M] the friend noted in passCreditMatch -- caught)
 //   [M] mutations: note() throwing inside its fence -> the settle the same as off (that is the point of the fence); the fence
 //       removed -> the settle differs (caught); run() throwing -> warned, the settle the same as off; the EVT_ON guards
 //       dropped -> the switch-off run writes the event board (caught); EVT_OFF not read -> the stopped run writes it (caught);
@@ -597,6 +600,49 @@ function stage4() {
       const lm = lostFile(mu.path);
       T('[M] over the real main(), the wait dropped: the four rows written in the lost-file run itself, no second read -- caught', qaPosts(lm.rs).length === 4, J(qaPosts(lm.rs).length));
     } finally { mu.done(); }
+  }
+  {
+    // PASS_XP '1' (the live literal; FU6 2026-12-08: the eight lines sit next to the pass XP path): a quick table of A / B / C with
+    //   A's pass friend F at the guest seat 1. Event on vs off at the same pinned clock: every write but the event boards', the
+    //   pass state (pass-xp.json) and every other state file byte-identical; A / B / C get their event rows (60), F none -- a
+    //   guest's XP goes through passCredit, never through the four credit functions that note event units
+    const PP = require(path.join(H.ROOT, 'points-plan.js')), PS = require(path.join(H.ROOT, 'pass-plan.js'));
+    const [GA, GB, GC, GF] = [H.SID(7751), H.SID(7752), H.SID(7753), H.SID(7754)];
+    const ros = [GA, '0', GB, GC], gmt = 1 | (0b0010 << PP.GUEST_SEAT_SHIFT), gh = 0x7751, gsc = [6000, 5000, 4000, 3000];
+    const grank = (s) => 1 + gsc.filter((x) => x > gsc[s]).length, blk = PS.encode({ 1: GF }, 4);
+    const gS = [0, 2, 3].map((seat) => ({ sid: ros[seat], d: H.rec(0xB2, gmt, gh, seat, 0, false, ros, ros.map(() => 0)) }));
+    const gR = [0, 2, 3].map((seat) => ({ sid: ros[seat], d: H.rec(0xB1, gmt, gh, seat, grank(seat), grank(seat) === 1, ros, gsc).concat(blk) }));
+    const gKey = H.keyOf(gS[0].d);
+    const runG = (env, script) => {
+      const rs = []; let state = null;
+      for (const [ms, recs] of [[0, gS], [5 * MIN, gS.concat(gR)], [6 * MIN, gS.concat(gR)], [6 * MIN, gS.concat(gR)]]) {
+        const r = H.runCron(BOARDS(recs), state ? H.advance(state, ms) : null, Object.assign({ TIERCUT_CARRIER_SID: CARRIER, PASS_XP: '1' }, H.clockEnv((IN - Date.now()) / 1000), env || {}), script || null, 'event-pass-guest');
+        rs.push(r); state = r.state;
+        if (r.code !== 0) break;
+      }
+      return { rs, last: rs[rs.length - 1], at: IN, out: rs.map((x) => x.out).join('') };
+    };
+    const gOff = runG({}), gOn = runG({ EVT_PASS: '1' });
+    const gSettled = (p) => p.rs.every((r) => r.code === 0) && new Set(p.last.state.PROCESSED_FILE || []).has(gKey);
+    const passSt = (p) => (p.last.raw && p.last.raw.PASS_XP_FILE) || null;
+    const passSets = (p) => [].concat(...p.rs.map((r) => r.posts.filter((x) => /SetLeaderboardScore/.test(x.url) && /(?:^|&)appid=5049460(&|$)/.test(x.body)).map((x) => x.body)));
+    const boxOf = (p, sid) => evWrites(p, 70).filter((x) => new RegExp('steamid=' + sid + '(&|$)').test(x.body)).map((x) => Number(/score=(-?[0-9]+)/.exec(x.body)[1]));
+    T('[4] PASS_XP 1, a quick table with a pass friend at the guest seat: both settle, the friend credited (pass-xp.json + a pass_xp row of the free app)',
+      gSettled(gOff) && gSettled(gOn) && !!passSt(gOff) && passSets(gOff).some((b) => new RegExp('steamid=' + GF + '(&|$)').test(b)), gOn.out.slice(-1500));
+    // the run-end pulse (score = the minute the run ended, details 0xCC) read as one: two runs straddle a minute now and then
+    //   (test/pass-xp.js unpulse); pass-xp.json is inside rawBut (its fc / pe stamps read around the clock like every state file)
+    const unpulse = (body) => String(body).replace(/(&score=)[0-9]+(&scoremethod=ForceUpdate&format=json&details=%cc%00%00%00)/i, '$1M$2');
+    const wn = (p) => p.rs.map((r) => r.posts.filter((x) => /SetLeaderboardScore/.test(x.url) && !isEvt(x.body)).map((x) => unpulse(x.body)).sort()).map((x) => J(x)).join('|');
+    T('[4] ... event on == off for every write but the event boards\' (the pass_xp row of the free app included) and every state file but the event one (pass-xp.json included; the clock stamps read as one)',
+      wn(gOn) === wn(gOff) && rawBut(gOn) === rawBut(gOff) && /PASS_XP_FILE/.test(rawBut(gOn)), J([wn(gOn) === wn(gOff), rawBut(gOn) === rawBut(gOff), /PASS_XP_FILE/.test(rawBut(gOn))]));
+    T('[4] ... the three accounts get their event row (60 each), the pass friend none (his XP never notes event units)',
+      [GA, GB, GC].every((s) => J(boxOf(gOn, s)) === '[60]') && boxOf(gOn, GF).length === 0 && !(gOn.last.raw.EVENT_PASS_FILE || '').includes(GF), J([GA, GB, GC, GF].map((s) => boxOf(gOn, s))));
+    // [M] the pass friend noted too (an event note in passCreditMatch): he gets a row -- caught
+    const mg = mutant('validate.js', [['validate.js', "    if (passCredit(ps, sid, gain, today, t0, t0 + dur, c.m, cls + ' rank'", "    if (EVT_ON) eventPass.note(RUN, 'mm', sid, g, { pf: 1 });\n    if (passCredit(ps, sid, gain, today, t0, t0 + dur, c.m, cls + ' rank'"]]);
+    try {
+      const gm = runG({ EVT_PASS: '1' }, mg.path);
+      T('[M] the pass friend noted in passCreditMatch: he gets an event row -- caught', boxOf(gm, GF).length > 0, J(boxOf(gm, GF)));
+    } finally { mg.done(); }
   }
   {
     // the rows' time box already past (EVT_STOP_AT_S 0): no event row, the pulse still written, the units counted and waiting
