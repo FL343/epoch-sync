@@ -457,12 +457,14 @@ console.log('-- [4] the key table, push by push --');
   { const shapes = [null, [], 'x', 7, true, {}, { pubs: null, sealed: true }, { pubs: 'x', sealed: true }, { pubs: [7], sealed: true }, { pubs: [null], sealed: true },
       { pubs: [hx('c')], sealed: true, pubInfo: 'x' }, { pubs: [hx('c')], sealed: true, pubInfo: { [hx('c')]: null } }, { pubs: [hx('c')], sealed: true, pubInfo: { [hx('c')]: 'x' } },
       { pubs: [hx('c')], sealed: 'x', at: 5, pubInfo: { [hx('c')]: { ch: ['ea'], elp: {}, retiredAt: 7, keepUntil: null, revokedAt: [] } } }];
-    const thrown = [], stuck = [];
+    const thrown = [], stuck = [], tf = Date.now();
     let n = 0;
+    // (a repo of its own: a check reads the whole history of the table, and [4]'s repo has grown long by now)
+    const Rf = repo('fuzz'), f0 = Rf.commit({ 'attest-keys.json': t2 }, 'base');
     for (const R of ['2026112201', '2099040101']) for (const v of shapes) {
-      Rp.g('reset', '-q', '--hard', c2);
+      Rf.g('reset', '-q', '--hard', f0);
       const bad = clone(t2); bad.keys[R] = clone(v);
-      const cb = Rp.commit({ 'attest-keys.json': bad }, 'came in past the check');
+      const cb = Rf.commit({ 'attest-keys.json': bad }, 'came in past the check');
       const heads = [
         ['the way out', R in t2.keys ? clone(t2) : (() => { const x = clone(bad); delete x.keys[R]; return x; })()],
         ['an unrelated new row', (() => { const x = clone(bad); x.keys['2099050101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; return x; })()],
@@ -471,18 +473,19 @@ console.log('-- [4] the key table, push by push --');
       let out = false;
       for (const [name, h] of heads) {
         n++;
-        Rp.g('reset', '-q', '--hard', cb);
-        let q = null;
-        try { q = push(Rp, cb, { 'attest-keys.json': h }); } catch (e) { thrown.push(R + ' ' + J(v) + ' / ' + name + ': ' + String(e.message).split('\n')[0]); continue; }
-        if (name === 'the way out' && q.tier !== 'never') out = true;
+        Rf.g('reset', '-q', '--hard', cb);
+        try {
+          if (name === 'the way out') { if (push(Rf, cb, { 'attest-keys.json': h }).tier !== 'never') out = true; }   // (the person nods: it lands)
+          else Rf.chk(cb, Rf.commit({ 'attest-keys.json': h }, name));
+        } catch (e) { thrown.push(R + ' ' + J(v) + ' / ' + name + ': ' + String(e.message).split('\n')[0]); }
       }
       // the same shape as a head (the base sound): checked, not thrown
-      Rp.g('reset', '-q', '--hard', c2);
+      Rf.g('reset', '-q', '--hard', f0);
       n++;
-      try { const r = Rp.chk(c2, Rp.commit({ 'attest-keys.json': bad }, 'a head with it')); if (r.tier !== 'never') stuck.push(R + ' ' + J(v) + ' as a head: ' + r.tier); } catch (e) { thrown.push(R + ' ' + J(v) + ' as a head: ' + String(e.message).split('\n')[0]); }
+      try { const r = Rf.chk(f0, Rf.commit({ 'attest-keys.json': bad }, 'a head with it')); if (r.tier !== 'never') stuck.push(R + ' ' + J(v) + ' as a head: ' + r.tier); } catch (e) { thrown.push(R + ' ' + J(v) + ' as a head: ' + String(e.message).split('\n')[0]); }
       if (!out) stuck.push(R + ' ' + J(v) + ': no way out landed');
     }
-    T('[4] r5 C7-1: ' + n + ' checks over ' + (2 * shapes.length) + ' bases that came in past the check (a row null / a list / a string / a number / no pubs / pubs not a list / bad entries / pubInfo not an object ...): none throws; each has a way out that lands; each as a head is never',
+    T('[4] r5 C7-1: ' + n + ' checks (' + ((Date.now() - tf) / 1000).toFixed(0) + ' s) over ' + (2 * shapes.length) + ' bases that came in past the check (a row null / a list / a string / a number / no pubs / pubs not a list / bad entries / pubInfo not an object ...): none throws; each has a way out that lands; each as a head is never',
       thrown.length === 0 && stuck.length === 0 && n > 100, J(thrown.slice(0, 4)) + J(stuck.slice(0, 4))); }
   // memory against the history: a shallow clone cannot check; a blob-less clone reads the history in one batch
   { let e = null; const sh = path.join(TMPROOT, 'shallow'); cp.execFileSync('git', ['clone', '-q', '--depth', '2', 'file://' + Rp.dir.replace(/\\/g, '/'), sh], { stdio: 'ignore' });
