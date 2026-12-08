@@ -99,6 +99,9 @@ console.log('-- [2] the self-check of the key table --');
   bad('an unknown top-level field', (t) => { t.extra = 1; }, /unknown top-level field/);
   bad('v not 1', (t) => { t.v = 2; }, /v is 2/);
   bad('a key in two rows (both rows named, each once)', (t) => { t.keys['2026112201'].pubs.push(hx('d')); t.keys['2026112201'].pubInfo[hx('d')] = { ch: 'ea', elp: 7 }; }, /key d{8} is in two rows, 2026112201 and 2099010101$/);
+  bad('a revokedAt on the dev row (not sealed: the reader takes none of its fields -- a revoke there revokes nothing)', (t) => { t.keys.dev.pubInfo = { [hx('9')]: { revokedAt: '2099-01-01T00:00:00Z' } }; }, /dev: key 9{8}: revokedAt on a row that is not sealed/);
+  bad('ch / elp on the dev row (the same)', (t) => { t.keys.dev.pubInfo = { [hx('9')]: { ch: 'ea', elp: 8 } }; }, /dev: key 9{8}: ch \/ elp on a row that is not sealed/);
+  T('[2] the dev row with no pubInfo, or an empty one, passes', msgs(table()).length === 0 && msgs((() => { const t = table(); t.keys.dev.pubInfo = {}; return t; })()).length === 0);
   bad('keepUntil without retiredAt (it only ever extends a retire stamp: alone it would ride a later routine stamp)', (t) => { info(t, '2099010101', 'd').keepUntil = '2999-01-01T00:00:00Z'; }, /key d{8}: keepUntil without retiredAt/);
   bad('no dev row', (t) => delete t.keys.dev, /dev row must be there/);
   bad('the dev row sealed', (t) => { t.keys.dev.sealed = true; }, /dev row must be there/);
@@ -283,6 +286,12 @@ console.log('-- [4] the key table, push by push --');
   const nev = (label, f, re, base, now) => { const b = base || c2; Rp.g('reset', '-q', '--hard', b); const t = JSON.parse(Rp.g('show', b + ':attest-keys.json')); f(t); const q = push(Rp, b, { 'attest-keys.json': t }, 'never', now); T('[4] never: ' + label, q.tier === 'never' && !q.first && has(q.r.errors, re) && q.r.errors.indexOf(DC.NEVER_NOTE) >= 0 && !q.r.needs.length, q.tier + ' ' + J(q.r.errors).slice(0, 400)); return q; };
   nev('a row that went live (a retire stamp) dropped', (t) => { delete t.keys['2026111801']; }, /^attest-keys\.json 2026111801: the row is removed -- rows and keys only come in/);
   nev('a whole row with no stamp dropped (rows only come in: its records would wait unanswered past the chain wait)', (t) => { delete t.keys['2026112201']; }, /^attest-keys\.json 2026112201: the row is removed/);
+  nev('... the message says the way instead (revoke) and the one case for taking something out (the gate\'s override with the user\'s yes, a new key; the git history keeps it)', (t) => { t.keys['2099010101'].pubs = [hx('d')]; delete t.keys['2099010101'].pubInfo[hx('e')]; },
+    /key e{8}: leaves its row -- rows and keys only come in; to stop taking a key, revoke it \(revokedAt: .*earlier ones too\)\. The one case for taking something out is a thing that must never be public written into this public table \(a private key\): then only the push gate's override with the user's yes, and a new key -- the git history still has it/);
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); const keep = '2099-01-25T00:00:00.000Z'; for (const k of ['d', 'e']) Object.assign(t.keys['2099010101'].pubInfo[hx(k)], { retiredAt: iso(NOW - HOUR), keepUntil: keep });
+    const q = push(Rp, c2, { 'attest-keys.json': t });
+    T('[4] a retire stamp put on with its keepUntil in one push: the format is fine, a digest (not the routine stamp); its lines say the key is taken until the keepUntil',
+      q.tier === 'digest' && has(q.first.notes, /not only a retire stamp put on/) && has(q.first.effects, new RegExp('^key 2099010101 d{64} ea,unbound: accept\\(sealed,elp' + PP.ELP.VER + '\\) => accept\\(sealed,elp' + PP.ELP.VER + '\\); from 2099-01-25T00:00:00\\.001Z pending\\(key-retired\\)$')), J(q.first && q.first.notes) + J(q.first && q.first.effects).slice(0, 300)); }
   nev('a new key that carries keepUntil without retiredAt (the self-check)', (t) => { t.keys['2099010401'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER, keepUntil: iso(NOW + 9 * DAY) } } }; }, /keepUntil without retiredAt/);
   nev('a key added that carries keepUntil without retiredAt', (t) => { t.keys['2099010201'].pubs.push(hx('4')); t.keys['2099010201'].pubInfo[hx('4')] = { ch: 'ea', elp: PP.ELP.VER, keepUntil: iso(NOW + 9 * DAY) }; }, /keepUntil without retiredAt/);
   nev('keepUntil 2999 on live keys with no retire stamp (alone it does nothing; a later routine stamp would take it along)', (t) => { for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].keepUntil = '2999-01-01T00:00:00Z'; }, /keepUntil without retiredAt/);
@@ -890,6 +899,8 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
       (M) => { const c = wDrop(); return lands(M, c, { 'attest-keys.json': (() => { const t = table(); t.keys['2099010101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; return t; })() }); }],
     ['a revoke in force may move later', [["if (!ok) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force", "if (false) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force"]],
       (M) => lands(M, wRev, { 'attest-keys.json': wt((t) => { t.keys['2099010101'].pubInfo[hx('e')].revokedAt = '2999-01-01T00:00:00Z'; }) })],
+    ['a field on a row that is not sealed passes the self-check (a revoke on the dev row that revokes nothing)', [["if (i && e.sealed === false && INFO_FIELDS.some((f) => i[f] !== undefined)) at(", "if (false) at("]],
+      (M) => lands(M, w0, { 'attest-keys.json': wt((t) => { t.keys.dev.pubInfo = { [hx('9')]: { revokedAt: iso(NOW - HOUR) } }; }) })],
     ['a new rejection may happen (pending -> rejected: the dropped row\'s name again, other keys)', [["if (f(o2) === 'reject' && f(o1) !== 'reject') { never(", "if (false) { never("]],
       (M) => { const c = wDrop(); return lands(M, c, { 'attest-keys.json': (() => { const t = table(); t.keys['2099010101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; return t; })() }); }],
     ['keepUntil without retiredAt passes the self-check (keepUntil, then the stamp)', [["if (i && i.keepUntil !== undefined && i.retiredAt === undefined) at(", "if (false) at("]],

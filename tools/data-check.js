@@ -42,8 +42,10 @@
 //     front, until an ISO time not after the push + 1 h, then the base's log, 126 entries at most) · a name the head's
 //     reader does not know and the base does not have · a commit of the push carries a version of a data file that is
 //     neither the base's nor the pushed one (the history would remember a version no one checked: push one by one, or
-//     squash) · the self-check (the format -- keepUntil only beside retiredAt --; the numbers usable; no logged revision at
-//     or above the current one, none twice, none the reader drops).
+//     squash) · the self-check (the format -- keepUntil only beside retiredAt; no ch / elp / stamp on a row that is not
+//     sealed, where the reader takes none of them --; the numbers usable; no logged revision at or above the current one,
+//     none twice, none the reader drops). A row or a key never leaves: the way to stop taking a key is to revoke it; the one
+//     case for taking something out (a thing that must never be public written into the table) is the gate's override.
 //     preexisting: a self-check finding of a row (or the top of the table, or the remote numbers file) this push leaves
 //     as it was is a note, not a finding -- something that came in past the check must not block every later push. If one
 //     must land, only the push gate's override with the user's yes (this check, run on main, then alerts once).
@@ -64,7 +66,8 @@
 //       added; the key never stamped in this row before; push - 24 h <= stamp <= push + 1 h; the head has a successor of
 //       the key's channel: a sealed row with a larger build number, a key of that channel, no key stamped or revoked):
 //       accepted exactly until stamp + grace, then pending(key-retired), on its own channel, from push + 6 days at the
-//       earliest · at changed: no outcome changes.
+//       earliest · at changed: no outcome changes. (A stamp put on with its keepUntil in one push is no routine stamp: a
+//       digest, its lines say until when the key is taken -- a rollback or a second branch, someone looks.)
 //   digest (the person approves the effect lines; a commit of the push carries Data-check-allow: dc5-<16 hex> in its
 //     trailer block, as git parses it) -- the rest. The digest is sha256 over the blob ids of both files on both sides and
 //     the sorted effect lines; a digest no change uses, or a trailer not in that form, is red. The screen also shows (not in
@@ -101,7 +104,9 @@ const TAG = 'data-check v5';
 const LANES = ['ea', 'playtest', 'demo', null];
 const laneName = (l) => (l === null ? 'unbound' : l);
 const OTHER = '(other keys)';
-const NEVER_NOTE = 'No trailer lets this through. If it must land, only the push gate\'s override with the user\'s yes; this check on main then alerts once and treats it as preexisting from then on.';
+// (a row or a key that leaves: the way it is done instead, and the one case that is no data change at all)
+const OUT_NOTE = 'to stop taking a key, revoke it (revokedAt: from the run that reads it on, every record that key signed waits, the earlier ones too). The one case for taking something out is a thing that must never be public written into this public table (a private key): then only the push gate\'s override with the user\'s yes, and a new key -- the git history still has it, and erasing that is another matter';
+const NEVER_NOTE ='No trailer lets this through. If it must land, only the push gate\'s override with the user\'s yes; this check on main then alerts once and treats it as preexisting from then on.';
 
 // canonical JSON (keys sorted), for "did this part change"
 const canon = (v) => J(v, (k, x) => (isObj(x) ? Object.keys(x).sort().reduce((m, y) => (m[y] = x[y], m), {}) : x));
@@ -196,6 +201,8 @@ function keysAbs(j, ctx) {
       for (const f of ['ch', 'elp']) if (i && i[f] !== undefined && i[f] !== null && typeof i[f] === 'object') at(R, kp + f + ' is an object or a list');
       // (keepUntil is read only past a retire stamp: on its own it does nothing, and a later routine stamp would take it along)
       if (i && i.keepUntil !== undefined && i.retiredAt === undefined) at(R, kp + 'keepUntil without retiredAt (it only ever extends a retire stamp)');
+      // (on a row that is not sealed the reader takes none of them: keyHoldReason returns at once, keyElpVer reads ELP_DEV_VER)
+      if (i && e.sealed === false && INFO_FIELDS.some((f) => i[f] !== undefined)) at(R, kp + INFO_FIELDS.filter((f) => i[f] !== undefined).join(' / ') + ' on a row that is not sealed: the reader takes none of them there (a revoke on it revokes nothing)');
       if (!e.sealed) continue;
       if (!i || ctx.channels.indexOf(i.ch) < 0) { at(R, kp + 'a sealed key needs ch in ' + ctx.channels.join(' / ') + ' (unlabeled = accepted on every channel)'); continue; }
       if (i.elp === undefined) { if (i.ch === 'ea' && Number(R) >= ELP_FROM) at(R, kp + 'an ea key of build ' + ELP_FROM + ' or later needs elp (missing = its runs settle under endless rules version 6)'); }
@@ -713,7 +720,7 @@ function run(ctx, root, opts, now) {
     if (!(R in KB)) {
       // (a row whose every key may leave it -- copies of keys whose own rows keep them -- has no key of its own: it may go)
       const ids = identsOf(KA[R]), copies = ids.length > 0 && ids.every((id) => mayLeave(R, id));
-      if (!mayGo(R) && !copies) never('attest-keys.json ' + R + ': the row is removed -- rows and keys only come in (its records would wait unanswered, and a row of that name later would reject them); to stop taking its keys, revoke them (revokedAt)');
+      if (!mayGo(R) && !copies) never('attest-keys.json ' + R + ': the row is removed -- rows and keys only come in (its records would wait unanswered, and a row of that name later would reject them); ' + OUT_NOTE);
       else {
         if (!baseRowBad.has(R)) repairs.push('repair: base row ' + R + ' ' + (copies ? 'holds no key of its own (' + ids.map((id) => short(id) + ': ' + mayLeave(R, id)).join('; ') + ')' : 'has no key the reader can use') + ' -- taken out');
         for (const id of ids) leaves.add(R + '\u0000' + id);
@@ -729,7 +736,7 @@ function run(ctx, root, opts, now) {
       if (inHead.indexOf(id) < 0) {
         const why = mayLeave(R, id);
         if (why) { leaves.add(R + '\u0000' + id); repairs.push('repair: key ' + short(id) + ' out of row ' + R + ' (' + why + ')'); }
-        else never('attest-keys.json ' + R + ' key ' + short(id) + ': leaves its row' + (mem.stamped.has(id) ? ' (it went live: a retire stamp in history)' : '') + ' -- rows and keys only come in; to stop taking it, revoke it (revokedAt)');
+        else never('attest-keys.json ' + R + ' key ' + short(id) + ': leaves its row' + (mem.stamped.has(id) ? ' (it went live: a retire stamp in history)' : '') + ' -- rows and keys only come in; ' + OUT_NOTE);
         continue;
       }
       if (A.keyHoldReason(R, ea, p, { channel: null, nowMs: now }) === 'revoked') {

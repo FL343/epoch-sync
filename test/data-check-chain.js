@@ -1190,10 +1190,16 @@ function fixed() {
     S('inject: moved from the live row into the old row', (t, r) => { const x = takeOut(LIVE, DUPK)(t, r).keys; x.keys[OLD].pubs.push(DUPK); x.keys[OLD].pubInfo[DUPK] = info('ea', 8); return { keys: x, rules: r }; }, undefined, { inject: true }),
     S('way out: back into the live row', (t, r) => { const x = takeOut(OLD, DUPK)(t, r).keys; x.keys[LIVE].pubs.push(DUPK); x.keys[LIVE].pubInfo[DUPK] = info('ea', 8); return { keys: x, rules: r }; }, 'digest'),
   ]);
+  // a retire stamp put on with its keepUntil in one push (a rollback, a second branch): the format is fine, the tier a digest
+  runChain('stamp-with-keep', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('the stamp of the live row with a keepUntil 20 days out', (t, r, now) => { for (const p of t.keys[LIVE].pubs) { t.keys[LIVE].pubInfo[p].retiredAt = iso(now - HOUR); t.keys[LIVE].pubInfo[p].keepUntil = iso(now + 20 * DAY); } return { keys: t, rules: r }; }, 'digest'),
+  ]);
   // latent changes (no effect of their own), then every routine shape
   runChain('latent', { keys: base }, [
     S('keepUntil before an old stamp\'s grace ends (no effect)', (t, r) => { const p = ids(OLD)[0]; t.keys[OLD].pubInfo[p].keepUntil = iso(Date.parse(t.keys[OLD].pubInfo[p].retiredAt) + DAY); return { keys: t, rules: r }; }, 'digest'),
-    S('revokedAt on the dev key (the dev row is unsealed: no effect)', (t, r, now) => { t.keys.dev.pubInfo = { [DEV]: { revokedAt: iso(now - HOUR) } }; return { keys: t, rules: r }; }, 'digest'),
+    S('revokedAt on the dev key (the dev row is unsealed: the reader takes none of it -- refused by the self-check)', (t, r, now) => { t.keys.dev.pubInfo = { [DEV]: { revokedAt: iso(now - HOUR) } }; return { keys: t, rules: r }; }, 'never'),
+    S('ch on the dev key (the same)', (t, r) => { t.keys.dev.pubInfo = { [DEV]: { ch: 'ea' } }; return { keys: t, rules: r }; }, 'never'),
     S('new-row ea', act('new-row', 'ea'), 'routine'),
     S('a key added to the new row', (t, r) => { const R = String(buildN - 1); const id = newKey(); t.keys[R].pubs.push(id); t.keys[R].pubInfo[id] = info('ea', 8); return { keys: t, rules: r }; }, 'routine'),
     S('the stamp of the live row', stampLive(), 'routine'),
@@ -1212,6 +1218,9 @@ function fixed() {
 // ---------- the random chain ----------
 function random() {
   const steps = [];
+  // (each routine shape once first, its details still random: whether the chain gets to every shape does not hang on the
+  //   seed, and later steps start from a table that has them)
+  if (N_RANDOM > 0) for (const k of ['new-row', 'add-key', 'stamp', 'at']) steps.push({ name: k + ' (each routine shape once)', act: (t, r, now) => (isObj(t) && isObj(t.keys) ? ACT[k](t, r, now) : null) });
   for (let i = 0; i < N_RANDOM; i++) {
     const x = RND.f();
     if (x < 0.06) {   // a change past the check, then an unrelated routine push
