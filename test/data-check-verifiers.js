@@ -9,8 +9,9 @@
 //   and the job has seven verifiers. This file signs a real record for each of them and checks every one gives that outcome
 //   on a fixed set of tables: a row the table does not have · a row without this key · the key held (retired / revoked /
 //   another channel) · a row whose keys are all held and another key · an unsealed row (production gate: dev-key-on-prod;
-//   test board: verified). [2] keeps the list of verifiers closed: a signature check of the job outside these seven turns this file red (it was
-//   six until the matrix itself found the story lane, 2026-12-08).
+//   test board: verified). [2] keeps the list of verifiers closed: a signature check of the job outside these seven turns
+//   this file red (it was six until the matrix itself found the story lane, 2026-12-08). [3] watches them never read a
+//   row's at (the data check lets an at change with no approval).
 // node test/data-check-verifiers.js
 // ============================================================
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
@@ -138,6 +139,43 @@ for (const [label, keys, want] of CASES) {
   const flip = (d) => { const x = d.slice(); x[x.length - 1] ^= 1; return x; };
   const g = Object.keys(VERIFY).map((n) => n + ' ' + classOf(VERIFY[n](flip(recs[n]), t)));
   T('[1] (control) a signature broken after signing: reject(bad-sig) in every verifier', g.every((x) => / reject\(bad-sig\)$/.test(x)), g.join(' | '));
+}
+
+console.log('-- [3] no verifier reads a row\'s at --');
+// tools/data-check.js lets a row's at change with no approval (alone, or with a key added): that holds only while the job
+//   never reads it. [9] of test/data-check.js scans the sources; this watches the verifiers do it: every row of the table
+//   (as the job's policy hands it over, each carrying an at) is wrapped so that a read of its at is counted.
+const atWatch = (keys) => {
+  const n = { at: 0 };
+  const t = A.applyKeyPolicy(keys, { channel: 'ea', nowMs: NOW });
+  const out = {};
+  for (const k of Object.keys(t)) {
+    const row = t[k];
+    out[k] = row && typeof row === 'object' ? new Proxy(row, {
+      get(o, p, r) { if (p === 'at') n.at++; return Reflect.get(o, p, r); },
+      has(o, p) { if (p === 'at') n.at++; return Reflect.has(o, p); },
+      getOwnPropertyDescriptor(o, p) { if (p === 'at') n.at++; return Reflect.getOwnPropertyDescriptor(o, p); },
+    }) : row;
+  }
+  return { t: out, n };
+};
+{
+  const withAt = (keys) => { const k = JSON.parse(J(keys)); for (const r of Object.keys(k)) if (k[r] && typeof k[r] === 'object') k[r].at = '2026-12-01T00:00:00Z'; return k; };
+  let reads = 0, runs = 0;
+  for (const [, keys] of CASES) {
+    const w = atWatch(withAt(keys));
+    for (const n of Object.keys(VERIFY)) {
+      const v = VERIFY[n](recs[n], w.t);
+      try { GATE[n](v, recs[n], w.t); } catch (e) { /* a gate past the key check needs more fields: the verifier is what reads the table */ }
+      runs++;
+    }
+    reads += w.n.at;
+  }
+  T('[3] the seven verifiers and their production gates over every case of [1] (' + runs + ' runs, each row carrying an at): no read of a row\'s at', reads === 0 && runs >= 50, reads + ' reads');
+  const w = atWatch(withAt({ [R]: ent() }));
+  const fake = (d, t) => { const e = t[R]; return e.at ? { ok: true } : { ok: false }; };
+  fake(null, w.t);
+  T('[3] (mutation) a verifier that reads a row\'s at is counted', w.n.at === 1, String(w.n.at));
 }
 
 console.log('-- [2] the list of verifiers is closed --');

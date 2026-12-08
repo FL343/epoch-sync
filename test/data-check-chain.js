@@ -453,11 +453,14 @@ const ACT = {
     t.keys[nextBuild()] = row(ids, now - RND.int(0, 3 * 60) * MIN, c, c === 'ea' ? 8 : undefined);
     return { keys: t, rules: r };
   },
-  'add-key': (t, r) => {
+  'add-key': (t, r, now) => {
     const R = RND.pick(rowsOf(t, (S, e) => unstampedRow(e) && e.sealed === true && e.pubs.every((p) => pinf(e, p).ch === chOf(e) && pinf(e, p).elp === pinf(e, e.pubs[0]).elp)));
     if (!R) return null;
     const e = t.keys[R], id = newKey(), i0 = pinf(e, e.pubs[0]);
-    e.pubs.push(id); e.pubInfo[id] = info(i0.ch, i0.elp);
+    // (the release tool puts the new key first and writes the row's at with it; both ways here)
+    if (RND.f() < 0.5) e.pubs.unshift(id); else e.pubs.push(id);
+    e.pubInfo[id] = info(i0.ch, i0.elp);
+    if (RND.f() < 0.5) e.at = iso(now - RND.int(1, 120) * MIN);
     return { keys: t, rules: r };
   },
   'stamp': (t, r, now, how) => {
@@ -583,6 +586,7 @@ function runChain(name, start, steps) {
     if (p.landed) { head = p.commit; state = next; hist.push(next); out.landed++; } else out.refused++;
   });
   console.log('  chain ' + name + ': ' + out.landed + ' landed, ' + out.refused + ' refused (' + ((Date.now() - t0) / 1000).toFixed(1) + ' s) -- ' + out.steps.join(' '));
+  out.state = state;
   return out;
 }
 // a step from a fixed function
@@ -640,6 +644,25 @@ function fixed() {
     S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
     S('at back 7 days + stamp at push - 7 days + 1 minute', (t, r, now) => { t.keys[LIVE].at = iso(now - 7 * DAY); for (const p of t.keys[LIVE].pubs) t.keys[LIVE].pubInfo[p].retiredAt = iso(now - 7 * DAY + MIN); return { keys: t, rules: r }; }, 'digest'),
   ]);
+  // D2: the at and a retire stamp IN the window, on one row -- still not routine (only a key added takes its row's at along)
+  runChain('D2', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('at + stamp of the old live row in the window', (t, r, now) => { t.keys[LIVE].at = iso(now - HOUR); for (const p of t.keys[LIVE].pubs) t.keys[LIVE].pubInfo[p].retiredAt = iso(now - HOUR); return { keys: t, rules: r }; }, 'digest'),
+  ]);
+  // a key added with its row's at in one push == the same two changes in two pushes (both routine): every key, every
+  //   reading, every instant ends the same
+  {
+    const kAdd = newKey();
+    const addKey = (t, r) => { t.keys[LIVE].pubs.push(kAdd); t.keys[LIVE].pubInfo[kAdd] = info('ea', 8); return { keys: t, rules: r }; };
+    const moveAt = (t, r, now) => { t.keys[LIVE].at = iso(Date.parse('2026-12-01T06:00:00Z')); return { keys: t, rules: r }; };
+    const one = runChain('key-at-one-push', { keys: base }, [S('a key added and the row\'s at', (t, r, now) => moveAt(addKey(t, r).keys, r, now), 'routine')]);
+    const two = runChain('key-then-at', { keys: base }, [S('a key added', addKey, 'routine'), S('the row\'s at', moveAt, 'routine')]);
+    if (one && two) {
+      const L = linesBetween(one.state, two.state, RND);
+      if (one.state.keys !== two.state.keys || L.lines.length) bad('one push == two pushes: the ends differ -- ' + J(L.lines).slice(0, 400));
+      else console.log('  ok    a key added with its row\'s at in one push ends exactly as the two pushes do (the same table, no outcome differs)');
+    }
+  }
   // H: a log entry for the next revision, then the real tool
   runChain('H', { keys: base }, [
     S('rules set 1', act('rules-set'), 'digest'),

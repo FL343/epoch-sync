@@ -45,7 +45,8 @@
 //     change only the way the shape says (the second lock: a shape is not trusted on its own):
 //     new row (name and keys never seen, no stamp, sealed, ea keys with elp): its keys pending / rejected -> accepted or
 //       pending; its other keys pending -> rejected · key added (not the dev row; no key of the base row carries a stamp; the
-//       key never seen, no stamp, the row's ch and elp): rejected -> accepted or pending · retire stamp (only retiredAt
+//       key never seen, no stamp, the row's ch and elp; the row's at may change with it -- the only shape that may take
+//       the at along): rejected -> accepted or pending · retire stamp (only retiredAt
 //       added; the key never stamped before; push - 24 h <= stamp <= push + 1 h; the head has a successor of the key's
 //       channel: a sealed row with a larger build number, a key of that channel, no key stamped or revoked): accepted for
 //       good -> accepted until push + 6 days or later, then pending(key-retired), on its own channel at least · at changed:
@@ -714,8 +715,13 @@ function routineShapes(ctx, KA, KB, changed, mem, now, restSame) {
     const diff = new Set(Object.keys(a).concat(Object.keys(b)).filter((f) => canon(a[f]) !== canon(b[f])));
     if (diff.size === 1 && diff.has('at')) { of.set(R, { shape: 'at', keys: [] }); list.push('at ' + R); continue; }
     if (!Array.isArray(a.pubs)) return fail('a base row without pubs');
-    const added = b.pubs.slice(a.pubs.length);
-    if (b.pubs.length > a.pubs.length && canon(b.pubs.slice(0, a.pubs.length)) === canon(a.pubs) && [...diff].every((f) => f === 'pubs' || f === 'pubInfo')
+    // the keys added may stand anywhere in the list (the release tool puts the new one first; the reader tries the keys of a
+    //   row in turn and the keys differ, so their order changes no outcome), the row's own keys keep their order
+    const added = b.pubs.filter((p) => a.pubs.indexOf(p) < 0);
+    // (a key added may carry the row's at in the same push: the release tool writes both when the second package's key of a
+    //   build comes in -- 6 of the 7 key-added pushes on main; nothing reads a row's at, test/data-check.js [9] and the
+    //   verifier matrix keep that true. Only this shape: a retire stamp with an at is still not routine.)
+    if (b.pubs.length > a.pubs.length && canon(b.pubs.filter((p) => a.pubs.indexOf(p) >= 0)) === canon(a.pubs) && new Set(b.pubs).size === b.pubs.length && [...diff].every((f) => f === 'pubs' || f === 'pubInfo' || f === 'at')
       && a.pubs.every((p) => canon(inf(a, p)) === canon(inf(b, p))) && Object.keys(isObj(b.pubInfo) ? b.pubInfo : {}).every((p) => a.pubs.indexOf(p) >= 0 || added.indexOf(p) >= 0)) {   // S2 key added
       const ch0 = inf(a, a.pubs[0]).ch, elp0 = inf(a, a.pubs[0]).elp;
       if (!a.pubs.every((p) => noStamp(inf(a, p)))) return fail('a key added to a row with a stamp');

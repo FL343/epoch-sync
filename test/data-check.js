@@ -232,7 +232,14 @@ console.log('-- [4] the key table, push by push --');
   // not routine
   const dig = (label, f, re) => { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); f(t); const q = push(Rp, c2, { 'attest-keys.json': t }); T('[4] not routine (a digest): ' + label, q.tier === 'digest' && (!re || has((q.first || q.r).notes, re)), q.tier + ' ' + J((q.first || q.r).notes) + ' ' + J((q.first || q.r).errors).slice(0, 300)); return q; };
   dig('the at and a stamp of one row (D: two shapes in one row)', (t) => { t.keys['2099010101'].at = iso(NOW - 7 * DAY); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - 2 * HOUR); }, /not one of the routine shapes/);
-  dig('the at and a key added in one row (one shape per row)', (t) => { t.keys['2099010201'].at = iso(NOW - HOUR); t.keys['2099010201'].pubs.push(hx('5')); t.keys['2099010201'].pubInfo[hx('5')] = { ch: 'ea', elp: PP.ELP.VER }; }, /not one of the routine shapes/);
+  dig('the at and a retire stamp in the window of one row (only a key added takes the at along)', (t) => { t.keys['2099010101'].at = iso(NOW - HOUR); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }, /not one of the routine shapes/);
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); t.keys['2099010201'].at = iso(NOW - HOUR); t.keys['2099010201'].pubs.push(hx('5')); t.keys['2099010201'].pubInfo[hx('5')] = { ch: 'ea', elp: PP.ELP.VER };
+    const q = push(Rp, c2, { 'attest-keys.json': t });
+    T('[4] routine: a key added with the row\'s at changed in the same push (the release tool writes both; the only shape that takes the at along)', q.tier === 'routine' && has(q.r.notes, /routine: key added 2099010201$/), J(q.r.notes) + J(q.r.errors).slice(0, 300)); }
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); t.keys['2099010201'].at = iso(NOW - HOUR); t.keys['2099010201'].pubs.unshift(hx('5')); t.keys['2099010201'].pubInfo[hx('5')] = { ch: 'ea', elp: PP.ELP.VER };
+    const q = push(Rp, c2, { 'attest-keys.json': t });
+    T('[4] routine: the key added first in the list, as the release tool writes it (with the at)', q.tier === 'routine' && has(q.r.notes, /routine: key added 2099010201$/), J(q.r.notes) + J(q.r.errors).slice(0, 300)); }
+  dig('a key added and the row\'s own keys put in another order', (t) => { const p = t.keys['2099010201'].pubs; t.keys['2099010201'].pubs = [p[2], hx('5'), p[0], p[1]]; t.keys['2099010201'].pubInfo[hx('5')] = { ch: 'ea', elp: PP.ELP.VER }; }, /not one of the routine shapes/);
   dig('a stamp on the newest row (no successor in the head)', (t) => { for (const k of ['1', '2', '3']) t.keys['2099010201'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }, /no successor/);
   dig('a stamp whose only successor carries a revoke', (t) => { t.keys['2099010201'].pubInfo[hx('1')].revokedAt = iso(NOW + 30 * DAY); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }, /not one of the routine shapes|no successor/);
   dig('a stamp and a revoke on the same key', (t) => { t.keys['2099010101'].pubInfo[hx('d')].retiredAt = iso(NOW - HOUR); t.keys['2099010101'].pubInfo[hx('d')].revokedAt = iso(NOW + DAY); }, /not only a retire stamp/);
@@ -675,6 +682,8 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
       (M) => lands(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099010101'].pubs = [hx('d')]; delete t.keys['2099010101'].pubInfo[hx('e')]; }) })],
     ['a stamp needs no successor', "if (!succ) return fail(", "if (false) return fail(",
       (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }) })],
+    ['any shape may take the at along (a retire stamp with its row\'s at)', "if (diff.size === 1 && diff.has('pubInfo') && isObj(a.pubInfo)", "if ([...diff].every((f) => f === 'pubInfo' || f === 'at') && diff.has('pubInfo') && isObj(a.pubInfo)",
+      (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099020101'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER } } }; t.keys['2099010101'].at = iso(NOW - HOUR); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }) })],
     // (a shape mutant alone is caught by the second lock -- the outcome is not the shape's -- so these two also take the lock off)
     ['an at with another change in one row is "at" (and the second lock off)', "if (diff.size === 1 && diff.has('at')) {", "if (diff.has('at')) {",
       (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099020101'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER } } }; t.keys['2099010101'].at = iso(NOW - 7 * DAY); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - 7 * DAY + MIN); }) }),
