@@ -96,12 +96,13 @@ console.log('-- [2] the self-check of the key table --');
   bad('a typo\'d row field', (t) => { t.keys['2026112201'].pub = []; }, /unknown field "pub"/);
   bad('an unknown top-level field', (t) => { t.extra = 1; }, /unknown top-level field/);
   bad('v not 1', (t) => { t.v = 2; }, /v is 2/);
-  bad('a key in two rows', (t) => { t.keys['2026112201'].pubs.push(hx('d')); t.keys['2026112201'].pubInfo[hx('d')] = { ch: 'ea', elp: 7 }; }, /in row .* as well/);
+  bad('a key in two rows (both rows named, each once)', (t) => { t.keys['2026112201'].pubs.push(hx('d')); t.keys['2026112201'].pubInfo[hx('d')] = { ch: 'ea', elp: 7 }; }, /key d{8} is in two rows, 2026112201 and 2099010101$/);
+  bad('keepUntil without retiredAt (it only ever extends a retire stamp: alone it would ride a later routine stamp)', (t) => { info(t, '2099010101', 'd').keepUntil = '2999-01-01T00:00:00Z'; }, /key d{8}: keepUntil without retiredAt/);
   bad('no dev row', (t) => delete t.keys.dev, /dev row must be there/);
   bad('the dev row sealed', (t) => { t.keys.dev.sealed = true; }, /dev row must be there/);
   bad('a time without its zone', (t) => { info(t, '2026111801', 'b').retiredAt = '2026-11-21T00:00:00'; }, /not a time written/);
   bad('an all-0 key', (t) => { t.keys['2099020101'] = { pubs: [hx('0')], sealed: true, pubInfo: { [hx('0')]: { ch: 'ea', elp: PP.ELP.VER } } }; }, /all 0 \/ all f \/ the dev key/);
-  bad('the dev key in a build row', (t) => { t.keys['2099020101'] = { pubs: [hx('9')], sealed: true, pubInfo: { [hx('9')]: { ch: 'ea', elp: PP.ELP.VER } } }; }, /all 0 \/ all f \/ the dev key|in row dev as well/);
+  bad('the dev key in a build row', (t) => { t.keys['2099020101'] = { pubs: [hx('9')], sealed: true, pubInfo: { [hx('9')]: { ch: 'ea', elp: PP.ELP.VER } } }; }, /all 0 \/ all f \/ the dev key|in two rows, dev and/);
   bad('a pub in capitals', (t) => { t.keys['2026112201'].pubs = [hx('C')]; t.keys['2026112201'].pubInfo = { [hx('C')]: { ch: 'ea', elp: 7 } }; }, /not 64 lowercase hex/);
   bad('a pub with 0x', (t) => { t.keys['2026112201'].pubs = ['0x' + hx('c')]; }, /not 64 lowercase hex/);
   bad('a pub with a tail', (t) => { t.keys['2026112201'].pubs = [hx('c') + 'ab']; }, /not 64 lowercase hex/);
@@ -119,7 +120,7 @@ console.log('-- [2] the self-check of the key table --');
     const f = DC.keysAbs(t, ctx);
     const u = (re) => J((f.find((x) => re.test(x.msg)) || {}).units);
     T('[2] the parts: a row\'s own finding = that row; a key in two rows = both rows; a top-level field = the top',
-      u(/sealed must be/) === J(['row:2026112201']) && u(/as well/) === J(['row:2099010101', 'row:2026112201']) && u(/top-level/) === J(['top']), J(f)); }
+      u(/sealed must be/) === J(['row:2026112201']) && u(/in two rows/) === J(['row:2099010101', 'row:2026112201']) && u(/top-level/) === J(['top']), J(f)); }
   { const t = table(); t.keys['2099020101'] = { pubs: [hx('9')], sealed: true, pubInfo: { [hx('9')]: { ch: 'ea', elp: PP.ELP.VER } } };
     const f = DC.keysAbs(t, ctx).find((x) => /the dev key/.test(x.msg));
     T('[2] the dev key in a build row belongs to that row and to the dev row', !!f && J(f.units) === J(['row:2099020101', 'row:dev']), J(f)); }
@@ -244,20 +245,19 @@ console.log('-- [4] the key table, push by push --');
   dig('a stamp whose only successor carries a revoke', (t) => { t.keys['2099010201'].pubInfo[hx('1')].revokedAt = iso(NOW + 30 * DAY); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }, /not one of the routine shapes|no successor/);
   dig('a stamp and a revoke on the same key', (t) => { t.keys['2099010101'].pubInfo[hx('d')].retiredAt = iso(NOW - HOUR); t.keys['2099010101'].pubInfo[hx('d')].revokedAt = iso(NOW + DAY); }, /not only a retire stamp/);
   dig('a stamp and a relabel of the other key', (t) => { t.keys['2099010101'].pubInfo[hx('d')].retiredAt = iso(NOW - HOUR); t.keys['2099010101'].pubInfo[hx('e')].ch = 'demo'; delete t.keys['2099010101'].pubInfo[hx('e')].elp; }, /not only a retire stamp/);
-  dig('a relabel (ea -> demo)', (t) => { t.keys['2026112201'].pubInfo[hx('c')] = { ch: 'demo' }; });
-  dig('the rules version of a key (elp)', (t) => { t.keys['2099010101'].pubInfo[hx('d')].elp = 7; });
   dig('a new key that carries a revoke', (t) => { t.keys['2099010401'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER, revokedAt: iso(NOW + 9 * DAY) } } }; }, /carries a stamp/);
-  dig('a new key that carries keepUntil', (t) => { t.keys['2099010401'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER, keepUntil: iso(NOW + 9 * DAY) } } }; }, /carries a stamp/);
-  dig('a key added to a row with a stamp', (t) => { t.keys['2026111801'].pubs.push(hx('4')); t.keys['2026111801'].pubInfo[hx('4')] = { ch: 'ea' }; }, /row with a stamp/);
+  dig('a key added to a row with a stamp',(t) => { t.keys['2026111801'].pubs.push(hx('4')); t.keys['2026111801'].pubInfo[hx('4')] = { ch: 'ea' }; }, /row with a stamp/);
   dig('a key added to a row with a revoke', (t) => { t.keys['2026100101'].pubs.push(hx('4')); t.keys['2026100101'].pubInfo[hx('4')] = { ch: 'demo' }; }, /row with a stamp/);
   dig('a key added with another channel than its row', (t) => { t.keys['2099010201'].pubs.push(hx('4')); t.keys['2099010201'].pubInfo[hx('4')] = { ch: 'demo' }; }, /another ch \/ elp/);
   dig('a key added with another elp than its row', (t) => { t.keys['2099010201'].pubs.push(hx('4')); t.keys['2099010201'].pubInfo[hx('4')] = { ch: 'ea', elp: 7 }; }, /another ch \/ elp/);
   dig('a key added to the dev row', (t) => { t.keys.dev.pubs.push(hx('4')); }, /the dev row/);
   dig('a new ea row without elp (a build before 2026112202: the self-check takes it, the routine does not)', (t) => { t.keys['2026112103'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea' } } }; }, /without elp/);
   dig('keepUntil on a stamped key', (t) => { t.keys['2026111801'].pubInfo[hx('b')].keepUntil = iso(NOW + 9 * DAY); });
-  const pd = dig('a whole row without a stamp removed (it may be live)', (t) => { delete t.keys['2026112201']; }, /a row removed/);
-  T('[4] ... the screen marks it (not in the digest)', has(pd.first.relative, /^!! row 2026112201 removed and none of its keys carries a retire stamp/), J(pd.first.relative));
-  dig('a key added that carries keepUntil (a stamp the reader does not act on alone)', (t) => { t.keys['2099010201'].pubs.push(hx('4')); t.keys['2099010201'].pubInfo[hx('4')] = { ch: 'ea', elp: PP.ELP.VER, keepUntil: iso(NOW + 9 * DAY) }; }, /carries a stamp/);
+  { const q = dig('a relabel (the screen: !! for what is worse right now)', (t) => { t.keys['2026112201'].pubInfo[hx('c')] = { ch: 'demo' }; });
+    T('[4] ... the screen names the cell that is worse right now: "!! key 2026112201 cccccccc ea: accept(sealed,elp7) => pending(key-channel) right now"', has(q.first.relative, /^!! key 2026112201 c{8} ea: accept\(sealed,elp7\) => pending\(key-channel\) right now$/), J(q.first.relative)); }
+  { const q = dig('the rules version of a key (the screen: !! for another elp right now)', (t) => { t.keys['2099010101'].pubInfo[hx('d')].elp = 7; });
+    T('[4] ... "!! key 2099010101 dddddddd ea,unbound: accept(sealed,elp8) => accept(sealed,elp7) right now"', has(q.first.relative, new RegExp('^!! key 2099010101 d{8} ea,unbound: accept\\(sealed,elp' + PP.ELP.VER + '\\) => accept\\(sealed,elp7\\) right now$')), J(q.first.relative)); }
+  { const q = dig('a stamp of the live row whose only successor is of another channel', (t) => { t.keys['2099010301'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'demo' } } }; for (const k of ['1', '2', '3']) t.keys['2099010201'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }, /no successor of channel ea/); }
   { // a key added to a row whose keys differ in their channel (a row that came in that way), the new key like the first one
     Rp.g('reset', '-q', '--hard', c2); const tm = clone(t2); tm.keys['2099010801'] = { pubs: [hx('1').slice(0, 62) + '88', hx('2').slice(0, 62) + '88'], sealed: true, pubInfo: { [hx('1').slice(0, 62) + '88']: { ch: 'ea', elp: PP.ELP.VER }, [hx('2').slice(0, 62) + '88']: { ch: 'demo' } } };
     const cm = Rp.commit({ 'attest-keys.json': tm }, 'a mixed row (not checked)');
@@ -269,21 +269,30 @@ console.log('-- [4] the key table, push by push --');
     const cs1 = Rp.commit({ 'attest-keys.json': s1 }, 'stamped (not checked)'); const s2 = clone(t2); const cs2 = Rp.commit({ 'attest-keys.json': s2 }, 'stamp taken off (not checked)');
     const s3 = clone(t2); s3.keys['2099010101'].pubInfo[hx('d')].retiredAt = iso(NOW - HOUR);
     const q = push(Rp, cs2, { 'attest-keys.json': s3 });
-    T('[4] not routine (a digest): a retire stamp on a key stamped before (the history remembers it)', q.tier === 'digest' && has(q.first.notes, /was stamped before/) && !!cs1, J(q.first && q.first.notes)); }
+    T('[4] not routine (a digest): a retire stamp on a key stamped before (the history remembers it)', q.tier === 'digest' && has(q.first.notes, /was stamped in this row before/) && !!cs1, J(q.first && q.first.notes)); }
   { // a retire stamp on a key whose revoke is in force: the stamp changes nothing -- not the routine outcome
     Rp.g('reset', '-q', '--hard', c2); const r1 = clone(t2); r1.keys['2099010101'].pubInfo[hx('e')].revokedAt = iso(NOW - DAY);
     const cr = Rp.commit({ 'attest-keys.json': r1 }, 'revoked (not checked)'); const r2 = clone(r1); r2.keys['2099010101'].pubInfo[hx('e')].retiredAt = iso(NOW - HOUR);
     const q = push(Rp, cr, { 'attest-keys.json': r2 });
-    T('[4] not routine (a digest): a retire stamp that does not retire its key on its channel (the key is revoked already)', q.tier === 'digest' && has(q.first.notes, /does not retire it on its channel ea/), J(q.first && q.first.notes)); }
+    // (a revoked key carries more than ch / elp: the shape refuses it before the second lock would -- that the stamp retires
+    //   nothing on its channel is the lock's own reason, kept below in the unit of the lock)
+    T('[4] not routine (a digest): a retire stamp on a key whose revoke is in force (the stamp would retire nothing on its channel)', q.tier === 'digest' && has(q.first.notes, /the base carries revokedAt/), J(q.first && q.first.notes)); }
   // never
   const nev = (label, f, re, base, now) => { const b = base || c2; Rp.g('reset', '-q', '--hard', b); const t = JSON.parse(Rp.g('show', b + ':attest-keys.json')); f(t); const q = push(Rp, b, { 'attest-keys.json': t }, 'never', now); T('[4] never: ' + label, q.tier === 'never' && !q.first && has(q.r.errors, re) && q.r.errors.indexOf(DC.NEVER_NOTE) >= 0 && !q.r.needs.length, q.tier + ' ' + J(q.r.errors).slice(0, 400)); return q; };
-  nev('a key that went live (a retire stamp) dropped', (t) => { delete t.keys['2026111801']; }, /went live \(a retire stamp in history\) and leaves its row/);
+  nev('a row that went live (a retire stamp) dropped', (t) => { delete t.keys['2026111801']; }, /^attest-keys\.json 2026111801: the row is removed -- rows and keys only come in/);
+  nev('a whole row with no stamp dropped (rows only come in: its records would wait unanswered past the chain wait)', (t) => { delete t.keys['2026112201']; }, /^attest-keys\.json 2026112201: the row is removed/);
+  nev('a new key that carries keepUntil without retiredAt (the self-check)', (t) => { t.keys['2099010401'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER, keepUntil: iso(NOW + 9 * DAY) } } }; }, /keepUntil without retiredAt/);
+  nev('a key added that carries keepUntil without retiredAt', (t) => { t.keys['2099010201'].pubs.push(hx('4')); t.keys['2099010201'].pubInfo[hx('4')] = { ch: 'ea', elp: PP.ELP.VER, keepUntil: iso(NOW + 9 * DAY) }; }, /keepUntil without retiredAt/);
+  nev('r5 C1-2: keepUntil 2999 on live keys with no retire stamp (alone it does nothing; a later routine stamp would take it along)', (t) => { for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].keepUntil = '2999-01-01T00:00:00Z'; }, /keepUntil without retiredAt/);
+  nev('the dev key out of the dev row: the row keeps it, and on the test board its records would be rejected', (t) => { t.keys.dev.pubs = [hx('8')]; }, /dev key 9{8}: leaves its row/);
+  { const q = nev('... (both findings named)', (t) => { t.keys.dev.pubs = [hx('8')]; }, /dev key 9{8} \w+: accept\(unsealed,elp\d+\) -> reject\(bad-sig\) on the test board/); void q; }
   // A: the stamp taken off first (a digest), then the key dropped: the history still knows it went live
   Rp.g('reset', '-q', '--hard', c2);
   const ta = clone(t2); delete ta.keys['2026111801'].pubInfo[hx('b')].retiredAt; delete ta.keys['2026111801'].pubInfo[hx('b')].keepUntil;
   const pa = push(Rp, c2, { 'attest-keys.json': ta }, 'unstamp');
   T('[4] A step 1: the stamp of a key that went live taken off -> a digest (lands with the person\'s yes)', pa.tier === 'digest', J(pa.r.errors));
-  nev('A step 2: then that key dropped (the history remembers the stamp)', (t) => { delete t.keys['2026111801']; }, /went live \(a retire stamp in history\)/, pa.c);
+  nev('A step 2: then that key dropped (the history remembers the stamp)', (t) => { t.keys['2026111801'].pubs = [hx('3').slice(0, 62) + '77']; t.keys['2026111801'].pubInfo = { [hx('3').slice(0, 62) + '77']: { ch: 'ea' } }; }, /2026111801 key b{8}: leaves its row \(it went live: a retire stamp in history\)/, pa.c);
+  nev('A step 2, the whole row: then that row dropped', (t) => { delete t.keys['2026111801']; }, /2026111801: the row is removed/, pa.c);
   nev('B: one key of a row that stays dropped (its records would be rejected)', (t) => { t.keys['2099010101'].pubs = [hx('d')]; delete t.keys['2099010101'].pubInfo[hx('e')]; }, /reject\(bad-sig\) on the (production|test) board.*revoked \(and the right one added\)/);
   Rp.g('reset', '-q', '--hard', c2);
   { const t = clone(t2); t.keys['2099010101'].pubInfo[hx('e')].revokedAt = iso(NOW); t.keys['2099010101'].pubs.push(hx('6')); t.keys['2099010101'].pubInfo[hx('6')] = { ch: 'ea', elp: PP.ELP.VER };
@@ -296,7 +305,7 @@ console.log('-- [4] the key table, push by push --');
   const cc = push(Rp, c2, { 'attest-keys.json': tc }).c;
   nev('C: a revoke in force moved later', (t) => { t.keys['2099010101'].pubInfo[hx('e')].revokedAt = '2999-01-01T00:00:00Z'; }, /revoke in force .* moved later or taken off/, cc);
   nev('a revoke in force taken off', (t) => { delete t.keys['2099010101'].pubInfo[hx('e')].revokedAt; }, /revoke in force/, cc);
-  nev('a key whose revoke is in force dropped', (t) => { t.keys['2099010101'].pubs = [hx('d')]; delete t.keys['2099010101'].pubInfo[hx('e')]; }, /is revoked and leaves its row/, cc);
+  nev('a key whose revoke is in force dropped', (t) => { t.keys['2099010101'].pubs = [hx('d')]; delete t.keys['2099010101'].pubInfo[hx('e')]; }, /key e{8}: leaves its row/, cc);
   Rp.g('reset', '-q', '--hard', cc);
   { const t = JSON.parse(Rp.g('show', cc + ':attest-keys.json')); t.keys['2099010101'].pubInfo[hx('e')].revokedAt = iso(NOW - 2 * DAY);
     T('[4] a revoke in force moved earlier -> a digest', push(Rp, cc, { 'attest-keys.json': t }).tier === 'digest'); }
@@ -331,9 +340,14 @@ console.log('-- [4] the key table, push by push --');
     T('[4] the base moved (someone pushed in between): the old approval is stale', has(Rp.chk(cm, c).errors, /approves no change/)); }
   { Rp.g('reset', '-q', '--hard', c2); const c = Rp.commit({ 'attest-keys.json': J(td) }, 'the same table written on one line');
     T('[4] the digest binds the bytes (the same effect written another way: another digest)', Rp.chk(c2, c).digest !== rd.digest && Rp.chk(c2, c).effects.join() === rd.effects.join()); }
-  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); t.keys['2099010201'].pubInfo[hx('1')].keepUntil = iso(NOW + DAY);
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); t.keys['2026100101'].pubInfo[hx('a')].keepUntil = '2026-10-03T00:00:00.000Z';
     const r = Rp.chk(c2, Rp.commit({ 'attest-keys.json': t }, 'no effect'));
-    T('[4] a change the reader does not act on (keepUntil without a stamp): a digest with no key line, the raw path named', r.tier === 'digest' && r.effects.length === 0 && has(r.rawPaths, /keys\.2099010201\.pubInfo\./), J(r)); }
+    T('[4] a change the reader does not act on (a keepUntil before its stamp\'s grace ends): a digest with no key line; the raw change with its values',
+      r.tier === 'digest' && r.effects.length === 0 && J(r.rawPaths) === J(['attest-keys.json keys.2026100101.pubInfo.aaaaaaaa.keepUntil: (none) -> "2026-10-03T00:00:00.000Z"']), J(r)); }
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); t.keys['2099010201'].pubs.reverse(); t.keys['2026112201'].at = '2099-02-02T00:00:00.000Z'; t.keys.dev.pubs.push(hx('8'));
+    const r = Rp.chk(c2, Rp.commit({ 'attest-keys.json': t }, 'raw'));
+    T('[4] the raw changes: a list by its entries (or its order), a field with its before -> after',
+      J(r.rawPaths) === J(['attest-keys.json keys.2026112201.at: "2026-11-22T00:00:00.000Z" -> "2099-02-02T00:00:00.000Z"', 'attest-keys.json keys.2099010201.pubs: order ' + J([hx('1'), hx('2'), hx('3')]) + ' -> ' + J([hx('3'), hx('2'), hx('1')]), 'attest-keys.json keys.dev.pubs: + "' + hx('8') + '"']), J(r.rawPaths)); }
   { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - 7 * DAY + 2 * MIN); t.keys['2099010101'].at = iso(NOW - 7 * DAY);
     const r = Rp.chk(c2, Rp.commit({ 'attest-keys.json': t }, 'D'));
     T('[4] D on the screen: "!! ... pending(key-retired) starts in 3 min" (not in the digest)', r.tier === 'digest' && has(r.relative, /^!! key 2099010101 \w{8} ea: pending\(key-retired\) starts in 3 min$/) && !has(r.effects, /starts in/), J(r.relative)); }
@@ -367,22 +381,107 @@ console.log('-- [4] the key table, push by push --');
     const t4 = clone(t); t4.keys['2026111801'] = t2.keys['2026111801'];
     T('[4] ... the way out (the key back with its stamp) -> a digest', push(Rp, cx, { 'attest-keys.json': t4 }).tier === 'digest'); }
   Rp.g('reset', '-q', '--hard', c2);
-  { const t = clone(t2); delete t.keys['2099010201']; const cz = push(Rp, c2, { 'attest-keys.json': t }).c;   // (a row without a stamp dropped: a digest)
+  { const t = clone(t2); delete t.keys['2099010201']; const cz = Rp.commit({ 'attest-keys.json': t }, 'came in past the check: a row dropped');
+    // r5 C1-1: the name registered again with other keys -- the dropped row's keys are its history: their records (waiting,
+    //   pending(unknown-key)) would now be rejected and flagged
     const t5 = JSON.parse(Rp.g('show', cz + ':attest-keys.json')); t5.keys['2099010201'] = { pubs: [hx('8')], sealed: true, pubInfo: { [hx('8')]: { ch: 'ea', elp: PP.ELP.VER } } };
     const q5 = push(Rp, cz, { 'attest-keys.json': t5 });
-    T('[4] not routine: a row name used before (dropped, then a row of that name again)', q5.tier === 'digest' && has(q5.first.notes, /a row name seen before/), J(q5.first && q5.first.notes));
+    T('[4] never (r5 C1-1): a row dropped past the check, its name again with other keys -- the old keys\' waiting records rejected (the history keys of the row are its cells)',
+      q5.tier === 'never' && has(q5.r.errors, /^attest-keys\.json 2099010201 key 1{8} \(was in this row\) ea: pending\(unknown-key\) -> reject\(bad-sig\)/) && has(q5.r.effects, /^key 2099010201 1{64} \(was in this row\) /), J(q5.r.errors).slice(0, 500));
+    Rp.g('reset', '-q', '--hard', cz);
+    const t7 = JSON.parse(Rp.g('show', cz + ':attest-keys.json')); t7.keys['2099010201'] = t2.keys['2099010201'];
+    const q7 = push(Rp, cz, { 'attest-keys.json': t7 });
+    T('[4] ... the way out: the row back as it was -> a digest (a row name seen before)', q7.tier === 'digest' && has(q7.first.notes, /a row name seen before|seen before/), J(q7.first && q7.first.notes));
     Rp.g('reset', '-q', '--hard', cz);
     const t6 = JSON.parse(Rp.g('show', cz + ':attest-keys.json')); t6.keys['2099010701'] = { pubs: [hx('1')], sealed: true, pubInfo: { [hx('1')]: { ch: 'ea', elp: PP.ELP.VER } } };
     const q6 = push(Rp, cz, { 'attest-keys.json': t6 });
     T('[4] not routine: a new row with a key seen before (in the dropped row)', q6.tier === 'digest' && has(q6.first.notes, /seen before/), J(q6.first && q6.first.notes)); }
-  // the second lock (unit): a shape whose outcome is not the shape's
-  { const a = { pubs: [hx('d')], sealed: true, pubInfo: { [hx('d')]: { ch: 'ea', elp: 8 } } }, b = clone(a); b.pubInfo[hx('d')].retiredAt = iso(NOW - 7 * DAY + MIN);
-    const cells = DC.rowCells(A, '2099010101', a, b);
-    const why = DC.effectLock(cells, new Map([['2099010101', { shape: 'retire stamp', keys: [DC.identOf(hx('d'))], ch: ['ea'] }]]), {}, NOW);
-    T('[4] the second lock: a retire stamp whose key is held within 6 days of the push is not the routine outcome', why.length > 0, J(why));
-    const b2 = clone(a); b2.pubInfo[hx('d')].retiredAt = iso(NOW);
-    T('[4] the second lock: the routine retire passes it', DC.effectLock(DC.rowCells(A, '2099010101', a, b2), new Map([['2099010101', { shape: 'retire stamp', keys: [DC.identOf(hx('d'))], ch: ['ea'] }]]), {}, NOW).length === 0);
-    T('[4] the second lock: a row with no shape that changes an outcome', DC.effectLock(cells, new Map(), {}, NOW).length > 0); }
+  // a row name seen before, of a row that had no key (it came in past the check as no row, and went as a repair)
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); t.keys['2099030101'] = { sealed: true }; const cy = Rp.commit({ 'attest-keys.json': t }, 'came in past the check: no pubs');
+    const q = push(Rp, cy, { 'attest-keys.json': t2 });
+    T('[4] r5 C7-1: a row with no pubs taken out -> a digest with the repair line, no crash', q.tier === 'digest' && has(q.first.effects, /^repair: base row 2099030101 fails the self-check \(pubs must be a non-empty list\) -- taken out$/), J(q.first && q.first.effects) + J(q.r.errors).slice(0, 300));
+    const t8 = clone(t2); t8.keys['2099030101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } };
+    const q8 = push(Rp, q.c, { 'attest-keys.json': t8 });
+    T('[4] not routine: then a row of that name, with a key never seen -> a digest (a row name seen before)', q8.tier === 'digest' && has(q8.first.notes, /a row name seen before/), J(q8.first && q8.first.notes)); }
+  // r5 P2-1: one key in two rows (came in past the check) -- the later copy goes as a repair; its own row keeps it
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); t.keys['2099010101'].pubs.push(hx('c')); t.keys['2099010101'].pubInfo[hx('c')] = { ch: 'ea', elp: PP.ELP.VER };
+    const cw = Rp.commit({ 'attest-keys.json': t }, 'came in past the check: c copied into 2099010101');
+    const own = clone(t); own.keys['2026112201'].pubs = []; own.keys['2026112201'].pubs = [hx('4')]; own.keys['2026112201'].pubInfo = { [hx('4')]: { ch: 'ea', elp: 7 } };
+    const qo = push(Rp, cw, { 'attest-keys.json': own });
+    T('[4] r5 P2-1: the key out of its own row (the earlier one) -> never', qo.tier === 'never' && has(qo.r.errors, /2026112201 key c{8}: leaves its row/), J(qo.r.errors).slice(0, 300));
+    Rp.g('reset', '-q', '--hard', cw);
+    const q = push(Rp, cw, { 'attest-keys.json': t2 });
+    T('[4] r5 P2-1: the later copy out -> a digest: a repair line naming the two rows once each, the copy\'s cell not "a new rejection"',
+      q.tier === 'digest' && has(q.first.effects, /^repair: key c{8} out of row 2099010101 \(a copy: the key is 2026112201's, and stays there\)$/) && has(q.first.effects, /^repair: base row 2099010101 fails the self-check \(key c{8} is in two rows, 2026112201 and 2099010101\)$/), J(q.first && q.first.effects));
+    const ts = clone(t2); ts.keys['2099010801'] = { pubs: [hx('6')], sealed: true, pubInfo: { [hx('6')]: { ch: 'ea', elp: PP.ELP.VER } } }; for (const k of ['d', 'e']) ts.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR);
+    const q2 = push(Rp, q.c, { 'attest-keys.json': ts });
+    T('[4] ... then the next release stamps the row the copy was in: routine', q2.tier === 'routine', J(q2.r.notes) + J(q2.r.errors).slice(0, 300)); }
+  // a key moved past the check (into another row; into the dev row): back home in one push
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); t.keys['2099010101'].pubs = [hx('d')]; delete t.keys['2099010101'].pubInfo[hx('e')]; t.keys.dev.pubs.push(hx('e'));
+    const cm = Rp.commit({ 'attest-keys.json': t }, 'came in past the check: e moved into the dev row');
+    const q = push(Rp, cm, { 'attest-keys.json': t2 });
+    T('[4] a key moved into the dev row past the check, back home -> a digest (the dev row\'s copy is not its home)', q.tier === 'digest' && has(q.first.effects, /^repair: key e{8} out of row dev \(a copy: the key is 2099010101's, and stays there\)$/), J(q.first && q.first.effects) + J(q.r.errors).slice(0, 300));
+    Rp.g('reset', '-q', '--hard', cm);
+    const tc = clone(t); tc.keys.dev.pubs.push(hx('c'));
+    const cc0 = Rp.commit({ 'attest-keys.json': tc }, 'came in past the check: c copied into the dev row');
+    const tc2 = clone(tc); tc2.keys['2026112201'].pubs = [hx('4')]; tc2.keys['2026112201'].pubInfo = { [hx('4')]: { ch: 'ea', elp: 7 } };
+    const q3 = push(Rp, cc0, { 'attest-keys.json': tc2 });
+    T('[4] a package key copied into the dev row is still a package key: its own row keeps it (not "the dev key out of a build row")', q3.tier === 'never' && has(q3.r.errors, /2026112201 key c{8}: leaves its row/), J(q3.r.errors).slice(0, 300) + J(q3.first && q3.first.effects)); }
+  // r5 C1-2 past the check: a latent keepUntil on a live key, then the stamp -> not routine (a digest: the screen shows 2999)
+  { Rp.g('reset', '-q', '--hard', c2); const t = clone(t2); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].keepUntil = '2999-01-01T00:00:00Z';
+    const ck = Rp.commit({ 'attest-keys.json': t }, 'came in past the check: keepUntil 2999');
+    const ts = clone(t); for (const k of ['d', 'e']) ts.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR);
+    const q = push(Rp, ck, { 'attest-keys.json': ts });
+    T('[4] r5 C1-2 past the check: a stamp on keys that carry keepUntil -> a digest (not routine), its lines show the stamp ends in 2999',
+      q.tier === 'digest' && has(q.first.effects, /from 2999-01-01T00:00:00\.001Z pending\(key-retired\)$/), J(q.first && q.first.notes) + J(q.first && q.first.effects).slice(0, 300)); }
+  // the second lock (unit): the outcomes of the head = those of the base with only the shape's change, and that change routine
+  { const R = '2099010101', a = { pubs: [hx('d')], sealed: true, pubInfo: { [hx('d')]: { ch: 'ea', elp: 8 } } };
+    const st = (rt, more) => { const b = clone(a); Object.assign(b.pubInfo[hx('d')], { retiredAt: iso(rt) }, more || {}); return b; };
+    const of = (ref, rt) => new Map([[R, { shape: 'retire stamp', keys: [DC.identOf(hx('d'))], stamped: [{ id: DC.identOf(hx('d')), rt, ch: 'ea' }], ref }]]);
+    const lock = (b, ref, rt) => DC.effectLock(A, [], of(ref, rt), { [R]: a }, { [R]: b }, NOW, new Map());
+    const b1 = st(NOW - 7 * DAY + MIN);
+    T('[4] the second lock: a retire stamp whose key is held within 6 days of the push is not the routine outcome', lock(b1, b1, NOW - 7 * DAY + MIN).length > 0, J(lock(b1, b1, NOW - 7 * DAY + MIN)));
+    const b2 = st(NOW);
+    T('[4] the second lock: the routine retire passes it (accepted exactly until stamp + grace, then held)', lock(b2, b2, NOW).length === 0, J(lock(b2, b2, NOW)));
+    const b3 = st(NOW, { keepUntil: '2999-01-01T00:00:00Z' });
+    T('[4] the second lock: equality, not a lower bound -- a head that holds the key later than the base with only the stamp (r5 C1-2) is not routine', lock(b3, b2, NOW).length > 0 && /the base with only the retire stamp gives/.test(lock(b3, b2, NOW).join()), J(lock(b3, b2, NOW)));
+    { const ad = { pubs: [hx('d')], sealed: true, pubInfo: { [hx('d')]: { ch: 'demo' } } }, bd = clone(ad); bd.pubInfo[hx('d')].retiredAt = iso(NOW);
+      const w = DC.effectLock(A, [], new Map([[R, { shape: 'retire stamp', keys: [DC.identOf(hx('d'))], stamped: [{ id: DC.identOf(hx('d')), rt: NOW, ch: 'ea' }], ref: bd }]]), { [R]: ad }, { [R]: bd }, NOW, new Map());
+      T('[4] the second lock: a stamp that does not retire its key on its own channel is not routine', /does not retire it on its channel ea/.test(w.join()), J(w)); }
+    T('[4] the second lock: the history keys of the row are in it too',DC.effectLock(A, [], new Map([[R, { shape: 'at', keys: [], ref: a }]]), { [R]: a }, { [R]: a }, NOW, new Map([[R, [DC.identOf(hx('e'))]]])).length === 0); }
+  // r5 C7-1, after a change past the check: no base that parses makes the tool throw (a throw is "could not check": the gate
+  //   refuses the push), whatever the next push is; and each such base has a way out that lands (the row back as it was, or
+  //   the row that is not a row taken out)
+  { const shapes = [null, [], 'x', 7, true, {}, { pubs: null, sealed: true }, { pubs: 'x', sealed: true }, { pubs: [7], sealed: true }, { pubs: [null], sealed: true },
+      { pubs: [hx('c')], sealed: true, pubInfo: 'x' }, { pubs: [hx('c')], sealed: true, pubInfo: { [hx('c')]: null } }, { pubs: [hx('c')], sealed: true, pubInfo: { [hx('c')]: 'x' } },
+      { pubs: [hx('c')], sealed: 'x', at: 5, pubInfo: { [hx('c')]: { ch: ['ea'], elp: {}, retiredAt: 7, keepUntil: null, revokedAt: [] } } }];
+    const thrown = [], stuck = [];
+    let n = 0;
+    for (const R of ['2026112201', '2099040101']) for (const v of shapes) {
+      Rp.g('reset', '-q', '--hard', c2);
+      const bad = clone(t2); bad.keys[R] = clone(v);
+      const cb = Rp.commit({ 'attest-keys.json': bad }, 'came in past the check');
+      const heads = [
+        ['the way out', R in t2.keys ? clone(t2) : (() => { const x = clone(bad); delete x.keys[R]; return x; })()],
+        ['an unrelated new row', (() => { const x = clone(bad); x.keys['2099050101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; return x; })()],
+        ['the row taken out', (() => { const x = clone(bad); delete x.keys[R]; return x; })()],
+        ['a stamp elsewhere', (() => { const x = clone(bad); for (const k of ['d', 'e']) x.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); return x; })()]];
+      let out = false;
+      for (const [name, h] of heads) {
+        n++;
+        Rp.g('reset', '-q', '--hard', cb);
+        let q = null;
+        try { q = push(Rp, cb, { 'attest-keys.json': h }); } catch (e) { thrown.push(R + ' ' + J(v) + ' / ' + name + ': ' + String(e.message).split('\n')[0]); continue; }
+        if (name === 'the way out' && q.tier !== 'never') out = true;
+      }
+      // the same shape as a head (the base sound): checked, not thrown
+      Rp.g('reset', '-q', '--hard', c2);
+      n++;
+      try { const r = Rp.chk(c2, Rp.commit({ 'attest-keys.json': bad }, 'a head with it')); if (r.tier !== 'never') stuck.push(R + ' ' + J(v) + ' as a head: ' + r.tier); } catch (e) { thrown.push(R + ' ' + J(v) + ' as a head: ' + String(e.message).split('\n')[0]); }
+      if (!out) stuck.push(R + ' ' + J(v) + ': no way out landed');
+    }
+    T('[4] r5 C7-1: ' + n + ' checks over ' + (2 * shapes.length) + ' bases that came in past the check (a row null / a list / a string / a number / no pubs / pubs not a list / bad entries / pubInfo not an object ...): none throws; each has a way out that lands; each as a head is never',
+      thrown.length === 0 && stuck.length === 0 && n > 100, J(thrown.slice(0, 4)) + J(stuck.slice(0, 4))); }
   // memory against the history: a shallow clone cannot check; a blob-less clone reads the history in one batch
   { let e = null; const sh = path.join(TMPROOT, 'shallow'); cp.execFileSync('git', ['clone', '-q', '--depth', '2', 'file://' + Rp.dir.replace(/\\/g, '/'), sh], { stdio: 'ignore' });
     try { DC.check({ root: sh, code: ROOT, base: 'HEAD~1', head: 'HEAD', now: NOW }); } catch (x) { e = x.message; }
@@ -466,6 +565,36 @@ console.log('-- [5] the remote numbers --');
     const nx = RC.next({ rev: 126, vals: vals(126) }, log, { [k1]: 0.5 }, iso(NOW - MIN));
     const q = push(Rq, cq, { 'rules-cfg.json': RC.render(nx.cfg, nx.log) });
     T('[5] the log at its cap (126): the oldest entry drops out as the tool writes it -> a digest, the line names it', q.tier === 'digest' && has(q.first.effects, /^rules log: - rev 0 /), J(q.r.errors) + J(q.first && q.first.effects)); }
+  // the log as written (r5 H5): one revision written twice, or an entry the reader would drop, is a change of the log
+  { Rp.g('reset', '-q', '--hard', c2);
+    const last = o2.log[o2.log.length - 1];
+    const q = push(Rp, c2, { 'rules-cfg.json': J(Object.assign(clone(o2), { log: o2.log.concat([Object.assign({}, last, { vals: Object.assign({}, last.vals, { [k1]: 0.11 }) })]) })) });
+    T('[5] never (r5 H5): one revision written twice in the log', q.tier === 'never' && has(q.r.errors, /a revision twice/), q.tier + ' ' + J(q.r.errors).slice(0, 300));
+    Rp.g('reset', '-q', '--hard', c2);
+    const q2 = push(Rp, c2, { 'rules-cfg.json': J(Object.assign(clone(o2), { log: o2.log.concat([{ rev: 0, vals: { [k0]: 7 } }]) })) });
+    T('[5] never (r5 H5): a log entry the reader cannot read (read() drops it; the file still says it)', q2.tier === 'never' && has(q2.r.errors, /the reader cannot read/), q2.tier + ' ' + J(q2.r.errors).slice(0, 300));
+    Rp.g('reset', '-q', '--hard', c2);
+    const q3 = push(Rp, c2, { 'rules-cfg.json': J(clone(o2), null, 4) });
+    T('[5] the screen of a remote numbers change with no effect line: the same numbers in another layout says so', q3.tier === 'digest' && J(q3.first.rawPaths) === J(['rules-cfg.json: (the same values, written another way)']) && q3.first.effects.length === 0, J(q3.first && q3.first.rawPaths)); }
+  { Rp.g('reset', '-q', '--hard', c1);
+    const q = push(Rp, c1, { 'rules-cfg.json': r2 });
+    T('[5] the screen: the raw changes of the real tool\'s set, field by field (rev, the number, the log entry)', q.tier === 'digest' && has(q.first.rawPaths, /^rules-cfg\.json rev: 1 -> 2$/) && has(q.first.rawPaths, new RegExp('^rules-cfg\\.json vals\\.' + k0 + ': 0\\.5 -> 0\\.4$')) && has(q.first.rawPaths, /^rules-cfg\.json log: \+ \{"rev":1,"until":"2099-/), J(q.first && q.first.rawPaths)); }
+  // a file that fails the self-check written again in another layout, its finding kept: never -- the file changed, so the
+  //   finding is this push's, not preexisting
+  Rp.g('reset', '-q', '--hard', cs);
+  { const q = push(Rp, cs, { 'rules-cfg.json': J(JSON.parse(stuffed), null, 4) });
+    T('[5] never: the remote numbers file rewritten (another layout), its self-check finding kept -> not preexisting (the file changed)', q.tier === 'never' && has(q.r.errors, /the log has revision 3 at or above/), q.tier + ' ' + J(q.r.errors).slice(0, 300)); }
+  // a revision means the numbers it last had in force (history may hold it twice, past the check): the newest
+  Rp.g('reset', '-q', '--hard', c2);
+  { Rp.commit({ 'rules-cfg.json': RC.render({ rev: 2, vals: Object.assign({}, o2.vals, { [k1]: 0.33 }) }, o2.log) }, 'came in past the check: revision 2 with other numbers');
+    const cdn = Rp.commit({ 'rules-cfg.json': r1 }, 'came in past the check: revision 2 -> 1');
+    const back = RC.render({ rev: 2, vals: o2.vals }, [{ rev: 1, vals: JSON.parse(r1).vals, until: iso(NOW - MIN) }].concat(JSON.parse(r1).log));
+    const q = push(Rp, cdn, { 'rules-cfg.json': back });
+    T('[5] never: revision 2 written back with its first numbers, when it was last in force with others (the newest counts)', q.tier === 'never' && has(q.r.errors, /revision 2 was in force with other numbers/), q.tier + ' ' + J(q.r.errors).slice(0, 300)); }
+  // the self-check alone (--self-only, a new branch) on the remote numbers
+  { const Rs = repo('selfdup'); const o = clone(o2); o.log = o.log.concat([clone(o.log[0])]); Rs.commit({ 'attest-keys.json': table(), 'rules-cfg.json': J(o) }, 'dup');
+    const r = DC.check({ root: Rs.dir, code: ROOT, selfOnly: true, head: 'HEAD', now: NOW });
+    T('[5] the self-check alone names a log with a revision twice', r.tier === 'never' && has(r.errors, /a revision twice/), J(r.errors)); }
 }
 
 console.log('-- [6] the command --');
@@ -496,7 +625,10 @@ const CODEREPO = (() => {
   T('[6] --self-only takes no --base', run(['--self-only', '--base', c0]).status === 2);
   T('[6] --self-only: the self-check alone', run(['--self-only', '--head', c0]).status === 0);
   T('[6] an unknown rev / a tree as --head -> exit 2', run(['--base', c0, '--head', 'nosuchrev']).status === 2 && run(['--base', c0, '--head', c0 + '^{tree}']).status === 2);
-  T('[6] --base all zeros: a new branch -> the self-check only', /new branch/.test(run(['--base', '0'.repeat(40), '--head', c0]).out));
+  { const z = run(['--base', '0'.repeat(40), '--head', c0]);
+    T('[6] --base all zeros (40): a new branch -> the self-check only, and the last line says so (not "routine")', z.status === 0 && /new branch/.test(z.out) && /^data-check: ok \(self-check only, nothing compared\)$/m.test(z.out) && !/routine/.test(z.out), z.out); }
+  T('[6] --base 0 / 000 is no commit name (only 40 or 64 zeros mean "no base") -> exit 2', run(['--base', '0', '--head', c0]).status === 2 && run(['--base', '000', '--head', c0]).status === 2);
+  T('[6] --self-only: the last line says self-check only', /^data-check: ok \(self-check only, nothing compared\)$/m.test(run(['--self-only', '--head', c0]).out));
   T('[6] --json', (() => { const r = run(['--base', c0, '--head', c0, '--json']); try { const j = JSON.parse(r.out); return r.status === 0 && j.tier === 'routine'; } catch (e) { return false; } })());
   { const rd = fs.mkdtempSync(path.join(TMPROOT, 'unreadable-')); fs.mkdirSync(path.join(rd, 'attest-keys.json')); cp.execFileSync('git', ['-C', rd, 'init', '-q']);
     const o = io(); const st = DC.cli(['--root', rd, '--self-only'], o.io);
@@ -554,14 +686,15 @@ const CODEREPO = (() => {
   { const Rc2 = CODEREPO.Rc;
     Rc2.g('checkout', '-q', '--detach', CODEREPO.k0);
     const t = table(); t.keys['2026112201'].pubInfo[hx('c')].revokedAt = new Date(Date.now() + 2 * HOUR).toISOString();
-    t.keys['2099010101'].pubInfo[hx('d')].keepUntil = '2099-06-01T00:00:00Z';
+    t.keys['2099010101'].at = '2099-06-01T00:00:00.000Z';
     const cd = Rc2.commit({ 'attest-keys.json': t }, 'revoke c in two hours');
     const o = io(); const st = DC.cli(['--root', Rc2.dir, '--base', CODEREPO.k0, '--head', cd], o.io); const out = o.out.join('\n');
     const dg = (/^Data-check-allow: (dc5-[0-9a-f]{16})$/m.exec(out) || [])[1];
     T('[6] the screen of a push that needs approval: the effect lines, the meaning from now with the !! mark, the raw paths, the trailer to write, exit 1',
       st === 1 && /^effects \(these lines are what a digest approves\):$/m.test(out) && new RegExp('^  key 2026112201 ' + hx('c') + ' ea,unbound: accept\\(sealed,elp7\\) => accept\\(sealed,elp7\\); from \\S+ pending\\(key-revoked\\)$', 'm').test(out)
       && /^relative to now \(not in the digest\):$/m.test(out) && /^  !! key 2026112201 c{8} ea: pending\(key-revoked\) starts in 2\.0 h$/m.test(out)
-      && /^raw changes: .*attest-keys\.json keys\.2099010101\.pubInfo\.d{8}/m.test(out) && !!dg && /put that line in the trailer block/.test(out), out.slice(0, 1200));
+      && /^raw changes \(the files as written, before -> after\):$/m.test(out) && /^  attest-keys\.json keys\.2099010101\.at: "2099-01-01T00:00:00\.000Z" -> "2099-06-01T00:00:00\.000Z"$/m.test(out)
+      && !!dg && /put that line in the trailer block/.test(out), out.slice(0, 1600));
     Rc2.g('checkout', '-q', '--detach', CODEREPO.k0);
     const ca = Rc2.commit({ 'attest-keys.json': t }, 'revoke c in two hours\n\nData-check-allow: ' + dg);
     const o2 = io(); const st2 = DC.cli(['--root', Rc2.dir, '--base', CODEREPO.k0, '--head', ca], o2.io);
@@ -571,7 +704,16 @@ const CODEREPO = (() => {
     const cn = Rc2.commit({ 'attest-keys.json': tn }, 'drop a row that went live');
     const o3 = io(); const st3 = DC.cli(['--root', Rc2.dir, '--base', CODEREPO.k0, '--head', cn], o3.io); const out3 = o3.out.join('\n');
     T('[6] the screen of a push that never passes: the finding, the sentence on the only way out, no trailer offered, exit 1',
-      st3 === 1 && /^BAD  attest-keys\.json 2026111801 key b{8}: went live/m.test(out3) && out3.indexOf('BAD  ' + DC.NEVER_NOTE) >= 0 && !/^Data-check-allow:/m.test(out3), out3.slice(0, 800)); }
+      st3 === 1 && /^BAD  attest-keys\.json 2026111801: the row is removed -- rows and keys only come in/m.test(out3) && out3.indexOf('BAD  ' + DC.NEVER_NOTE) >= 0 && !/^Data-check-allow:/m.test(out3), out3.slice(0, 800)); }
+  // the digest does not follow the shell of whoever runs the tool: the dev key's elp is the job's environment (validate.yml)
+  { const R9 = repo('elpdev'); const b0 = R9.commit({ 'attest-keys.json': table() }, 'base');
+    const t = table(); t.keys.dev.pubs.push(hx('8')); const c = R9.commit({ 'attest-keys.json': t }, 'a key added to the dev row');
+    const was = process.env.ELP_DEV_VER;
+    const at = (v) => { if (v === undefined) delete process.env.ELP_DEV_VER; else process.env.ELP_DEV_VER = v; try { return R9.chk(b0, c); } finally { if (was === undefined) delete process.env.ELP_DEV_VER; else process.env.ELP_DEV_VER = was; } };
+    const r0 = at(undefined), r5 = at('5'), r9 = at('9');
+    const job = (/^\s*ELP_DEV_VER:\s*'?(\d+)'?\s*$/m.exec(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'validate.yml'), 'utf8')) || [])[1];
+    T('[6] the digest is the same whatever ELP_DEV_VER the shell has (unset / 5 / 9): the dev key\'s elp is the job\'s (validate.yml ' + job + ')',
+      r0.tier === 'digest' && r0.digest === r5.digest && r0.digest === r9.digest && has(r0.effects, new RegExp('accept\\(unsealed,elp' + job + '\\)')) && process.env.ELP_DEV_VER === was, J([r0.digest, r5.digest, r9.digest]) + J(r0.effects).slice(0, 200)); }
 }
 
 console.log('-- [7] wiring --');
@@ -586,6 +728,8 @@ console.log('-- [7] wiring --');
   T('[7] data-check.yml runs on every push to main: no paths filter', /push:\n\s+branches: \[main\]/.test(onBlock) && !/paths(-ignore)?:/.test(onBlock), onBlock);
   T('[7] data-check.yml has no concurrency group', !/\nconcurrency:/.test(wf) && !/^\s+concurrency:/m.test(wf));
   T('[7] data-check.yml: base = the commit before the push, head = the pushed one; no --allow, no --now', /node tools\/data-check\.js --base "\$\{\{ github\.event\.before \}\}" --head "\$\{\{ github\.sha \}\}"/.test(wf) && !/--allow|--now/.test(wf));
+  T('[7] data-check.yml also runs the tool as it was before the push (git show of the before commit, --root the checkout), whatever the first step said',
+    /- name: data check, the tool before the push\n\s+if: always\(\)/.test(wf) && /git show "\$before:tools\/data-check\.js"/.test(wf) && /node "\$RUNNER_TEMP\/dc-before\/tools\/data-check\.js" --root \. --base "\$before" --head "\$\{\{ github\.sha \}\}"/.test(wf));
   T('[7] data-check.yml: full history without blobs (memory + trailers reachable), read-only, no secret, no push',
     /filter: blob:none/.test(wf) && /fetch-depth: 0/.test(wf) && /permissions:\n  contents: read\n/.test(wf) && !/secrets\./.test(wf) && !/git (push|add|commit)/.test(wf));
   T('[7] data-check.yml has no step named run / test (the fallback layers and the test-step pins key on those names)', !/- name: (run|test)\s*\n/.test(wf));
@@ -673,53 +817,90 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
   const wRev = (() => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2099010101'].pubInfo[hx('e')].revokedAt = iso(NOW - DAY); return W.commit({ 'attest-keys.json': t }, 'revoked'); })();
   const wR2 = (() => { W.g('reset', '-q', '--hard', w0); const f = path.join(W.dir, 'rules-cfg.json'); let r = RC.read(f); let nx = RC.next(r.cfg, r.log, { [PP.CFG_KEYS[0]]: 0.5 }, iso(NOW - MIN)); fs.writeFileSync(f, RC.render(nx.cfg, nx.log)); W.commit({}, 'r1'); r = RC.read(f); nx = RC.next(r.cfg, r.log, { [PP.CFG_KEYS[0]]: 0.4 }, iso(NOW - MIN)); fs.writeFileSync(f, RC.render(nx.cfg, nx.log)); return W.commit({}, 'r2'); })();
   const r2 = JSON.parse(W.g('show', wR2 + ':rules-cfg.json'));
+  const LOCK = "const lock = effectLock(A, cells, shapes.of, KA, KB, now, rowHomes);";
+  const wDrop = () => { W.g('reset', '-q', '--hard', w0); const t = table(); delete t.keys['2099010101']; return W.commit({ 'attest-keys.json': t }, 'came in past the check: a row dropped'); };
+  const wKeep = () => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2099010201'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER } } }; for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].keepUntil = '2999-01-01T00:00:00Z'; return W.commit({ 'attest-keys.json': t }, 'came in past the check: keepUntil 2999'); };
+  const wDup = () => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2099010101'].pubs.push(hx('c')); t.keys['2099010101'].pubInfo[hx('c')] = { ch: 'ea', elp: PP.ELP.VER }; return W.commit({ 'attest-keys.json': t }, 'came in past the check: c copied'); };
+  const wDevCopy = () => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys.dev.pubs.push(hx('c')); return W.commit({ 'attest-keys.json': t }, 'came in past the check: c into the dev row'); };
+  // [name, [[from, to], ...], probe]: the probe is true when the bad case slips through (lands, no finding, no mark)
   const mutants = [
-    ['a key that went live may leave its row', "if ((mem.stamped.has(id) || revoked) && inHead.indexOf(id) < 0) never(", "if (false) never(",
+    ['a row may be removed (rows only come in)', [["if (!mayGo(R) && !copies) never(", "if (false) never("]],
       (M) => lands(M, w0, { 'attest-keys.json': wt((t) => delete t.keys['2026111801']) })],
-    ['a revoke in force may move later', "if (!ok) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force", "if (false) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force",
+    ['a row of copies may not go (a row that came in with only a copy of a key: no way out)', [["copies = ids.length > 0 && ids.every((id) => mayLeave(R, id));", "copies = false;"]],
+      (M) => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2099040101'] = { pubs: [hx('c')], sealed: true, pubInfo: { [hx('c')]: { ch: 'ea', elp: 7 } } }; const c = W.commit({ 'attest-keys.json': t }, 'a row of a copy'); return !lands(M, c, { 'attest-keys.json': table() }); }],
+    ['the history keys of a row left out of its cells (r5 C1-1)', [["cells.push(...rowCells(A, R, KA[R], KB[R], rowHomes.get(R)))", "cells.push(...rowCells(A, R, KA[R], KB[R]))"]],
+      (M) => { const c = wDrop(); return lands(M, c, { 'attest-keys.json': (() => { const t = table(); t.keys['2099010101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; return t; })() }); }],
+    ['a revoke in force may move later', [["if (!ok) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force", "if (false) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force"]],
       (M) => lands(M, wRev, { 'attest-keys.json': wt((t) => { t.keys['2099010101'].pubInfo[hx('e')].revokedAt = '2999-01-01T00:00:00Z'; }) })],
-    ['a new rejection may happen (B)', "if (f(o2) === 'reject' && f(o1) !== 'reject') { never(", "if (false) { never(",
-      (M) => lands(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099010101'].pubs = [hx('d')]; delete t.keys['2099010101'].pubInfo[hx('e')]; }) })],
-    ['a stamp needs no successor', "if (!succ) return fail(", "if (false) return fail(",
+    ['a new rejection may happen (pending -> rejected: the dropped row\'s name again, other keys)', [["if (f(o2) === 'reject' && f(o1) !== 'reject') { never(", "if (false) { never("]],
+      (M) => { const c = wDrop(); return lands(M, c, { 'attest-keys.json': (() => { const t = table(); t.keys['2099010101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; return t; })() }); }],
+    ['keepUntil without retiredAt passes the self-check (r5 C1-2)', [["if (i && i.keepUntil !== undefined && i.retiredAt === undefined) at(", "if (false) at("]],
+      (M) => lands(M, w0, { 'attest-keys.json': wt((t) => { for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].keepUntil = '2999-01-01T00:00:00Z'; }) })],
+    ['the second lock a lower bound, not equality, and a stamped key may carry more than ch / elp (r5 C1-2 past the check)',
+      [["if (i && i.keepUntil !== undefined && i.retiredAt === undefined) at(", "if (false) at("], ["if (!passive(x)) return fail(", "if (false) return fail("], ["hs = segsOf(A, R, b, id, lane, cands), rs = segsOf(A, R, s.ref, id, lane, cands);", "hs = segsOf(A, R, b, id, lane, cands), rs = hs;"], ["&& rs[1][0] === st.rt + A.KEY_RETIRE_GRACE_MS + 1 && rs[1][0] >= now + 6 * DAY)", "&& rs[1][0] >= now + 6 * DAY)"]],
+      (M) => { const c = wKeep(); return routine(M, c, { 'attest-keys.json': (() => { const t = JSON.parse(W.g('show', c + ':attest-keys.json')); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); return t; })() }); }],
+    ['one key in two rows: the later copy may not go (r5 P2-1, no way out)', [["const why = mayLeave(R, id);", "const why = null;"]],
+      (M) => { const c = wDup(); return !lands(M, c, { 'attest-keys.json': table() }); }],
+    ['the dev key by row, not by home (a package key copied into the dev row may leave its own row)', [["const devA = new Set(identsOf(KA.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));", "const devA = new Set(identsOf(KA.dev));"]],
+      (M) => { const c = wDevCopy(); return lands(M, c, { 'attest-keys.json': (() => { const t = JSON.parse(W.g('show', c + ':attest-keys.json')); t.keys['2026112201'].pubs = [hx('4')]; t.keys['2026112201'].pubInfo = { [hx('4')]: { ch: 'ea', elp: 7 } }; return t; })() }); }],
+    ['no !! for a cell worse right now (r5 C1-3)', [["if (!worseNow(o1, o2)) continue;", "continue;"]],
+      (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => { t.keys['2026112201'].pubInfo[hx('c')] = { ch: 'demo' }; }) }, 'x'); const r = M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }); return !r.relative.some((l) => /^!! key 2026112201 c{8} ea: .* right now$/.test(l)); }],
+    ['the raw changes without their values (r5 H5 / the screen)', [["rawPaths.push(...rawLines(KEYS_FILE, kbText, kh), ...rawLines(RULES_FILE, rbText, rh));", "if (kh !== kbText) rawPaths.push(KEYS_FILE); if (rh !== rbText) rawPaths.push(RULES_FILE);"]],
+      (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => { t.keys['2026100101'].pubInfo[hx('a')].keepUntil = '2026-10-03T00:00:00.000Z'; }) }, 'x'); const r = M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }); return !r.rawPaths.some((l) => /keepUntil: \(none\) -> "2026-10-03/.test(l)); }],
+    ['the digest follows the shell\'s ELP_DEV_VER', [["if (ctx.elpDev === null) delete process.env.ELP_DEV_VER; else process.env.ELP_DEV_VER = ctx.elpDev;", ""]],
+      (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => { t.keys.dev.pubs.push(hx('8')); }) }, 'x'); const was = process.env.ELP_DEV_VER;
+        const d = (v) => { process.env.ELP_DEV_VER = v; try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).digest; } finally { if (was === undefined) delete process.env.ELP_DEV_VER; else process.env.ELP_DEV_VER = was; } };
+        return d('5') !== d('9'); }],
+    ['the log judged as read(), not as written (r5 H5)', [["const written = rawLog(r).map((x) => (isObj(x) ? x.rev : x));", "const written = r.log.map((x) => x.rev);"], ["if (rawLog(r).length !== r.log.length) out.push(", "if (false) out.push("], ["if (rb.rev === ra.rev && !same(rawLog(rb), rawLog(ra))) red(", "if (rb.rev === ra.rev && !same(rb.log, ra.log)) red("]],
+      (M) => lands(M, wR2, { 'rules-cfg.json': J(Object.assign(clone(r2), { log: r2.log.concat([{ rev: 0, vals: { [PP.CFG_KEYS[0]]: 7 } }]) })) })],
+    ['a stamp needs no successor', [["if (!succ) return fail(", "if (false) return fail("]],
       (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }) })],
-    ['any shape may take the at along (a retire stamp with its row\'s at)', "if (diff.size === 1 && diff.has('pubInfo') && isObj(a.pubInfo)", "if ([...diff].every((f) => f === 'pubInfo' || f === 'at') && diff.has('pubInfo') && isObj(a.pubInfo)",
+    ['a stamp\'s successor of any channel', [["KB[S].pubs.some((q) => inf(KB[S], q).ch === y.ch)", "KB[S].pubs.some((q) => true)"]],
+      (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099020101'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'demo' } } }; for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }) })],
+    ['any shape may take the at along (a retire stamp with its row\'s at)', [["if (diff.size === 1 && diff.has('pubInfo') && isObj(a.pubInfo)", "if ([...diff].every((f) => f === 'pubInfo' || f === 'at') && diff.has('pubInfo') && isObj(a.pubInfo)"]],
       (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099020101'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER } } }; t.keys['2099010101'].at = iso(NOW - HOUR); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); }) })],
     // (a shape mutant alone is caught by the second lock -- the outcome is not the shape's -- so these two also take the lock off)
-    ['an at with another change in one row is "at" (and the second lock off)', "if (diff.size === 1 && diff.has('at')) {", "if (diff.has('at')) {",
-      (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099020101'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER } } }; t.keys['2099010101'].at = iso(NOW - 7 * DAY); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - 7 * DAY + MIN); }) }),
-      "const lock = effectLock(cells, shapes.of, KA, now);", "const lock = [];"],
-    ['the stamp window off (and the second lock off)', "if (rt === null || rt < now - DAY || rt > now + HOUR) return fail(", "if (rt === null) return fail(",
-      (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099020101'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER } } }; for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - 7 * DAY + MIN); }) }),
-      "const lock = effectLock(cells, shapes.of, KA, now);", "const lock = [];"],
-    ['a row name seen before is new', "if (mem.rows.has(R)) return fail(", "if (false) return fail(",
-      (M) => { W.g('reset', '-q', '--hard', w0); const t = table(); delete t.keys['2099010101']; const c = W.commit({ 'attest-keys.json': t }, 'drop'); return routine(M, c, { 'attest-keys.json': wt((x) => { x.keys['2099010101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; }) }); }],
-    ['any dc5 approves', "if (digest && t.value === digest) { found = true; continue; }", "if (digest) { found = true; continue; }",
+    ['an at with another change in one row is "at" (and the second lock off)', [["if (diff.size === 1 && diff.has('at')) {", "if (diff.has('at')) {"], [LOCK, "const lock = [];"]],
+      (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099020101'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER } } }; t.keys['2099010101'].at = iso(NOW - 7 * DAY); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - 7 * DAY + MIN); }) })],
+    ['the stamp window off (and the second lock off)', [["if (rt === null || rt < now - DAY || rt > now + HOUR) return fail(", "if (rt === null) return fail("], [LOCK, "const lock = [];"]],
+      (M) => routine(M, w0, { 'attest-keys.json': wt((t) => { t.keys['2099020101'] = { pubs: [hx('4')], sealed: true, pubInfo: { [hx('4')]: { ch: 'ea', elp: PP.ELP.VER } } }; for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - 7 * DAY + MIN); }) })],
+    ['a row name seen before is new (a row that had no key, taken out, its name again)', [["if (mem.rows.has(R)) return fail(", "if (false) return fail("]],
+      (M) => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2099030101'] = { sealed: true }; W.commit({ 'attest-keys.json': t }, 'no pubs'); const c = W.commit({ 'attest-keys.json': table() }, 'taken out');
+        return routine(M, c, { 'attest-keys.json': wt((x) => { x.keys['2099030101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; }) }); }],
+    ['any dc5 approves', [["if (digest && t.value === digest) { found = true; continue; }", "if (digest) { found = true; continue; }"]],
       (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => { t.keys['2026111801'].pubInfo[hx('b')].keepUntil = iso(NOW + 9 * DAY); }) }, 'x\n\nData-check-allow: dc5-0123456789abcdef'); try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
-    ['a trailer anywhere in the body (the body grepped, not git\'s trailer block)', "'--format=%H%x00%(trailers:key=Data-check-allow,valueonly)%x1e'", "'--format=%H%x00%B%x1e'",
-      (M) => { W.g('reset', '-q', '--hard', w0); const files = { 'attest-keys.json': wt((t) => { t.keys['2026111801'].pubInfo[hx('b')].keepUntil = iso(NOW + 9 * DAY); }) }; const c = W.commit(files, 'x'); const d = M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).digest; W.g('reset', '-q', '--soft', w0); const c2 = W.commit(files, 'x\n\nData-check-allow: ' + d + '\nmore\n\nlast'); try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c2, now: NOW }).errors.length === 0; } catch (e) { return false; } },
-      "for (const v of t.split('\\n').map((x) => x.trim()).filter(Boolean))", "for (const v of t.split('\\n').map((x) => (/^Data-check-allow:\\s*(.*)$/i.exec(x.trim()) || [])[1]).filter(Boolean))"],
-    ['the log need not be the base\'s (a logged revision\'s numbers changed)', "if (rb.rev === ra.rev && !same(rb.log, ra.log)) red(", "if (false) red(",
+    ['a trailer anywhere in the body (the body grepped, not git\'s trailer block)', [["'--format=%H%x00%(trailers:key=Data-check-allow,valueonly)%x1e'", "'--format=%H%x00%B%x1e'"], ["for (const v of t.split('\\n').map((x) => x.trim()).filter(Boolean))", "for (const v of t.split('\\n').map((x) => (/^Data-check-allow:\\s*(.*)$/i.exec(x.trim()) || [])[1]).filter(Boolean))"]],
+      (M) => { W.g('reset', '-q', '--hard', w0); const files = { 'attest-keys.json': wt((t) => { t.keys['2026111801'].pubInfo[hx('b')].keepUntil = iso(NOW + 9 * DAY); }) }; const c = W.commit(files, 'x'); const d = M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).digest; W.g('reset', '-q', '--soft', w0); const c2 = W.commit(files, 'x\n\nData-check-allow: ' + d + '\nmore\n\nlast'); try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c2, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
+    ['the log need not be the base\'s (a logged revision\'s numbers changed)', [["if (rb.rev === ra.rev && !same(rawLog(rb), rawLog(ra))) red(", "if (false) red("]],
       (M) => lands(M, wR2, { 'rules-cfg.json': J(Object.assign(clone(r2), { log: [Object.assign({}, r2.log[0], { vals: Object.assign({}, r2.log[0].vals, { [PP.CFG_KEYS[1]]: 0.2 }) })].concat(r2.log.slice(1)) })) })],
-    ['a revision may skip', "else if (rb.rev > ra.rev + 1) red(", "else if (false) red(",
+    ['a revision may skip', [["else if (rb.rev > ra.rev + 1) red(", "else if (false) red("]],
       (M) => lands(M, wR2, { 'rules-cfg.json': RC.render({ rev: 4, vals: Object.assign({}, r2.vals, { [PP.CFG_KEYS[1]]: 0.3 }) }, [{ rev: 2, vals: r2.vals, until: iso(NOW) }].concat(r2.log)) })],
-    ['a revision may come back with other numbers', "else if (rb.rev === ra.rev + 1 && mem.revLast.has(rb.rev) && mem.revLast.get(rb.rev) !== J(rb.vals)) red(", "else if (false) red(",
+    ['a revision may come back with other numbers', [["else if (rb.rev === ra.rev + 1 && mem.revLast.has(rb.rev) && mem.revLast.get(rb.rev) !== J(rb.vals)) red(", "else if (false) red("]],
       (M) => { W.g('reset', '-q', '--hard', wR2); const f = path.join(W.dir, 'rules-cfg.json'); const r1 = W.g('show', wR2 + '~1:rules-cfg.json'); const cd = W.commit({ 'rules-cfg.json': r1 }, 'down'); const r = RC.read(f); const nx = RC.next(r.cfg, r.log, { [PP.CFG_KEYS[1]]: 0.25 }, iso(NOW - MIN)); return lands(M, cd, { 'rules-cfg.json': RC.render(nx.cfg, nx.log) }); }],
-    ['a name the reader does not know may come in', "if (newNames.length) red(", "if (false) red(",
+    ['a revision means the numbers it first had, not the newest', [["if (!mem.revLast.has(r.rev)) mem.revLast.set(r.rev, J(r.vals));", "mem.revLast.set(r.rev, J(r.vals));"]],
+      (M) => { W.g('reset', '-q', '--hard', wR2); const r1 = W.g('show', wR2 + '~1:rules-cfg.json'); W.commit({ 'rules-cfg.json': RC.render({ rev: 2, vals: Object.assign({}, r2.vals, { [PP.CFG_KEYS[1]]: 0.33 }) }, r2.log) }, 'rev 2 other numbers'); const cd = W.commit({ 'rules-cfg.json': r1 }, 'down');
+        return lands(M, cd, { 'rules-cfg.json': RC.render({ rev: 2, vals: r2.vals }, [{ rev: 1, vals: JSON.parse(r1).vals, until: iso(NOW - MIN) }].concat(JSON.parse(r1).log)) }); }],
+    ['a changed remote numbers file keeps its finding as preexisting', [["if (rh === rbText && rulesBaseFind.indexOf(m) >= 0) pre.push(", "if (rulesBaseFind.indexOf(m) >= 0) pre.push("]],
+      (M) => { W.g('reset', '-q', '--hard', wR2); const st = J(Object.assign(clone(r2), { log: r2.log.concat([{ rev: 3, vals: Object.assign({}, r2.vals, { COUCH_LP_MULT: 0.1 }) }]) })); const c = W.commit({ 'rules-cfg.json': st }, 'stuffed'); return lands(M, c, { 'rules-cfg.json': J(JSON.parse(st), null, 4) }); }],
+    ['a name the reader does not know may come in', [["if (newNames.length) red(", "if (false) red("]],
       (M) => lands(M, wR2, { 'rules-cfg.json': J(Object.assign(clone(r2), { vals: Object.assign({}, r2.vals, { COUCH_NEW_KNOB: 0.5 }) })) })],
-    ['preexisting for a row the push touches', "if (f.units.every(unitSame) && baseMsgs.has(f.msg)) pre.push(", "if (baseMsgs.has(f.msg)) pre.push(",
+    ['preexisting for a row the push touches', [["if (f.units.every(unitSame) && baseMsgs.has(f.msg)) pre.push(", "if (baseMsgs.has(f.msg)) pre.push("]],
       (M) => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2026112201'].sealed = 'true'; const c = W.commit({ 'attest-keys.json': t }, 'past the check'); const t2 = clone(t); t2.keys['2026112201'].at = iso(NOW); return lands(M, c, { 'attest-keys.json': t2 }); }],
-    ['the base read with the head\'s readers', "keysAbs(ja, ctx.base || ctx)", "keysAbs(ja, ctx)",
+    ['the base read with the head\'s readers', [["keysAbs(ja, ctx.base || ctx)", "keysAbs(ja, ctx)"]],
       (M) => { try { return M.check({ root: CODEREPO.Rc.dir, base: CODEREPO.k0, head: CODEREPO.k1, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
-    ['--base not required', "if (!opts.selfOnly && (opts.base === undefined || opts.base === null)) throw new Error(", "if (false) throw new Error(",
+    ['--base not required', [["if (!opts.selfOnly && (opts.base === undefined || opts.base === null)) throw new Error(", "if (false) throw new Error("]],
       (M) => { try { M.check({ root: W.dir, code: ROOT, head: w0, now: NOW }); return true; } catch (e) { return false; } }],
-    ['a shallow clone accepted', "=== 'true') throw new Error('a shallow clone", "=== 'never') throw new Error('a shallow clone",
+    ['--base 0 means "no base" (the comparison skipped)', [["const ZERO = /^(0{40}|0{64})$/;", "const ZERO = /^0+$/;"]],
+      (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => delete t.keys['2026111801']) }, 'x'); try { return M.check({ root: W.dir, code: ROOT, base: '0', head: c, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
+    ['a shallow clone accepted', [["=== 'true') throw new Error('a shallow clone", "=== 'never') throw new Error('a shallow clone"]],
       (M) => { const sh = path.join(TMPROOT, 'mutsh'); if (!fs.existsSync(sh)) { W.g('reset', '-q', '--hard', w0); W.commit({ 'x.txt': '1' }, 'one more'); cp.execFileSync('git', ['clone', '-q', '--depth', '1', 'file://' + W.dir.replace(/\\/g, '/'), sh], { stdio: 'ignore' }); }
         try { M.check({ root: sh, code: ROOT, base: 'HEAD', head: 'HEAD', now: NOW }); return true; } catch (e) { return false; } }],
   ];
   try {
-    mutants.forEach(([name, from, to, slips, from2, to2], n) => {
-      let ms = src.split(from).join(to);
-      if (from2) ms = ms.split(from2).join(to2);
+    mutants.forEach(([name, pairs, slips], n) => {
+      let ms = src;
+      const missing = pairs.filter(([from]) => ms.indexOf(from) < 0).map(([from]) => from.slice(0, 60));
+      for (const [from, to] of pairs) ms = ms.split(from).join(to);
       const f = path.join(mdir, 'tools', 'm' + n + '.js');
       fs.mkdirSync(path.dirname(f), { recursive: true });
       fs.writeFileSync(f, ms);
@@ -728,8 +909,9 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
       try { ok = slips(M) === true; } catch (e) { ok = false; }
       // the same probe on the original must not slip (else the probe proves nothing)
       let orig = true; try { orig = slips(DC) === true; } catch (e) { orig = false; }
-      T('[10] mutation "' + name + '" -> the case slips through the mutant, not through the tool', ms !== src && (!from2 || ms.indexOf(to2) >= 0) && ok && !orig, 'changed ' + (ms !== src) + ', mutant ' + ok + ', original ' + orig);
+      T('[10] mutation "' + name + '" -> the case slips through the mutant, not through the tool', !missing.length && ok && !orig, 'not found ' + J(missing) + ', mutant ' + ok + ', original ' + orig);
     });
+
   } finally { fs.rmSync(mdir, { recursive: true, force: true }); }
   const fake = 'const keys = JSON.parse(fs.readFileSync(path.join(__dirname, ' + "'" + "..', 'attest-keys.json'), 'utf8'));";
   T('[10] mutation "a new test reads the live key table" -> the [8] scan names it', liveReads(fake).length === 1 && !LIVE_READS['test/new.js|' + liveReads(fake)[0]]);

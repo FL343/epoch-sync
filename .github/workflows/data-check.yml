@@ -40,3 +40,19 @@ jobs:
           sed -n 's/^BAD  /::error title=data-check::/p' data-check.out
           [ "$rc" = 2 ] && echo "::error title=data-check::could not check (see the output above) - the data was not verified"
           exit $rc
+      # the same push, checked by the tool as it was before the push (an alert too): a push that changes tools/data-check.js
+      # and the data together, past the push gate, is still checked by the tool it replaces. (A push that changes the digest
+      # format turns this red once: the older tool reads the new trailer as one it did not ask for.)
+      - name: data check, the tool before the push
+        if: always()
+        run: |
+          set +e
+          before="${{ github.event.before }}"
+          case "$before" in *[!0]*) ;; *) echo "no commit before the push"; exit 0 ;; esac
+          mkdir -p "$RUNNER_TEMP/dc-before/tools"
+          if ! git show "$before:tools/data-check.js" > "$RUNNER_TEMP/dc-before/tools/data-check.js" 2>/dev/null; then echo "no data check before the push"; exit 0; fi
+          node "$RUNNER_TEMP/dc-before/tools/data-check.js" --root . --base "$before" --head "${{ github.sha }}" > data-check-before.out 2>&1
+          rc=$?
+          cat data-check-before.out
+          sed -n 's/^BAD  /::error title=data-check (the tool before the push)::/p' data-check-before.out
+          exit $rc

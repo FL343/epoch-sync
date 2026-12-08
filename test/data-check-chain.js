@@ -239,16 +239,16 @@ const isBuildName = (R) => R === 'dev' || /^[0-9]{10}$/.test(R);
 // accepted before, and now not accepted, or accepted under another endless rules version, or unsealed where it was sealed
 const elpOf = (o) => { const m = /elp(\d+)/.exec(o); return m ? m[1] : ''; };
 const worseNow = (o1, o2) => /^accept/.test(o1) && o1 !== o2 && (!/^accept/.test(o2) || elpOf(o1) !== elpOf(o2) || (/^accept\(sealed/.test(o1) && !/^accept\(sealed/.test(o2)));
-// may key id leave row R (base ta -> head tb)? Only as a repair: the dev key out of a build row; or one key in two rows of the
-//   base, taken out of a row that is not its home (a copy), staying in one of its rows (when every row it is in is a home --
-//   they came in at once -- any of them may give it up)
+// may key id leave row R (base ta -> head tb)? Only as a repair: the dev key out of a build row; a key out of a row that is not
+//   its home (a copy, or a row it was moved to past the check) while the head has it in one of its homes; when every row of
+//   the base it is in is a home (they came in at once), one of them may give it up while another keeps it
 function mayLeave(ta, tb, H, R, id) {
   if (id === DEV && R !== 'dev') return true;
-  const rowsA = Object.keys(ta && isObj(ta.keys) ? ta.keys : {}).filter((S) => rowIds(ta, S).indexOf(id) >= 0);
-  if (rowsA.length < 2) return false;
-  if (!rowsA.some((S) => rowIds(tb, S).indexOf(id) >= 0)) return false;
   const hs = H.get(id) || new Set();
-  return !hs.has(R) || rowsA.every((S) => hs.has(S));
+  const homeInHead = [...hs].filter((S) => rowIds(tb, S).indexOf(id) >= 0);
+  if (!hs.has(R)) return homeInHead.length > 0;
+  const rowsA = Object.keys(ta && isObj(ta.keys) ? ta.keys : {}).filter((S) => rowIds(ta, S).indexOf(id) >= 0);
+  return rowsA.length >= 2 && rowsA.every((S) => hs.has(S)) && homeInHead.some((S) => S !== R);
 }
 
 // ---------- the raw changes the screen must show, with their values ----------
@@ -278,6 +278,7 @@ function rawLines(file, ta, tb) {
     out.push(at + ': ' + (x === undefined ? '(none)' : canon(x)) + ' -> ' + (y === undefined ? '(none)' : canon(y)));
   };
   leaf([], pa.v, pb.v);
+  if (!out.length) out.push(file + ': (the same values, written another way)');
   return out;
 }
 
@@ -418,15 +419,15 @@ function soundRows(t) {
   return out;
 }
 // [5] protected cells: since the last injection, a (row, key, reading) a landed state accepted or held (pending(key-*)) at its
-//   push instant, in a row that state had sound, is never rejected at a later push instant -- two pushes that each look fine
-//   against their own base must not add up to a rejection
-function protectFrom(prot, st, at) {
+//   push instant, in a row that state had sound and that is the key's home (hist: up to and including that state), is never
+//   rejected at a later push instant -- two pushes that each look fine against their own base must not add up to a rejection
+function protectFrom(prot, st, at, hist) {
   const t = parseKeys(st.keys);
   if (!(t && isObj(t.keys))) return;
-  const sound = soundRows(t), cache = new Map();
+  const sound = soundRows(t), cache = new Map(), H = homesOf(hist);
   for (const pr of pairsOf(t)) {
     const [R, id] = pr.split('\u0000');
-    if (id === OTHER || !sound.has(R)) continue;
+    if (id === OTHER || !sound.has(R) || !(H.get(id) || new Set()).has(R)) continue;
     for (const lane of LANES) { const o = outcomeNow(t, R, id, lane, at, cache); if (/^accept|^pending\(key-/.test(o)) prot.set(pr + '\u0000' + laneName(lane), o); }
   }
 }
@@ -488,14 +489,19 @@ function judge(chain, step, label, hist, a, b, now, p) {
   let ta = L.ta;
   if (!(ta && isObj(ta.keys))) { for (const h of hist) { const x = parseKeys(h.keys); if (x && isObj(x.keys)) ta = x; } }
   const K = ta && isObj(ta.keys) ? ta.keys : {}, KB = tb && isObj(tb.keys) ? tb.keys : {};
-  // [3] rows and keys only come in: a base row that has a key stays (a row whose name is no build number may go: nothing can
-  //   fix its name); a key of a base row stays in it, unless a repair takes it out (mayLeave); a revoke in force is never
+  // [3] rows and keys only come in: a base row that has a key of its own stays (a row whose name is no build number may go:
+  //   nothing can fix its name; a row whose every key may leave it -- copies -- has none of its own); a key of a base row
+  //   stays in it, unless a repair takes it out (mayLeave); a revoke in force is never
   //   loosened; a sealed row stays sealed (unsealed, its records are rejected on the production board; a build row that came
   //   in unsealed past the check may be sealed again -- that is the way out)
   const leaving = new Set();
   for (const R of Object.keys(K)) {
     const idsA = rowIds(ta, R);
-    if (!(R in KB)) { if (idsA.length && isBuildName(R)) bad(where + ': [3] row ' + R + ' (it has keys) left the table'); continue; }
+    if (!(R in KB)) {
+      if (idsA.length && isBuildName(R) && !idsA.every((id) => mayLeave(ta, tb, H, R, id))) bad(where + ': [3] row ' + R + ' (it has keys of its own) left the table');
+      else for (const id of idsA) leaving.add(R + '\u0000' + id);
+      continue;
+    }
     const idsB = rowIds(tb, R);
     for (const id of idsA) {
       if (idsB.indexOf(id) < 0) { if (mayLeave(ta, tb, H, R, id)) leaving.add(R + '\u0000' + id); else bad(where + ': [3] key ' + R + ' ' + id.slice(0, 8) + ' left its row'); continue; }
@@ -780,12 +786,19 @@ const ACT = {
     const p = RND.pick(t.keys[R].pubs), e2 = t.keys[S2]; if (e2.pubs.indexOf(p) >= 0) return null;
     e2.pubs.push(p); if (!isObj(e2.pubInfo)) e2.pubInfo = {}; e2.pubInfo[p] = clone(pinf(e2, e2.pubs[0])); return { keys: t, rules: r };
   },
-  'fix-dup': (t, r) => {   // the way out: the copy that is not the key's own row goes
+  'fix-dup': (t, r) => {   // the way out: a key out of a row that is not its own goes back to its own row (when that row is there)
     let done = false;
-    for (const R of rowsOf(t)) for (const p of t.keys[R].pubs.slice()) {
-      const home = HOME.get(p);
-      if (!home || home === R || !isObj(t.keys[home]) || !Array.isArray(t.keys[home].pubs) || t.keys[home].pubs.indexOf(p) < 0) continue;
-      t.keys[R].pubs = t.keys[R].pubs.filter((x) => x !== p); if (isObj(t.keys[R].pubInfo)) delete t.keys[R].pubInfo[p]; done = true;
+    for (const R of Object.keys(t.keys)) {
+      const e = t.keys[R];
+      if (!isObj(e) || !Array.isArray(e.pubs)) continue;
+      for (const p of e.pubs.slice()) {
+        const home = HOME.get(p), h = home ? t.keys[home] : null;
+        if (!home || home === R || !isObj(h) || !Array.isArray(h.pubs) || e.pubs.length < 2) continue;
+        const i = pinf(e, p);
+        e.pubs = e.pubs.filter((x) => x !== p); if (isObj(e.pubInfo)) delete e.pubInfo[p];
+        if (h.pubs.indexOf(p) < 0) { h.pubs.push(p); if (!isObj(h.pubInfo)) h.pubInfo = {}; if (home !== 'dev') h.pubInfo[p] = clone(i); }
+        done = true;
+      }
     }
     return done ? { keys: t, rules: r } : null;
   },
@@ -831,7 +844,7 @@ function runChain(name, start, steps) {
   const tierOK = 'tier' in (runTool(dir, ZERO, head, now) || {});   // a tool that reports its tier (v5); v4 does not
   out.tierOK = tierOK;
   const prot = new Map();   // [5]
-  protectFrom(prot, state, now);
+  protectFrom(prot, state, now, hist);
   const asState = (mm) => ({ keys: typeof mm.keys === 'string' ? mm.keys : txt(mm.keys), rules: mm.rules });
   steps.forEach((s, i) => {
     now += s.dt !== undefined ? s.dt : RND.int(1, 48) * HOUR;
@@ -879,7 +892,7 @@ function runChain(name, start, steps) {
     if (p.landed) {
       head = p.commit; state = next; hist.push(...before, next); out.landed++;
       checkProtected(prot, next, now, name + ' step ' + (i + 1) + ' (' + s.name + ', ' + tier + ')');
-      protectFrom(prot, next, now);
+      protectFrom(prot, next, now, hist);
     } else out.refused++;
   });
   console.log('  chain ' + name + ': ' + out.landed + ' landed, ' + out.refused + ' refused (' + ((Date.now() - t0) / 1000).toFixed(1) + ' s) -- ' + out.steps.join(' '));
@@ -907,7 +920,9 @@ function fixed() {
   ]);
   // A: take the stamp off a key that went live, then drop it
   runChain('A', { keys: base }, [
-    S('unstamp ' + OLD, (t, r) => { delete t.keys[OLD].pubInfo[ids(OLD)[1]].retiredAt; return { keys: t, rules: r }; }, 'digest'),
+    // (that key also carries keepUntil: the stamp alone off would leave keepUntil without retiredAt, a latent field -- never)
+    S('unstamp ' + OLD + ', its keepUntil left', (t, r) => { delete t.keys[OLD].pubInfo[ids(OLD)[1]].retiredAt; return { keys: t, rules: r }; }, 'never'),
+    S('unstamp ' + OLD, (t, r) => { delete t.keys[OLD].pubInfo[ids(OLD)[1]].retiredAt; delete t.keys[OLD].pubInfo[ids(OLD)[1]].keepUntil; return { keys: t, rules: r }; }, 'digest'),
     S('drop it', (t, r) => { const p = ids(OLD)[1]; t.keys[OLD].pubs = t.keys[OLD].pubs.filter((x) => x !== p); delete t.keys[OLD].pubInfo[p]; return { keys: t, rules: r }; }, 'never'),
   ]);
   // A by a whole row: the records of a dropped row only wait (pending), they are not rejected -- so only "a key that went
@@ -1081,10 +1096,31 @@ function fixed() {
     S('way out: the later copy out (the live row\'s)', takeOut(LIVE, ids(OLD)[0]), 'digest'),
     S('the routine stamp of the live row', stampLive(), 'routine'),
   ]);
+  runChain('inject-row-of-copies', { keys: base }, [
+    S('inject: a new row holding only a copy of a live key', (t, r) => { t.keys['2026120901'] = row([ids(LIVE)[0]], T0, 'ea', 8); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('unrelated new row', act('new-row', 'demo'), 'routine'),
+    S('way out: that row taken out (it has no key of its own)', (t, r) => { delete t.keys['2026120901']; return { keys: t, rules: r }; }, 'digest'),
+  ]);
   runChain('inject-dev-in-row', { keys: base }, [
     S('inject: the dev key into the live row', (t, r) => { t.keys[LIVE].pubs.push(DEV); t.keys[LIVE].pubInfo[DEV] = info('ea', 8); return { keys: t, rules: r }; }, undefined, { inject: true }),
     S('unrelated new row', act('new-row', 'ea'), 'routine'),
     S('way out: the dev key out of the live row', takeOut(LIVE, DEV), 'digest'),
+  ]);
+  // a key moved past the check (into another row; into the dev row): back into its own row, in one push
+  runChain('inject-move-key-way-out', { keys: base }, [
+    S('inject: a live key moved into the old row', (t, r) => { const p = ids(LIVE)[1]; t.keys[LIVE].pubs = [ids(LIVE)[0]]; const i = t.keys[LIVE].pubInfo[p]; delete t.keys[LIVE].pubInfo[p]; t.keys[OLD].pubs.push(p); t.keys[OLD].pubInfo[p] = i; return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('unrelated new row', act('new-row', 'demo'), 'routine'),
+    S('way out: back into its own row', (t, r) => { const p = ids(LIVE)[1]; const i = t.keys[OLD].pubInfo[p]; t.keys[OLD].pubs = t.keys[OLD].pubs.filter((x) => x !== p); delete t.keys[OLD].pubInfo[p]; t.keys[LIVE].pubs.push(p); t.keys[LIVE].pubInfo[p] = i; return { keys: t, rules: r }; }, 'digest'),
+  ]);
+  runChain('inject-move-to-dev-way-out', { keys: base }, [
+    S('inject: a live key moved into the dev row', (t, r) => { const p = ids(LIVE)[1]; t.keys[LIVE].pubs = [ids(LIVE)[0]]; delete t.keys[LIVE].pubInfo[p]; t.keys.dev.pubs.push(p); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('way out: back into its own row', (t, r) => { const p = ids(LIVE)[1]; t.keys.dev.pubs = t.keys.dev.pubs.filter((x) => x !== p); t.keys[LIVE].pubs.push(p); t.keys[LIVE].pubInfo[p] = info('ea', 8); return { keys: t, rules: r }; }, 'digest'),
+  ]);
+  // a live key copied into the dev row past the check is still a package key: its own row keeps it
+  runChain('inject-copy-into-dev', { keys: base }, [
+    S('inject: a live key copied into the dev row', (t, r) => { t.keys.dev.pubs.push(ids(LIVE)[1]); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('the live row\'s own copy out', takeOut(LIVE, ids(LIVE)[1]), 'never'),
+    S('way out: the dev row\'s copy out', (t, r) => { t.keys.dev.pubs = t.keys.dev.pubs.filter((x) => x !== ids(LIVE)[1]); return { keys: t, rules: r }; }, 'digest'),
   ]);
   // rows and keys only come in: a key moved into the dev row, a row moved there
   runChain('move-to-dev', { keys: base }, [

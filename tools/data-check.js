@@ -75,7 +75,7 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const isoMs = (v) => { if (typeof v !== 'string' || !ISO.test(v)) return null; const t = Date.parse(v); return Number.isFinite(t) ? t : null; };
 const readerMs = (v) => { const t = Date.parse(String(v || '')); return Number.isFinite(t) ? t : null; };   // attest.js isoMs
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
-const ZERO = /^0+$/;
+const ZERO = /^(0{40}|0{64})$/;   // (git's "no commit": 40 zeros, or 64 in a sha256 repository; "0" is no commit name)
 const J = JSON.stringify;
 const FAR = 8.64e15;
 const DAY = 86400000, HOUR = 3600000;
@@ -164,7 +164,7 @@ function keysAbs(j, ctx) {
     for (const p of e.pubs) {
       if (typeof p !== 'string' || !HEX64.test(p)) { at(R, 'a pub is not 64 lowercase hex: ' + J(p).slice(0, 80)); continue; }
       if (R !== 'dev' && (/^0+$/.test(p) || /^f+$/.test(p) || devPubs.indexOf(p) >= 0)) at(R, 'key ' + short(p) + ' is all 0 / all f / the dev key -- not a package key', ['dev']);
-      if (seen[p]) at(R, 'key ' + short(p) + ' is in row ' + seen[p] + ' as well', [seen[p]]);
+      if (seen[p]) at(R, 'key ' + short(p) + ' is in two rows, ' + seen[p] + ' and ' + R, [seen[p]]);
       seen[p] = R;
     }
     if (new Set(e.pubs).size !== e.pubs.length) at(R, 'the same pub twice');
@@ -177,6 +177,8 @@ function keysAbs(j, ctx) {
       for (const f of Object.keys(i || {})) if (INFO_FIELDS.indexOf(f) < 0) at(R, kp + 'unknown field "' + f + '"');
       for (const f of STAMPS) if (i && i[f] !== undefined && isoMs(i[f]) === null) at(R, kp + f + ' is not a time written YYYY-MM-DDTHH:MM:SSZ: ' + J(i[f]));
       for (const f of ['ch', 'elp']) if (i && i[f] !== undefined && i[f] !== null && typeof i[f] === 'object') at(R, kp + f + ' is an object or a list');
+      // (keepUntil is read only past a retire stamp: on its own it does nothing, and a later routine stamp would take it along)
+      if (i && i.keepUntil !== undefined && i.retiredAt === undefined) at(R, kp + 'keepUntil without retiredAt (it only ever extends a retire stamp)');
       if (!e.sealed) continue;
       if (!i || ctx.channels.indexOf(i.ch) < 0) { at(R, kp + 'a sealed key needs ch in ' + ctx.channels.join(' / ') + ' (unlabeled = accepted on every channel)'); continue; }
       if (i.elp === undefined) { if (i.ch === 'ea' && Number(R) >= ELP_FROM) at(R, kp + 'an ea key of build ' + ELP_FROM + ' or later needs elp (missing = its runs settle under endless rules version 6)'); }
@@ -249,19 +251,25 @@ function rowThresholds(A, ents) {
   return [...out].filter((x) => x >= -FAR && x <= FAR).sort((a, b) => a - b);
 }
 const identsOf = (e) => (isObj(e) && Array.isArray(e.pubs) ? e.pubs.map(identOf).filter(Boolean) : []);
-// row R: base entry a, head entry b (undefined = no row) -> [{ R, id, lane, before: segs, after: segs }] for every (row, key)
-//   of either side and the row's other keys, every lane
-function rowCells(A, R, a, b) {
-  const cands = rowThresholds(A, [a, b]);
-  const ids = [...new Set(identsOf(a).concat(identsOf(b)))].concat([OTHER]);
-  const segsOf = (ent, id, lane) => {
-    const segs = [];
-    for (const c of cands) { const o = outcomeAt(A, R, ent, id, lane, c); if (!segs.length || segs[segs.length - 1][1] !== o) segs.push([c, o]); }
-    return segs;
-  };
+// row R: base entry a, head entry b (undefined = no row), hist = the identities whose home is R (memory: a row dropped and
+//   registered again under its name must not reject the records of the keys it had) -> [{ R, id, lane, before: segs,
+//   after: segs, was }] for every key of either side, of the row's history (was: in neither side) and the row's other keys
+//   (a key never seen), every lane; more = entries whose stamps add thresholds (a reference to compare with)
+function rowCells(A, R, a, b, hist, more) {
+  const cands = rowThresholds(A, [a, b].concat(more || []));
+  const ia = identsOf(a), ib = identsOf(b);
+  const ids = [...new Set(ia.concat(ib).concat(hist || []))].concat([OTHER]);
   const out = [];
-  for (const id of ids) for (const lane of LANES) out.push({ R, id, lane: laneName(lane), before: segsOf(a, id, lane), after: segsOf(b, id, lane) });
+  for (const id of ids) {
+    const was = id !== OTHER && ia.indexOf(id) < 0 && ib.indexOf(id) < 0;
+    for (const lane of LANES) out.push({ R, id, lane: laneName(lane), before: segsOf(A, R, a, id, lane, cands), after: segsOf(A, R, b, id, lane, cands), was });
+  }
   return out;
+}
+function segsOf(A, R, ent, id, lane, cands) {
+  const segs = [];
+  for (const c of cands) { const o = outcomeAt(A, R, ent, id, lane, c); if (!segs.length || segs[segs.length - 1][1] !== o) segs.push([c, o]); }
+  return segs;
 }
 const segStr = (segs) => segs.map(([s, o], i) => (i === 0 ? o : 'from ' + new Date(s).toISOString() + ' ' + o)).join('; ');
 const lookup = (segs, t) => { let o = segs[0][1]; for (const [s, x] of segs) if (s <= t) o = x; return o; };
@@ -273,11 +281,44 @@ function keyLines(cells) {
   for (const c of cells) {
     const x = segStr(c.before), y = segStr(c.after);
     if (x === y) continue;
-    const k = c.R + '\u0000' + c.id + '\u0000' + x + ' => ' + y;
+    const k = c.R + '\u0000' + c.id + (c.was ? ' (was in this row)' : '') + '\u0000' + x + ' => ' + y;
     if (!by.has(k)) by.set(k, []);
     by.get(k).push(c.lane);
   }
   return [...by].map(([k, lanes]) => { const [R, id, d] = k.split('\u0000'); return 'key ' + R + ' ' + id + ' ' + lanes.join(',') + ': ' + d; });
+}
+// accepted before, and now not accepted, or accepted under another endless rules version, or unsealed where it was sealed
+const elpOf = (o) => { const m = /elp(\d+)/.exec(o); return m ? m[1] : ''; };
+const worseNow = (o1, o2) => /^accept/.test(o1) && o1 !== o2 && (!/^accept/.test(o2) || elpOf(o1) !== elpOf(o2) || (/^accept\(sealed/.test(o1) && !/^accept\(sealed/.test(o2)));
+// the raw changes of a file, with their values (what a digest shows when the effect lines say nothing; test/data-check-chain.js
+//   rawLines is the same rule): text -> leaf lines "<file> <path>: <before> -> <after>" -- objects by field (a 64-hex field
+//   name shortened to 8), a list by entries ("+ <entry>" / "- <entry>", or "order <before> -> <after>"), a side that is not
+//   there "(none)", not JSON "(not JSON)"; values as canonical JSON
+function rawLines(file, ta, tb) {
+  if (ta === tb) return [];
+  const parse = (t) => { if (t == null) return { none: true }; try { return { v: JSON.parse(t) }; } catch (e) { return { bad: true }; } };
+  const pa = parse(ta), pb = parse(tb);
+  const show = (p) => (p.none ? '(none)' : p.bad ? '(not JSON)' : canon(p.v));
+  if (pa.none || pb.none || pa.bad || pb.bad) return [file + ': ' + show(pa) + ' -> ' + show(pb)];
+  const out = [];
+  const seg = (k) => (/^[0-9a-f]{64}$/.test(k) ? k.slice(0, 8) : k);
+  const leaf = (p, x, y) => {
+    if (canon(x) === canon(y)) return;
+    const at = file + (p.length ? ' ' + p.join('.') : '');
+    if (isObj(x) && isObj(y)) { for (const k of [...new Set(Object.keys(x).concat(Object.keys(y)))].sort()) leaf(p.concat([seg(k)]), x[k], y[k]); return; }
+    if (Array.isArray(x) && Array.isArray(y)) {
+      const rest = x.map(canon), plus = [];
+      for (const v of y) { const i = rest.indexOf(canon(v)); if (i >= 0) rest.splice(i, 1); else plus.push(canon(v)); }
+      for (const v of plus) out.push(at + ': + ' + v);
+      for (const v of rest) out.push(at + ': - ' + v);
+      if (!plus.length && !rest.length) out.push(at + ': order ' + canon(x) + ' -> ' + canon(y));
+      return;
+    }
+    out.push(at + ': ' + (x === undefined ? '(none)' : canon(x)) + ' -> ' + (y === undefined ? '(none)' : canon(y)));
+  };
+  leaf([], pa.v, pb.v);
+  if (!out.length) out.push(file + ': (the same values, written another way)');
+  return out;
 }
 
 // ---------- the remote numbers ----------
@@ -303,14 +344,19 @@ function rulesLines(a, b) {
   return out;
 }
 // the self-check of a remote numbers side -> [message]
+//   (the log as written: tools/rules-cfg.js read() drops an entry it cannot read, so an entry it drops is a finding too)
 function rulesAbs(r) {
   if (r.bad) return ['rules-cfg.json: the job cannot use it (' + r.bad + ')'];
   const revs = r.log.map((x) => x.rev);
   const out = [];
   if (revs.some((x) => x >= r.rev)) out.push('rules-cfg.json: the log has revision ' + revs.filter((x) => x >= r.rev).join(', ') + ' at or above the current revision ' + r.rev);
-  if (new Set(revs).size !== revs.length) out.push('rules-cfg.json: the log has a revision twice (' + revs.filter((x, i) => revs.indexOf(x) !== i).join(', ') + ')');
+  const written = rawLog(r).map((x) => (isObj(x) ? x.rev : x));
+  if (new Set(written).size !== written.length) out.push('rules-cfg.json: the log has a revision twice (' + written.filter((x, i) => written.indexOf(x) !== i).map((x) => J(x)).join(', ') + ')');
+  if (isObj(r.raw) && r.raw.log !== undefined && !Array.isArray(r.raw.log)) out.push('rules-cfg.json: log is not a list');
+  if (rawLog(r).length !== r.log.length) out.push('rules-cfg.json: the log has ' + (rawLog(r).length - r.log.length) + ' entr' + (rawLog(r).length - r.log.length === 1 ? 'y' : 'ies') + ' the reader cannot read (tools/rules-cfg.js read() drops them)');
   return out;
 }
+const rawLog = (r) => (isObj(r.raw) && Array.isArray(r.raw.log) ? r.raw.log : []);
 // the names of a raw file the reader does not know (top-level / vals / log entries / their vals)
 function unknownNames(raw, keys) {
   const out = new Set();
@@ -394,9 +440,11 @@ function side(root, rev) {
 }
 // the job's reader as a commit carries it: its *.js files written out to a temp dir (no tar needed) -> { dir, key } (key = the
 //   files and their blobs; same = the key given: no copy, dir null)
+//   (and the job's workflow, for the environment its run step gives the reader: ELP_DEV_VER)
+const JOB_WORKFLOW = '.github/workflows/validate.yml';
 function codeOfCommit(root, rev, same) {
   const git = gitIn(root);
-  const list = String(git(['ls-tree', '-r', '-z', rev + '^{commit}'])).split('\0').filter(Boolean).map((l) => /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(l)).filter((m) => m && /\.js$/.test(m[2]));
+  const list = String(git(['ls-tree', '-r', '-z', rev + '^{commit}'])).split('\0').filter(Boolean).map((l) => /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(l)).filter((m) => m && (/\.js$/.test(m[2]) || m[2] === JOB_WORKFLOW));
   const key = list.map((m) => m[1] + ' ' + m[2]).join('\n');
   if (same !== undefined && same !== null && key === same) return { dir: null, key };
   const texts = readBlobs(root, [...new Set(list.map((m) => m[1]))], [rev + '^{tree}']);
@@ -406,30 +454,56 @@ function codeOfCommit(root, rev, same) {
 }
 function loadReaders(code) {
   const A = require(path.join(code, 'attest.js')), PP = require(path.join(code, 'points-plan.js'));
-  return { code, A, PP, V: require(path.join(code, 'validate.js')), RC: require(path.join(code, 'tools', 'rules-cfg.js')), channels: A.KEY_CHANNELS, elpMax: PP.ELP.VER };
+  // the dev key's endless rules version is the job's environment (validate.yml's run step sets ELP_DEV_VER), not the table's:
+  //   the check reads it as the job does, never from the shell it runs in (a digest must not follow whoever runs the tool)
+  let elpDev = null;
+  try { const m = /^\s*ELP_DEV_VER:\s*'?(\d+)'?\s*$/m.exec(fs.readFileSync(path.join(code, JOB_WORKFLOW), 'utf8')); if (m) elpDev = m[1]; } catch (e) { elpDev = null; }
+  return { code, A, PP, V: require(path.join(code, 'validate.js')), RC: require(path.join(code, 'tools', 'rules-cfg.js')), channels: A.KEY_CHANNELS, elpMax: PP.ELP.VER, elpDev };
 }
 
 // ---------- memory: the facts of the past, from the base backwards ----------
 // -> { stamped: Map id -> Set rows (rows it carried a retire stamp in), ids: Set, rows: Set, revLast: Map rev -> J(vals)
-//      (the newest version it was in force), lastGood: { [file]: { text, blob } }, versions }
+//      (the newest version it was in force), lastGood: { [file]: { text, blob } }, versions,
+//      homes: Map id -> Set rows (the rows a key is in when it first appears; a home it later leaves while it stays in
+//      another of its homes was a copy taken out, and stops being one) }
+// (--full-history: a merge's side is history too, git's default simplification could drop it)
 function memory(root, base, ctx, bs) {
-  const mem = { stamped: new Map(), ids: new Set(), rows: new Set(), revLast: new Map(), lastGood: {}, versions: 0 };
+  const mem = { stamped: new Map(), ids: new Set(), rows: new Set(), revLast: new Map(), lastGood: {}, versions: 0, homes: new Map() };
   const git = gitIn(root);
   if (String(git(['rev-parse', '--is-shallow-repository'])).trim() === 'true') throw new Error('a shallow clone: the history (the memory) is not all there');
-  const log = String(git(['log', '-m', '--raw', '--no-abbrev', '--format=C %H', base, '--', KEYS_FILE, RULES_FILE]));
-  const vers = [], seenBlob = new Set();
+  const log = String(git(['log', '-m', '--full-history', '--raw', '--no-abbrev', '--format=C %H', base, '--', KEYS_FILE, RULES_FILE]));
+  const vers = [], seenBlob = new Set(), keySeq = [];   // keySeq: the key table's versions as history has them, newest first
   for (const l of log.split('\n')) {
     const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\t(.+)$/.exec(l);
     if (!m || /^0+$/.test(m[1]) || (m[2] !== KEYS_FILE && m[2] !== RULES_FILE)) continue;
+    if (m[2] === KEYS_FILE) keySeq.push(m[1]);
     if (seenBlob.has(m[2] + ' ' + m[1])) continue;
     seenBlob.add(m[2] + ' ' + m[1]);
     vers.push({ file: m[2], blob: m[1] });
   }
   // the base's own copies too (a base whose file never changed in a commit of its own still has it)
   bs = bs || side(root, base);
-  for (const f of [KEYS_FILE, RULES_FILE]) { const b = bs.blob(f); if (b !== '-' && !seenBlob.has(f + ' ' + b)) { seenBlob.add(f + ' ' + b); vers.unshift({ file: f, blob: b }); } }
+  for (const f of [KEYS_FILE, RULES_FILE]) {
+    const b = bs.blob(f);
+    if (b === '-') continue;
+    if (f === KEYS_FILE && keySeq[0] !== b) keySeq.unshift(b);
+    if (!seenBlob.has(f + ' ' + b)) { seenBlob.add(f + ' ' + b); vers.unshift({ file: f, blob: b }); }
+  }
   if (!vers.length) return mem;
   const texts = readBlobs(root, [...new Set(vers.map((v) => v.blob))], [base, '--', KEYS_FILE, RULES_FILE]);
+  const tables = new Map();
+  for (const blob of keySeq.slice().reverse()) {   // oldest first
+    if (!tables.has(blob)) { let j = null; try { j = JSON.parse(texts.get(blob).toString('utf8')); } catch (e) { j = null; } tables.set(blob, isObj(j) && isObj(j.keys) ? j.keys : null); }
+    const K = tables.get(blob);
+    if (!K) continue;
+    const where = new Map();
+    for (const R of Object.keys(K)) for (const id of identsOf(K[R])) { if (!where.has(id)) where.set(id, new Set()); where.get(id).add(R); }
+    for (const [id, rs] of where) {
+      const hs = mem.homes.get(id);
+      if (!hs) { mem.homes.set(id, new Set(rs)); continue; }
+      if ([...hs].some((r) => rs.has(r))) for (const r of [...hs]) if (!rs.has(r)) hs.delete(r);
+    }
+  }
   mem.versions = vers.length;
   for (const v of vers) {   // newest first
     const text = texts.get(v.blob).toString('utf8');
@@ -503,9 +577,13 @@ function check(opts) {
     ctx = loadReaders(headDir);
     bctx = baseDir && baseDir !== headDir ? loadReaders(baseDir) : ctx;
     ctx.base = bctx;
-    const r = run(ctx, root, opts, now);
-    r.code = opts.code ? 'the code option' : opts.head ? 'the tree of ' + opts.head : 'the code on disk';
-    return r;
+    const prevElp = process.env.ELP_DEV_VER;
+    if (ctx.elpDev === null) delete process.env.ELP_DEV_VER; else process.env.ELP_DEV_VER = ctx.elpDev;
+    try {
+      const r = run(ctx, root, opts, now);
+      r.code = opts.code ? 'the code option' : opts.head ? 'the tree of ' + opts.head : 'the code on disk';
+      return r;
+    } finally { if (prevElp === undefined) delete process.env.ELP_DEV_VER; else process.env.ELP_DEV_VER = prevElp; }
   } finally {
     for (const d of tmps) fs.rmSync(d, { recursive: true, force: true });
     for (const c of [ctx, bctx]) if (c && c.tmp) { fs.rmSync(c.tmp, { recursive: true, force: true }); c.tmp = null; }
@@ -530,11 +608,14 @@ function run(ctx, root, opts, now) {
   if (!base) {
     for (const f of headFind) never(f.msg);
     errors.push(...rulesHeadFind);
-    notes.push(opts.selfOnly ? 'self-check only (no base)' : 'no base (a new branch): the self-check only, nothing compared');
-    res.tier = errors.length ? 'never' : 'routine';
+    notes.push(opts.selfOnly ? 'self-check only (no base): nothing compared' : 'no base (a new branch): the self-check only, nothing compared');
+    res.tier = errors.length ? 'never' : 'self-check';
     return res;
   }
   const mem = memory(root, base, ctx, B);
+  // the keys whose home is a row (memory): the row's cells include them, in neither side as they may be
+  const rowHomes = new Map();
+  for (const [id, rs] of mem.homes) for (const R of rs) { if (!rowHomes.has(R)) rowHomes.set(R, []); rowHomes.get(R).push(id); }
   // ---- the base ----
   const kbText = B.read(KEYS_FILE), rbText = B.read(RULES_FILE);
   const repairs = [];
@@ -570,42 +651,76 @@ function run(ctx, root, opts, now) {
   const rulesBaseFind = rulesAbs(rulesEff(rbText, ctx.base || ctx));   // (the base's readers)
   for (const m of rulesHeadFind) { if (rh === rbText && rulesBaseFind.indexOf(m) >= 0) pre.push('preexisting: ' + m); else never(m); }
   // a key that went live is not in its row in the base (it came in past the check)
-  for (const [id, rs] of mem.stamped) for (const R of rs) if (identsOf(KA[R]).indexOf(id) < 0) pre.push('preexisting: key ' + short(id) + ' went live in row ' + R + ' and is not in that row in the base');
+  for (const [id, rs] of mem.stamped) for (const R of rs) if ((mem.homes.get(id) || new Set()).has(R) && identsOf(KA[R]).indexOf(id) < 0) pre.push('preexisting: key ' + short(id) + ' went live in row ' + R + ' and is not in that row in the base');
   // base rows that fail the self-check and that this push changes: repaired (no sealed rule, never routine)
   const baseRowBad = new Map();
   for (const f of baseFind) for (const u of f.units) if (u.startsWith('row:') && !baseRowBad.has(u.slice(4))) baseRowBad.set(u.slice(4), f.msg);
-  for (const R of changed) if (baseRowBad.has(R) && R in KA) repairs.push('repair: base row ' + R + ' fails the self-check (' + baseRowBad.get(R).replace(/^attest-keys\.json \S+: /, '') + ')');
-  // ---- outcomes of the changed rows ----
-  const cells = [];
-  for (const R of changed) if (claimable(R)) cells.push(...rowCells(A, R, KA[R], KB[R]));
-  const kLines = keyLines(cells);
-  // ---- never: keys ----
+  for (const R of changed) if (baseRowBad.has(R) && R in KA) repairs.push('repair: base row ' + R + ' fails the self-check (' + baseRowBad.get(R).replace(/^attest-keys\.json \S+: /, '') + ')' + (R in KB ? '' : ' -- taken out'));
+  // ---- never: rows and keys only come in ----
+  // A row of the base stays (dropped, its records wait unanswered past the chain wait, and a later row of that name would
+  //   reject them), and a key of a base row stays in it. The repairs that take something out: a base row the reader cannot
+  //   use as a row (not an object, no list of keys, no key it can read) or whose name no edit can fix (no build number) goes;
+  //   a key leaves a row that is not its home (memory: a later copy, or a row it was moved to past the check) when the head
+  //   has it in one of its homes (when every row it is in has been its home since it first came in, one of them may give
+  //   it up); the dev key, or an all-0 / all-f key, leaves a build row. Those cells are left out of "a new rejection" below.
+  const devA = new Set(identsOf(KA.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));   // (the dev key by home)
+  const rowsWith = (id) => Object.keys(KA).filter((S) => identsOf(KA[S]).indexOf(id) >= 0);
+  const mayGo = (R) => !isObj(KA[R]) || !Array.isArray(KA[R].pubs) || !identsOf(KA[R]).length || (R !== 'dev' && !/^[0-9]{10}$/.test(R));
+  const mayLeave = (R, id) => {
+    if (R !== 'dev' && (devA.has(id) || KA[R].pubs.some((p) => typeof p === 'string' && identOf(p) === id && (/^0+$/.test(p) || /^f+$/i.test(p))))) return 'not a package key';
+    const hs = mem.homes.get(id) || new Set();
+    const homeInHead = [...hs].filter((S) => identsOf(KB[S]).indexOf(id) >= 0);
+    if (!hs.has(R)) return homeInHead.length ? 'a copy: the key is ' + homeInHead.join(', ') + '\'s, and stays there' : null;
+    const rs = rowsWith(id);
+    return rs.length >= 2 && rs.every((S) => hs.has(S)) && homeInHead.some((S) => S !== R) ? 'one key in rows ' + rs.join(', ') + ' since it first came in' : null;
+  };
+  const leaves = new Set();
   for (const R of Object.keys(KA)) {
+    if (!(R in KB)) {
+      // (a row whose every key may leave it -- copies of keys whose own rows keep them -- has no key of its own: it may go)
+      const ids = identsOf(KA[R]), copies = ids.length > 0 && ids.every((id) => mayLeave(R, id));
+      if (!mayGo(R) && !copies) never('attest-keys.json ' + R + ': the row is removed -- rows and keys only come in (its records would wait unanswered, and a row of that name later would reject them); to stop taking its keys, revoke them (revokedAt)');
+      else {
+        if (!baseRowBad.has(R)) repairs.push('repair: base row ' + R + ' ' + (copies ? 'holds no key of its own (' + ids.map((id) => short(id) + ': ' + mayLeave(R, id)).join('; ') + ')' : 'has no key the reader can use') + ' -- taken out');
+        for (const id of ids) leaves.add(R + '\u0000' + id);
+      }
+      continue;
+    }
     const ea = KA[R];
     if (!isObj(ea) || !Array.isArray(ea.pubs)) continue;
     const inHead = identsOf(KB[R]);
     for (const p of ea.pubs) {
       const id = identOf(p);
-      if (!id) continue;
-      const revoked = A.keyHoldReason(R, ea, p, { channel: null, nowMs: now }) === 'revoked';
-      if ((mem.stamped.has(id) || revoked) && inHead.indexOf(id) < 0) never('attest-keys.json ' + R + ' key ' + short(id) + ': ' + (mem.stamped.has(id) ? 'went live (a retire stamp in history)' : 'is revoked') + ' and leaves its row -- a key that went live never goes; to stop taking it, revoke it (revokedAt)');
-      if (revoked && inHead.indexOf(id) >= 0) {
-        const rv = readerMs(((ea.pubInfo || {})[p] || {}).revokedAt);
+      if (!id || leaves.has(R + '\u0000' + id)) continue;
+      if (inHead.indexOf(id) < 0) {
+        const why = mayLeave(R, id);
+        if (why) { leaves.add(R + '\u0000' + id); repairs.push('repair: key ' + short(id) + ' out of row ' + R + ' (' + why + ')'); }
+        else never('attest-keys.json ' + R + ' key ' + short(id) + ': leaves its row' + (mem.stamped.has(id) ? ' (it went live: a retire stamp in history)' : '') + ' -- rows and keys only come in; to stop taking it, revoke it (revokedAt)');
+        continue;
+      }
+      if (A.keyHoldReason(R, ea, p, { channel: null, nowMs: now }) === 'revoked') {
+        const rv = readerMs(((isObj(ea.pubInfo) && isObj(ea.pubInfo[p])) ? ea.pubInfo[p] : {}).revokedAt);
         const eb = KB[R], ok = eb.pubs.filter((q) => identOf(q) === id).every((q) => { const v = readerMs(((isObj(eb.pubInfo) && isObj(eb.pubInfo[q])) ? eb.pubInfo[q] : {}).revokedAt); return v !== null && v <= rv; });
         if (!ok) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force (' + ea.pubInfo[p].revokedAt + ') is moved later or taken off -- a revoke in force only ever moves earlier');
       }
     }
   }
-  // (a record signed by the dev key is never a player's: on the production board it is rejected by design, dev-key-on-prod)
-  const devIds = new Set(identsOf(KA.dev).concat(identsOf(KB.dev)));
+  // ---- outcomes of the changed rows ----
+  const cells = [];
+  for (const R of changed) if (claimable(R)) cells.push(...rowCells(A, R, KA[R], KB[R], rowHomes.get(R)));
+  const kLines = keyLines(cells);
+  // ---- never: no new rejection ----
+  // (a record signed by the dev key is never a player's: on the production board it is rejected by design, dev-key-on-prod;
+  //   the dev keys are the dev row's by home -- a package key moved into the dev row past the check is still a package key)
+  const devIds = new Set(identsOf(KA.dev).concat(identsOf(KB.dev)).filter((id) => !mem.homes.has(id) || mem.homes.get(id).has('dev')));
   for (const c of cells) {
     const at = [...new Set(c.before.map((x) => x[0]).concat(c.after.map((x) => x[0])))];
     const boards = devIds.has(c.id) ? [['test', testOf]] : [['production', prodOf], ['test', testOf]];
     let named = false;
-    if (c.id !== OTHER) for (const t of at) {
+    if (c.id !== OTHER && !leaves.has(c.R + '\u0000' + c.id)) for (const t of at) {
       const o1 = lookup(c.before, t), o2 = lookup(c.after, t);
       for (const [board, f] of boards) {
-        if (f(o2) === 'reject' && f(o1) !== 'reject') { never('attest-keys.json ' + c.R + ' key ' + short(c.id) + ' ' + c.lane + ': ' + o1 + ' -> ' + o2 + ' on the ' + board + ' board -- a record that waited or settled would be rejected' + (/bad-sig/.test(o2) ? ' and flagged' : '') + '; a key registered by mistake is revoked (and the right one added) in the same push'); named = true; break; }
+        if (f(o2) === 'reject' && f(o1) !== 'reject') { never('attest-keys.json ' + c.R + ' key ' + short(c.id) + (c.was ? ' (was in this row)' : '') + ' ' + c.lane + ': ' + o1 + ' -> ' + o2 + ' on the ' + board + ' board -- a record that waited or settled would be rejected' + (/bad-sig/.test(o2) ? ' and flagged' : '') + '; a key registered by mistake is revoked (and the right one added) in the same push'); named = true; break; }
       }
       if (named) break;
     }
@@ -625,12 +740,13 @@ function run(ctx, root, opts, now) {
       else if (rb.rev === ra.rev && J(rb.vals) !== J(ra.vals)) red('revision ' + ra.rev + ' kept with other numbers (tools/rules-cfg.js set raises the revision)');
       else if (rb.rev === ra.rev + 1 && mem.revLast.has(rb.rev) && mem.revLast.get(rb.rev) !== J(rb.vals)) red('revision ' + rb.rev + ' was in force with other numbers (' + mem.revLast.get(rb.rev) + '); write it back with those numbers first');
       if (!rulesRepair) {
-        const same = (x, y) => J(x) === J(y);
-        if (rb.rev === ra.rev && !same(rb.log, ra.log)) red('the log changed at revision ' + ra.rev + ' -- the log is the base\'s, entry for entry');
+        // (the log as written, entry for entry: an entry the reader would drop is a change too)
+        const same = (x, y) => canon(x) === canon(y);
+        if (rb.rev === ra.rev && !same(rawLog(rb), rawLog(ra))) red('the log changed at revision ' + ra.rev + ' -- the log is the base\'s, entry for entry');
         if (rb.rev === ra.rev + 1) {
-          const first = rb.log[0], want = ra.log.slice(0, ctx.RC.LOG_CAP - 1);
+          const first = rb.log[0], firstRaw = rawLog(rb)[0], want = rawLog(ra).slice(0, ctx.RC.LOG_CAP - 1);
           const u = first && first.until !== undefined ? isoMs(first.until) : null;
-          if (!first || first.rev !== ra.rev || J(first.vals) !== J(ra.vals) || u === null || u > now + HOUR || !same(rb.log.slice(1), want)) red('the log of revision ' + rb.rev + ' is not the base\'s current numbers (until an ISO time, not after the push + 1 h) in front of the base\'s log');
+          if (!first || !isObj(firstRaw) || Object.keys(firstRaw).some((k) => ['rev', 'vals', 'until'].indexOf(k) < 0) || first.rev !== ra.rev || J(first.vals) !== J(ra.vals) || u === null || u > now + HOUR || !same(rawLog(rb).slice(1), want)) red('the log of revision ' + rb.rev + ' is not the base\'s current numbers (until an ISO time, not after the push + 1 h) in front of the base\'s log');
         }
       }
     }
@@ -639,19 +755,20 @@ function run(ctx, root, opts, now) {
   }
   // ---- the tier ----
   effects.push(...repairs, ...kLines.concat(rLines).sort());
-  // raw changes with no effect line (a field the reader does not read, a name it does not know)
-  for (const R of changed) {
-    const a = KA[R], b = KB[R];
-    if (!isObj(a) || !isObj(b)) { rawPaths.push('attest-keys.json keys.' + R + (isObj(a) ? ' removed' : ' added')); continue; }
-    for (const f of new Set(Object.keys(a).concat(Object.keys(b)))) {
-      if (f === 'pubInfo' && isObj(a.pubInfo) && isObj(b.pubInfo)) {
-        for (const p of new Set(Object.keys(a.pubInfo).concat(Object.keys(b.pubInfo)))) if (canon(a.pubInfo[p]) !== canon(b.pubInfo[p])) rawPaths.push('attest-keys.json keys.' + R + '.pubInfo.' + short(p));
-      } else if (canon(a[f]) !== canon(b[f])) rawPaths.push('attest-keys.json keys.' + R + '.' + f);
-    }
+  // the raw changes, with their values (what a digest shows when the effect lines say nothing)
+  rawPaths.push(...rawLines(KEYS_FILE, kbText, kh), ...rawLines(RULES_FILE, rbText, rh));
+  // relative to now (not in the digest): !! = worse right now (accepted -> not accepted / another elp / unsealed), or held
+  //   from within 6 days
+  const nowWorse = new Map();
+  for (const c of cells) {
+    if (c.id === OTHER) continue;
+    const o1 = lookup(c.before, now), o2 = lookup(c.after, now);
+    if (!worseNow(o1, o2)) continue;
+    const k = c.R + ' ' + short(c.id) + (c.was ? ' (was in this row)' : '') + '\u0000' + o1 + ' => ' + o2;
+    if (!nowWorse.has(k)) nowWorse.set(k, []);
+    nowWorse.get(k).push(c.lane);
   }
-  if (parsed && isObj(ja) && canon(Object.assign({}, ja, { keys: null })) !== canon(Object.assign({}, jh, { keys: null }))) rawPaths.push('attest-keys.json (top level)');
-  if (rh !== rbText) rawPaths.push('rules-cfg.json' + (rh == null ? ' removed' : rbText == null ? ' added' : ''));
-  // relative to now (not in the digest)
+  for (const [k, lanes] of nowWorse) { const [who, d] = k.split('\u0000'); relative.push('!! key ' + who + ' ' + lanes.join(',') + ': ' + d + ' right now'); }
   for (const c of cells) {
     if (segStr(c.before) === segStr(c.after)) continue;
     for (const [s, o] of c.after.slice(1)) {
@@ -660,14 +777,14 @@ function run(ctx, root, opts, now) {
       relative.push((fresh ? '!! ' : '   ') + 'key ' + c.R + ' ' + short(c.id) + ' ' + c.lane + ': ' + o + (d <= 0 ? ' already since ' + new Date(s).toISOString() : ' starts in ' + (d < HOUR ? Math.ceil(d / 60000) + ' min' : d < 2 * DAY ? (d / HOUR).toFixed(1) + ' h' : (d / DAY).toFixed(1) + ' days')));
     }
   }
-  for (const R of changed) if (isObj(KA[R]) && !(R in KB) && KA[R].pubs.every((p) => !isObj((KA[R].pubInfo || {})[p]) || KA[R].pubInfo[p].retiredAt === undefined)) relative.push('!! row ' + R + ' removed and none of its keys carries a retire stamp: this may be a package that is live');
   const dedupe = (xs) => [...new Set(xs)];
   res.relative = dedupe(relative);
   if (errors.length) { res.tier = 'never'; errors.push(NEVER_NOTE); return finishTrailers(res, root, base, opts, null); }
-  // routine: one shape per changed row, the remote numbers untouched, nothing else changed, and the outcomes as the shape says
+  // routine: one shape per changed row, the remote numbers untouched, nothing else changed, and the outcomes exactly those
+  //   of the base with only that change
   const shapes = routineShapes(ctx, KA, KB, changed, mem, now, rh === rbText && !repairs.length && (!parsed || canon(Object.assign({}, ja, { keys: null })) === canon(Object.assign({}, jh, { keys: null }))));
   if (shapes.ok) {
-    const lock = effectLock(cells, shapes.of, KA, now);
+    const lock = effectLock(A, cells, shapes.of, KA, KB, now, rowHomes);
     if (lock.length) notes.push('the routine shape' + (shapes.list.length > 1 ? 's' : '') + ' (' + shapes.list.join(', ') + ') but not the routine outcome: ' + lock.slice(0, 3).join(' | '));
     else { res.tier = 'routine'; notes.push('routine: ' + (shapes.list.join(', ') || 'no change')); return finishTrailers(res, root, base, opts, null); }
   } else if (shapes.why) notes.push('not routine: ' + shapes.why);
@@ -677,6 +794,7 @@ function run(ctx, root, opts, now) {
   res.tier = 'digest';
   return finishTrailers(res, root, base, opts, res.digest);
 }
+
 function finishTrailers(res, root, base, opts, digest) {
   const trailers = base && opts.head ? trailersOf(root, base, opts.head) : [];
   res.trailers = trailers.map((t) => t.value);
@@ -695,6 +813,9 @@ function routineShapes(ctx, KA, KB, changed, mem, now, restSame) {
   if (!restSame) return { ok: false, why: 'the remote numbers, the top of the table or a repaired base changed' };
   const noStamp = (i) => !isObj(i) || STAMPS.every((f) => i[f] === undefined);
   const inf = (e, p) => (isObj(e) && isObj(e.pubInfo) && isObj(e.pubInfo[p]) ? e.pubInfo[p] : {});
+  // a passive key (one the shape does not add or stamp) carries ch / elp only: a field with no effect of its own (keepUntil
+  //   with no stamp, a revokedAt the reader does not reach) must not ride along into an outcome a routine push makes
+  const passive = (i) => Object.keys(i).every((f) => f === 'ch' || f === 'elp');
   for (const R of changed) {
     const a = KA[R], b = KB[R];
     const fail = (why) => ({ ok: false, why: R + ': ' + why });
@@ -709,11 +830,12 @@ function routineShapes(ctx, KA, KB, changed, mem, now, restSame) {
         if (!noStamp(i)) return fail('key ' + short(p) + ' carries a stamp');
         if (i.ch === 'ea' && i.elp === undefined) return fail('ea key ' + short(p) + ' without elp');
       }
-      of.set(R, { shape: 'new row', keys: b.pubs.map(identOf) }); list.push('new row ' + R);
+      of.set(R, { shape: 'new row', keys: b.pubs.map(identOf), ref: { pubs: b.pubs.slice(), sealed: true, pubInfo: b.pubs.reduce((m, p) => (m[p] = Object.assign({ ch: inf(b, p).ch }, inf(b, p).elp === undefined ? {} : { elp: inf(b, p).elp }), m), {}) } });
+      list.push('new row ' + R);
       continue;
     }
     const diff = new Set(Object.keys(a).concat(Object.keys(b)).filter((f) => canon(a[f]) !== canon(b[f])));
-    if (diff.size === 1 && diff.has('at')) { of.set(R, { shape: 'at', keys: [] }); list.push('at ' + R); continue; }
+    if (diff.size === 1 && diff.has('at')) { of.set(R, { shape: 'at', keys: [], ref: JSON.parse(J(a)) }); list.push('at ' + R); continue; }
     if (!Array.isArray(a.pubs)) return fail('a base row without pubs');
     // the keys added may stand anywhere in the list (the release tool puts the new one first; the reader tries the keys of a
     //   row in turn and the keys differ, so their order changes no outcome), the row's own keys keep their order
@@ -725,6 +847,7 @@ function routineShapes(ctx, KA, KB, changed, mem, now, restSame) {
       && a.pubs.every((p) => canon(inf(a, p)) === canon(inf(b, p))) && Object.keys(isObj(b.pubInfo) ? b.pubInfo : {}).every((p) => a.pubs.indexOf(p) >= 0 || added.indexOf(p) >= 0)) {   // S2 key added
       const ch0 = inf(a, a.pubs[0]).ch, elp0 = inf(a, a.pubs[0]).elp;
       if (!a.pubs.every((p) => noStamp(inf(a, p)))) return fail('a key added to a row with a stamp');
+      if (!a.pubs.every((p) => passive(inf(a, p)))) return fail('a key added to a row whose keys carry more than ch / elp');
       if (!a.pubs.every((p) => inf(a, p).ch === ch0 && inf(a, p).elp === elp0)) return fail('a key added to a row whose keys differ in ch / elp');
       for (const p of added) {
         const id = identOf(p), i = inf(b, p);
@@ -732,55 +855,66 @@ function routineShapes(ctx, KA, KB, changed, mem, now, restSame) {
         if (!noStamp(i)) return fail('key ' + short(p) + ' carries a stamp');
         if (i.ch !== ch0 || i.elp !== elp0) return fail('key ' + short(p) + ': another ch / elp than its row');
       }
-      of.set(R, { shape: 'key added', keys: added.map(identOf) }); list.push('key added ' + R);
+      const ref = JSON.parse(J(a));
+      if (!isObj(ref.pubInfo)) ref.pubInfo = {};
+      for (const p of added) { ref.pubs.push(p); ref.pubInfo[p] = Object.assign({ ch: ch0 }, elp0 === undefined ? {} : { elp: elp0 }); }
+      of.set(R, { shape: 'key added', keys: added.map(identOf), ref }); list.push('key added ' + R);
       continue;
     }
     if (diff.size === 1 && diff.has('pubInfo') && isObj(a.pubInfo) && isObj(b.pubInfo) && canon(Object.keys(a.pubInfo).sort()) === canon(Object.keys(b.pubInfo).sort())) {   // S3 retire stamp
-      const stamped = [];
+      const stamped = [], ref = JSON.parse(J(a));
       for (const p of Object.keys(b.pubInfo)) {
         const x = inf(a, p), y = inf(b, p);
         if (canon(x) === canon(y)) continue;
         const y2 = Object.assign({}, y); delete y2.retiredAt;
         if (x.retiredAt !== undefined || y.retiredAt === undefined || canon(x) !== canon(y2)) return fail('key ' + short(p) + ': not only a retire stamp put on');
+        if (!passive(x)) return fail('key ' + short(p) + ': the base carries ' + Object.keys(x).filter((f) => f !== 'ch' && f !== 'elp').join(', ') + ' (a routine stamp is for a key with ch / elp alone)');
         const id = identOf(p);
-        if (!id || mem.stamped.has(id)) return fail('key ' + short(p) + ' was stamped before');
+        if (!id || (mem.stamped.get(id) || new Set()).has(R)) return fail('key ' + short(p) + ' was stamped in this row before');
         const rt = isoMs(y.retiredAt);
         if (rt === null || rt < now - DAY || rt > now + HOUR) return fail('key ' + short(p) + ': the stamp is not within push - 24 h .. push + 1 h');
         const succ = Object.keys(KB).some((S) => S !== R && /^[0-9]{10}$/.test(S) && Number(S) > Number(R) && isObj(KB[S]) && KB[S].sealed === true && Array.isArray(KB[S].pubs)
           && KB[S].pubs.some((q) => inf(KB[S], q).ch === y.ch) && KB[S].pubs.every((q) => inf(KB[S], q).retiredAt === undefined && inf(KB[S], q).revokedAt === undefined));
         if (!succ) return fail('key ' + short(p) + ': no successor of channel ' + y.ch + ' in the head (a larger build, sealed, no key stamped or revoked)');
-        stamped.push(id);
+        ref.pubInfo[p] = Object.assign({ ch: x.ch }, x.elp === undefined ? {} : { elp: x.elp }, { retiredAt: y.retiredAt });
+        stamped.push({ id, rt, ch: y.ch });
       }
-      of.set(R, { shape: 'retire stamp', keys: stamped, ch: stamped.map((id) => inf(b, b.pubs.find((q) => identOf(q) === id)).ch) }); list.push('retire stamp ' + R);
+      of.set(R, { shape: 'retire stamp', keys: stamped.map((s) => s.id), stamped, ref }); list.push('retire stamp ' + R);
       continue;
     }
     return fail('not one of the routine shapes (' + [...diff].join(', ') + ' changed)');
   }
   return { ok: true, of, list };
 }
-// the second lock: -> [why] (empty = every changed outcome is a transition of its row's shape)
-function effectLock(cells, of, KA, now) {
+// the second lock: the outcomes of each changed row are EXACTLY those of the base with only its shape's change (the reference
+//   the shape is built from its own parameters -- row, keys, ch / elp, stamp time -- not copied from the head), every key of
+//   the row and of its history, every reading, every threshold; and that change is the routine one: added keys pending /
+//   rejected -> accepted (sealed) or pending; a new row's other keys pending -> rejected; a stamped key accepted exactly
+//   until stamp + grace, then pending(key-retired), on its own channel, from push + 6 days at the earliest. -> [why]
+function effectLock(A, cells, of, KA, KB, now, rowHomes) {
   const out = [];
   const one = (segs) => (segs.length === 1 ? segs[0][1] : null);
-  const own = new Set();
-  for (const c of cells) {
-    const x = segStr(c.before), y = segStr(c.after);
-    const s = of.get(c.R);
-    if (x === y) continue;
-    let fine = false;
-    if (!s) fine = false;
-    else if (s.shape === 'new row' || s.shape === 'key added') {
-      if (c.id === OTHER) fine = s.shape === 'new row' && x === 'pending(unknown-key)' && y === 'reject(bad-sig)';
-      else fine = s.keys.indexOf(c.id) >= 0 && one(c.before) !== null && !/^accept/.test(one(c.before)) && one(c.after) !== null && /^accept\(sealed|^pending/.test(one(c.after));
-    } else if (s.shape === 'retire stamp') {
-      const b0 = one(c.before);
-      fine = c.id !== OTHER && s.keys.indexOf(c.id) >= 0 && b0 !== null && /^accept/.test(b0) && c.after.length === 2 && c.after[0][1] === b0 && c.after[1][1] === 'pending(key-retired)' && c.after[1][0] >= now + 6 * DAY;
-      if (fine) own.add(c.R + '\u0000' + c.id + '\u0000' + c.lane);
+  for (const [R, s] of of) {
+    const a = KA[R], b = KB[R];
+    const cands = rowThresholds(A, [a, b, s.ref]);
+    const ids = [...new Set(identsOf(a).concat(identsOf(b)).concat(identsOf(s.ref)).concat(rowHomes.get(R) || []))].concat([OTHER]);
+    const stamped = new Map((s.stamped || []).map((x) => [x.id, x]));
+    for (const id of ids) for (const lane of LANES) {
+      const ln = laneName(lane);
+      const bs = segsOf(A, R, a, id, lane, cands), hs = segsOf(A, R, b, id, lane, cands), rs = segsOf(A, R, s.ref, id, lane, cands);
+      const who = R + ' ' + (id === OTHER ? OTHER : short(id)) + ' ' + ln;
+      if (segStr(hs) !== segStr(rs)) { out.push(who + ': ' + segStr(hs) + ', the base with only the ' + s.shape + ' gives ' + segStr(rs)); continue; }
+      let fine;
+      if (id === OTHER) fine = segStr(bs) === segStr(rs) || (s.shape === 'new row' && segStr(bs) === 'pending(unknown-key)' && segStr(rs) === 'reject(bad-sig)');
+      else if ((s.shape === 'new row' || s.shape === 'key added') && s.keys.indexOf(id) >= 0) fine = one(bs) !== null && !/^accept/.test(one(bs)) && one(rs) !== null && /^accept\(sealed|^pending/.test(one(rs));
+      else if (stamped.has(id)) {
+        const st = stamped.get(id), b0 = one(bs);
+        fine = b0 !== null && /^accept/.test(b0) ? (rs.length === 2 && rs[0][1] === b0 && rs[1][1] === 'pending(key-retired)' && rs[1][0] === st.rt + A.KEY_RETIRE_GRACE_MS + 1 && rs[1][0] >= now + 6 * DAY) : segStr(bs) === segStr(rs);
+        if (ln === st.ch && !(b0 !== null && /^accept/.test(b0))) { fine = false; out.push(R + ' ' + short(id) + ': the stamp does not retire it on its channel ' + st.ch); continue; }
+      } else fine = segStr(bs) === segStr(rs);
+      if (!fine) out.push(who + ': ' + segStr(bs) + ' => ' + segStr(rs));
     }
-    if (!fine) out.push(c.R + ' ' + (c.id === OTHER ? OTHER : short(c.id)) + ' ' + c.lane + ': ' + x + ' => ' + y);
   }
-  // a retire stamp must take effect on its key's own channel
-  for (const [R, s] of of) if (s.shape === 'retire stamp') s.keys.forEach((id, i) => { if (!own.has(R + '\u0000' + id + '\u0000' + s.ch[i])) out.push(R + ' ' + short(id) + ': the stamp does not retire it on its channel ' + s.ch[i]); });
   return out;
 }
 
@@ -804,14 +938,14 @@ function cli(argv, io) {
   for (const n of r.preexisting) out.log(n);
   if (r.effects.length && r.tier !== 'routine') { out.log('effects (these lines are what a digest approves):'); for (const l of r.effects) out.log('  ' + l); }
   if (r.relative.length) { out.log('relative to now (not in the digest):'); for (const l of r.relative) out.log('  ' + l); }
-  if (r.rawPaths.length && r.tier !== 'routine') out.log('raw changes: ' + r.rawPaths.join(' · '));
+  if (r.rawPaths.length && r.tier !== 'routine') { out.log('raw changes (the files as written, before -> after):'); for (const l of r.rawPaths) out.log('  ' + l); }
   for (const e of r.errors) out.log('BAD  ' + e);
   if (r.needs.length) out.log('Data-check-allow: ' + r.needs[0] + '\n  (to approve: put that line in the trailer block -- the last paragraph -- of a commit of this push)');
-  out.log(r.errors.length ? 'data-check: ' + r.errors.length + ' finding(s) -- the data is not pushed / not kept as is' : 'data-check: ok (' + r.tier + ')');
+  out.log(r.errors.length ? 'data-check: ' + r.errors.length + ' finding(s) -- the data is not pushed / not kept as is' : r.tier === 'self-check' ? 'data-check: ok (self-check only, nothing compared)' : 'data-check: ok (' + r.tier + ')');
   return r.errors.length ? 1 : 0;
 }
 
-module.exports = { dupKeys, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, unknownNames, memory, side, codeOfCommit,
-  trailersOf, check, cli, routineShapes, effectLock, ELP_FROM, ISO, FAR, TAG, OTHER, NEVER_NOTE };
+module.exports = { dupKeys, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
+  trailersOf, check, cli, routineShapes, effectLock, worseNow, ELP_FROM, ISO, FAR, TAG, OTHER, NEVER_NOTE };
 
 if (require.main === module) process.exit(cli(process.argv.slice(2)));
