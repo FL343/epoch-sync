@@ -38,12 +38,16 @@
 //   [5] over the chain: since the last injection, a cell a landed state accepted or held (pending(key-*)) at its push
 //       instant, in a row that state had sound, is never rejected at a later push instant.
 //   [6] the screen of a digest: a cell worse right now (accepted -> not, another elp, sealed -> unsealed) is named on a !!
-//       line; every raw change is shown with its values (rawLines: the tool's raw lines include these).
-//   The tool never crashes on a table that parses (a crash is "could not check": the push gate refuses it).
+//       line; so is a cell taken longer than before (its acceptance ends later: a stamp taken off or moved later, a revoke
+//       not in force moved later, a keepUntil) and one taken more than 30 days past its retire stamp and grace; every raw
+//       change is shown with its values (rawLines: the tool's raw lines include these).
+//   The tool never crashes on a table that parses, however deep it is nested (a crash is "could not check": the push gate
+//   refuses it); a step may also name what its screen must show (check).
 //   An injected push (landed without the tool) is not judged.
 // Chains: fixed ones (control, A, B, C, D, H, injections, and: readd, keep-stamp, rows that are not rows,
 //   one key in two rows, the dev key in a build row, move-to-dev, the stamp window and a revoke to the second, pushes of
-//   two commits and merges, latent fields) and a seeded random one (CHAIN_N pushes, CHAIN_SEED).
+//   two commits and merges, latent fields, values nested past the scan, row names past 32 bits, a new row with one key)
+//   and a seeded random one (CHAIN_N pushes, CHAIN_SEED).
 // Env: DC_TOOL = another data-check module (the v4 run kept as evidence), DC_CODE = whose readers (default this checkout),
 //   CHAIN_N (default 40), CHAIN_SEED (default 1208), CHAIN_ONLY = a comma list of chain names.
 // node test/data-check-chain.js
@@ -235,9 +239,12 @@ function homesOf(hist) {
   }
   return H;
 }
-const isBuildName = (R) => R === 'dev' || /^[0-9]{10}$/.test(R);
+// (a build number is 10 digits that a record can carry: it holds the number as 32 bits, so no leading 0 and at most 4294967295)
+const isBuildName = (R) => R === 'dev' || (/^[1-9][0-9]{9}$/.test(R) && Number(R) <= 4294967295);
 // accepted before, and now not accepted, or accepted under another endless rules version, or unsealed where it was sealed
 const elpOf = (o) => { const m = /elp(\d+)/.exec(o); return m ? m[1] : ''; };
+// the instant a cell's last acceptance ends (Infinity: it never ends; null: never accepted)
+const acceptEnd = (segs) => { let i = -1; segs.forEach(([, o], n) => { if (/^accept/.test(o)) i = n; }); return i < 0 ? null : i === segs.length - 1 ? Infinity : segs[i + 1][0]; };
 const worseNow = (o1, o2) => /^accept/.test(o1) && o1 !== o2 && (!/^accept/.test(o2) || elpOf(o1) !== elpOf(o2) || (/^accept\(sealed/.test(o1) && !/^accept\(sealed/.test(o2)));
 // may key id leave row R (base ta -> head tb)? Only as a repair: the dev key out of a build row; a key out of a row that is not
 //   its home (a copy, or a row it was moved to past the check) while the head has it in one of its homes; when every row of
@@ -378,6 +385,8 @@ function pushWith(dir, base, last, msg, now) {
   if (!r2.errors.length) return { landed: true, trailers, r: r2, commit: c2 };
   return { landed: false, trailers, r: r2, first: r };
 }
+// (p.first: the run before the trailer, kept when the push was refused even with it -- the screen the person read; a push
+//   that landed with its trailer shows the same lines in p.r)
 const pushThrough = (dir, base, state, msg, now) => pushWith(dir, base, (m) => commitOf(dir, base, state, m, now), msg, now);
 // a push of several commits: the states before the last, then the last
 function pushParts(dir, base, states, msg, now) {
@@ -614,6 +623,18 @@ function judge(chain, step, label, hist, a, b, now, p) {
       const re = new RegExp('[ ,]' + c.lane + '[,:]');
       if (!p.r.relative.some((l) => /^!!/.test(l) && l.indexOf(' ' + c.R + ' ') >= 0 && l.indexOf(c.id.slice(0, 8)) >= 0 && re.test(l))) bad(where + ': [6] ' + c.R + ' ' + c.id.slice(0, 8) + ' ' + c.lane + ' is ' + o1 + ' -> ' + o2 + ' right now and no !! line names it');
     }
+    // taken longer: the instant the cell stops being accepted comes later than before (a stamp taken off or moved later, a
+    //   revoke not in force moved later, a keepUntil); taken far: accepted more than 30 days past its retire stamp and grace
+    for (const c of L.cells) {
+      if (c.id === OTHER || segStr(c.before) === segStr(c.after)) continue;
+      const e1 = acceptEnd(c.before), e2 = acceptEnd(c.after);
+      const i = infoOf(tb, c.R, c.id), rt = i ? Date.parse(String(i.retiredAt || '')) : NaN;
+      const longer = e1 !== null && e2 !== null && e2 > e1, far = e2 !== null && Number.isFinite(rt) && e2 > rt + GRACE + 30 * DAY + 1;
+      const re = new RegExp('[ ,]' + c.lane + '[,:]');
+      const named = (w) => p.r.relative.some((l) => /^!!/.test(l) && l.indexOf(' ' + c.R + ' ') >= 0 && l.indexOf(c.id.slice(0, 8)) >= 0 && re.test(l) && w.test(l));
+      if (longer && !named(/taken longer/)) bad(where + ': [6] ' + c.R + ' ' + c.id.slice(0, 8) + ' ' + c.lane + ' is taken longer (' + segStr(c.before) + ' => ' + segStr(c.after) + ') and no !! line says so');
+      if (far && !named(/past its retire stamp/)) bad(where + ': [6] ' + c.R + ' ' + c.id.slice(0, 8) + ' ' + c.lane + ' is taken ' + Math.round((e2 - rt - GRACE) / DAY) + ' days past its retire stamp and grace and no !! line says so');
+    }
   }
   if (p.landed && p.trailers.length && p.r && Array.isArray(p.r.rawPaths)) {
     const want = rawLines('attest-keys.json', a.keys, b.keys).concat(rawLines('rules-cfg.json', a.rules, b.rules));
@@ -679,7 +700,9 @@ const ACT = {
   // routine-shaped
   'new-row': (t, r, now, ch) => {
     const c = ch || RND.pick(['ea', 'ea', 'ea', 'playtest', 'demo']);
-    const ids = [newKey()]; if (RND.f() < 0.6) ids.push(newKey());
+    // (two keys, a package of each platform: a new row with one key is pinned on its own -- one-key-row; the draw stays so
+    //   that the seeded chain makes the same choices after it)
+    const ids = [newKey()]; RND.f(); ids.push(newKey());
     const R = nextBuild();
     t.keys[R] = row(ids, now - RND.int(0, 3 * 60) * MIN, c, c === 'ea' ? 8 : undefined);
     for (const id of ids) HOME.set(id, R);
@@ -890,6 +913,8 @@ function runChain(name, start, steps) {
     out.tiers[tier]++;
     if (tier === 'routine' && p.r && Array.isArray(p.r.notes)) for (const n of p.r.notes) { const m = /^routine: (.*)$/.exec(n); if (m) for (const x of m[1].split(', ')) { const k = x.replace(/ \S+$/, ''); out.shapes[k] = (out.shapes[k] || 0) + 1; } }
     if (s.expect && tierOK && tier !== s.expect) bad(name + ' step ' + (i + 1) + ' (' + s.name + '): [4] ' + tier + ', expected ' + s.expect + (p.r && p.r.errors ? ' -- ' + p.r.errors.slice(0, 3).join(' | ').slice(0, 500) : ''));
+    // (what the screen of this step must show: the first run of the push, the one the person reads)
+    if (s.check && tierOK) { const why = s.check(p.first || p.r || {}); if (why) bad(name + ' step ' + (i + 1) + ' (' + s.name + '): [4] ' + why); }
     if (p.landed) {
       head = p.commit; state = next; hist.push(...before, next); out.landed++;
       checkProtected(prot, next, now, name + ' step ' + (i + 1) + ' (' + s.name + ', ' + tier + ')');
@@ -1147,7 +1172,8 @@ function fixed() {
   // a push of two commits; a push that ends in a merge (the trailer in the last commit / the merge)
   {
     const RN = '2026120501', kN = newKey(), RE = '2026120502', kE = newKey(), RD = '2026120503', kD = newKey();
-    const add = (R, k, ch) => (t, now) => { t.keys[R] = row([k], now - HOUR, ch, ch === 'ea' ? 8 : undefined); return t; };
+    const second = new Map([[kN, newKey()], [kE, newKey()], [kD, newKey()]]);
+    const add = (R, k, ch) => (t, now) => { t.keys[R] = row([k, second.get(k)], now - HOUR, ch, ch === 'ea' ? 8 : undefined); return t; };
     const addN = add(RN, kN, 'ea'), addE = add(RE, kE, 'ea'), addD = add(RD, kD, 'demo');
     // (every version a commit of the push carries is the base's or the pushed one: a version between them is one the
     //   history would remember and no one checked)
@@ -1169,10 +1195,10 @@ function fixed() {
   // a push whose net change is nothing, with a version between: a key left under a row name a later package needs, a
   //   revision's numbers left in the history -- then the real thing comes
   {
-    const RF = '2026121501', kBogus = newKey(), kReal = newKey();
+    const RF = '2026121501', kBogus = newKey(), kReal = newKey(), kReal2 = newKey();
     runChain('poison-row', { keys: base }, [
       S('a row for a later build with a key of no package, then taken back (net: nothing)', (t, r) => ({ keys: t, rules: r }), 'never', { parts: [(t, r, now) => { t.keys[RF] = row([kBogus], now, 'ea', 8); return { keys: t, rules: r }; }] }),
-      S('that build registers its real key', (t, r, now) => { t.keys[RF] = row([kReal], now, 'ea', 8); return { keys: t, rules: r }; }, 'routine'),
+      S('that build registers its real keys', (t, r, now) => { t.keys[RF] = row([kReal, kReal2], now, 'ea', 8); return { keys: t, rules: r }; }, 'routine'),
     ]);
     runChain('poison-rules', { keys: base }, [
       S('rules set 1', act('rules-set'), 'digest'),
@@ -1212,6 +1238,64 @@ function fixed() {
     S('the stamp of the live row', stampLive(), 'never'),
     S('way out: both taken off', (t, r) => { for (const p of t.keys[LIVE].pubs) delete t.keys[LIVE].pubInfo[p].keepUntil; delete t.keys[LIVE].pubInfo[STRAY]; return { keys: t, rules: r }; }, 'digest'),
     S('the routine stamp of the live row', stampLive(), 'routine'),
+  ]);
+  // a value nested deeper than the scan for keys written twice reads (the job's JSON.parse reads it, and settles by this
+  //   table): past the check on the live row, at the top -- every later push is checked (code only, a new row, a stamp on
+  //   another row), and the way out is a repair on the screen
+  const DEEPN = 250;
+  const nest = (n, inner) => { let v = inner === undefined ? [] : [inner]; for (let i = 1; i < n; i++) v = [v]; return v; };
+  const repairLine = (re) => (r) => (Array.isArray(r.effects) && r.effects.some((l) => re.test(l)) ? null : 'no line ' + re + ' on the screen: ' + J(r.effects || []).slice(0, 300));
+  const TOP_REPAIR = /^repair: base attest-keys\.json fails the self-check at the top /;
+  for (const [where, put, take, re] of [
+    ['row', (t) => { t.keys[LIVE].junk = nest(DEEPN); }, (t) => { delete t.keys[LIVE].junk; }, new RegExp('^repair: base row ' + LIVE + ' ')],
+    ['top', (t) => { t.junk = nest(DEEPN); }, (t) => { delete t.junk; }, TOP_REPAIR],
+  ]) {
+    runChain('inject-deep-' + where, { keys: base }, [
+      S('inject: a value nested ' + DEEPN + ' deep (' + where + ')', (t, r) => { put(t); return { keys: t, rules: r }; }, undefined, { inject: true }),
+      S('code only (the data as it is)', (t, r) => ({ keys: t, rules: r }), 'routine'),
+      S('new-row ea', act('new-row', 'ea'), 'routine'),
+      S('new-row ea (a successor of it)', act('new-row', 'ea'), 'routine'),
+      S('the stamp of the first new row (another row)', (t, r, now) => { const R = String(buildN - 2); for (const p of t.keys[R].pubs) t.keys[R].pubInfo[p].retiredAt = iso(now - HOUR); return { keys: t, rules: r }; }, 'routine'),
+      S('way out: the deep value taken off', (t, r) => { take(t); return { keys: t, rules: r }; }, 'digest', { check: repairLine(re) }),
+      S('the routine stamp of the live row after it', stampLive(), 'routine'),
+    ]);
+  }
+  // the bypass carried a real change too (a new row): going back to the last good table takes that row out -- on the screen,
+  //   and never (as a row taken out directly); taking only the deep value off, the row staying, is the repair
+  {
+    const NR = nextBuild(), kN1 = newKey(), kN2 = newKey();
+    runChain('inject-deep-with-row', { keys: base }, [
+      S('inject: a value nested deep at the top and a new row, in one commit', (t, r, now) => { t.junk = nest(DEEPN); t.keys[NR] = row([kN1, kN2], now - HOUR, 'ea', 8); return { keys: t, rules: r }; }, undefined, { inject: true }),
+      S('back to the last good table (the new row would leave)', () => ({ keys: base, rules: null }), 'never',
+        { check: (r) => (Array.isArray(r.errors) && r.errors.some((e) => e.indexOf(' ' + NR + ':') >= 0 && /the row is removed/.test(e)) ? null : 'the new row ' + NR + ' leaving is not on the screen: ' + J(r.errors || []).slice(0, 300)) }),
+      S('way out: only the deep value taken off, the new row stays', (t, r) => { delete t.junk; return { keys: t, rules: r }; }, 'digest', { check: repairLine(TOP_REPAIR) }),
+    ]);
+  }
+  // a revoke written as a time nested in lists (the job reads String() of it: the time inside), past the check: moving the time
+  //   inside to the past is a revoke put in force -- no preexisting note lets it through; the way out writes it as a time
+  runChain('inject-deep-revoke', { keys: base }, [
+    S('new-row ea (a successor)', act('new-row', 'ea'), 'routine'),
+    S('inject: a revoke far out, the time nested ' + DEEPN + ' deep', (t, r) => { t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt = nest(DEEPN, '2999-01-01T00:00:00Z'); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('only the time inside moved to the past', (t, r, now) => { t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt = nest(DEEPN, iso(now - HOUR)); return { keys: t, rules: r }; }, 'never'),
+    S('way out: the same revoke written as a time', (t, r) => { t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt = '2999-01-01T00:00:00Z'; return { keys: t, rules: r }; }, 'digest'),
+  ]);
+  // a row name no record can carry (past 32 bits, a leading 0): the self-check refuses it; one that came in past the check is
+  //   no successor for a routine stamp, and it may go (a repair)
+  const BIG = '9999999999';
+  runChain('row-name-big', { keys: base }, [
+    S('a new row named past 32 bits', (t, r, now) => { t.keys[BIG] = row([newKey(), newKey()], now - HOUR, 'ea', 8); return { keys: t, rules: r }; }, 'never'),
+    S('a new row named with a leading 0', (t, r, now) => { t.keys['0026120801'] = row([newKey(), newKey()], now - HOUR, 'ea', 8); return { keys: t, rules: r }; }, 'never'),
+  ]);
+  runChain('inject-row-name-big', { keys: base }, [
+    S('inject: a row named past 32 bits', (t, r, now) => { t.keys[BIG] = row([newKey(), newKey()], now - HOUR, 'ea', 8); return { keys: t, rules: r }; }, undefined, { inject: true }),
+    S('the stamp of the live row, that row its only successor (no routine stamp)', stampLive(), 'digest'),
+    S('way out: the row taken off', (t, r) => { delete t.keys[BIG]; return { keys: t, rules: r }; }, 'digest', { check: repairLine(new RegExp('^repair: base row ' + BIG + ' ')) }),
+  ]);
+  // a new row with one key: routine, with a note (another platform's key, added later, is routine too)
+  runChain('one-key-row', { keys: base }, [
+    S('a new row with one key', (t, r, now) => { const R = nextBuild(); t.keys[R] = row([newKey()], now - HOUR, 'ea', 8); return { keys: t, rules: r }; }, 'routine',
+      { check: (r) => (Array.isArray(r.notes) && r.notes.some((n) => /has one key/.test(n)) ? null : 'no note that the new row has one key: ' + J(r.notes || []).slice(0, 300)) }),
+    S('its second key added', (t, r) => { const R = String(buildN - 1); const id = newKey(); t.keys[R].pubs.push(id); t.keys[R].pubInfo[id] = info('ea', 8); return { keys: t, rules: r }; }, 'routine'),
   ]);
 }
 

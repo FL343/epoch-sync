@@ -75,8 +75,8 @@ console.log('-- [1] raw text --');
   T('[1] a clean text, a BOM, escaped quotes: nothing named', DC.dupKeys('﻿{"a":"x\\"y","b":{"a":1}}').length === 0);
   T('[1] empty objects and lists, nested lists, braces inside strings: nothing named', DC.dupKeys('{"a":{},"b":[],"c":[[{"d":1}],[]],"e":"}{][,\\"","f":[1, 2 ,3]}').length === 0);
   T('[1] a key twice inside a list item, after a BOM, after an empty object', J(DC.dupKeys('﻿{"z":{},"x":[{"a":1},{"a":1,"a":2}],"y":[],"y":1}')) === J(['/x[1]/a', '/y']));
-  let deep = null; try { DC.dupKeys('['.repeat(300) + ']'.repeat(300)); } catch (e) { deep = e.message; }
-  T('[1] nested deeper than 200 -> throws (the command: could not check)', /nested too deep/.test(String(deep)), String(deep));
+  let deep = null; try { deep = DC.dupKeys('['.repeat(300) + ']'.repeat(300)).deep.length; } catch (e) { deep = e.message; }
+  T('[1] nested deeper than 200 -> the place is named, no throw (the job reads it; test/data-check-deep.js)', deep === 1, String(deep));
   T('[1] a string value holding a brace or a space is read as one string (the key after it is still seen)', J(DC.dupKeys('{"a":"}","a":1}')) === J(['/a']) && J(DC.dupKeys('{"a":"x y","b":{"c":1,"c":2}}')) === J(['/b/c']));
 }
 
