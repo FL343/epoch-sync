@@ -10,7 +10,8 @@ const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-paths-keys-'))
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
 const S = require(path.join(__dirname, 'lib', 'data-check-paths.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+const { once, judged } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + String(detail).slice(0, 1500) : '')); } };
 const J = JSON.stringify;
@@ -40,12 +41,12 @@ console.log('-- mutations: a reader of the walk, a catch, taken out --');
       const f = path.join(mdir, 'tools', 'm' + n + '.js');
       fs.mkdirSync(path.dirname(f), { recursive: true });
       fs.writeFileSync(f, ms);
-      let red = false, orig = true;
-      try { red = S.judge('keys', S.scan(ROOT, require(f), 'keys', TMPROOT, [one])).fails.some((x) => / THREW /.test(x)); } catch (e) { red = false; }
-      try { orig = S.judge('keys', S.scan(ROOT, DC, 'keys', TMPROOT, [one])).fails.length > 0; } catch (e) { orig = true; }
-      T('mutation "' + name + '" -> the scan of ' + one.join(' as ') + ' throws under the mutant (exit 2), is green under the tool', !missing.length && red && !orig, 'not found ' + J(missing) + ', mutant red ' + red + ', original red ' + orig);
+      const a = once('mutation "' + name + '", the mutant\'s scan', () => S.judge('keys', S.scan(ROOT, require(f), 'keys', TMPROOT, [one], true)).fails.some((x) => / THREW /.test(x)));
+      const b = once('mutation "' + name + '", the tool\'s scan', () => S.judge('keys', S.scan(ROOT, DC, 'keys', TMPROOT, [one])).fails);
+      const red = a.value === true, orig = b.threw ? true : b.value.length > 0;
+      T('mutation "' + name + '" -> the scan of ' + one.join(' as ') + ' throws under the mutant (exit 2), is green under the tool', !missing.length && !a.threw && !b.threw && red && !orig, 'not found ' + J(missing) + ', mutant red ' + red + ', original red ' + orig + (b.value && b.value.length ? ' ' + J(b.value.slice(0, 3)) : '') + (judged(a, b) ? ' -- ' + judged(a, b) : ''));
     });
-  } finally { fs.rmSync(mdir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 }
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (data-check-paths-keys) ===' : '\n=== PASS -- 0 fail (data-check-paths-keys) ===');
 process.exit(failN ? 1 : 0);

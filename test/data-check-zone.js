@@ -15,7 +15,7 @@ const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-zone-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const S = require(path.join(__dirname, 'lib', 'data-check-paths.js'));
 const RL = require(path.join(__dirname, 'root-listing.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + String(detail).slice(0, 1500) : '')); } };
 const J = JSON.stringify, hx = (c) => c.repeat(64);
@@ -103,7 +103,7 @@ console.log('-- mutations --');
   T('a TZ that cannot be set (mutated: setting it changes nothing) -> the module throws, the command exits 2 "could not check"; with TZ=UTC already, it answers',
     m2.found && /could not read times in UTC/.test(c.thrown || '') && d.status === 2 && /could not check -- could not read times in UTC/.test(d.err) && e.tier === 'digest',
     J({ found: m2.found, mod: c, cmd: d, utc: e.tier }));
-  fs.rmSync(mdir, { recursive: true, force: true });
+  fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (data-check-zone) ===' : '\n=== PASS -- 0 fail (data-check-zone) ===');
 process.exit(failN ? 1 : 0);

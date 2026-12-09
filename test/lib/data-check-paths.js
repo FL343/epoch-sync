@@ -21,6 +21,7 @@
 //   log entry and its rev / vals / until).
 //   A whitelist entry that no case meets is red too (nothing stays listed for a case gone).
 const fs = require('fs'), os = require('os'), path = require('path'), cp = require('child_process');
+const { once } = require('./once.js');   // (a throw is run once more, never a verdict)
 const J = JSON.stringify;
 const NOW = Date.parse('2099-01-03T00:00:00Z');
 const HOUR = 3600000;
@@ -63,18 +64,21 @@ const SHAPES = [['250 deep', (v) => nest(250, v)], ['100000 deep', (v) => nest(1
 const get = (o, ks) => ks.reduce((x, k) => x[k], o);
 const textWith = (obj, ks, shape) => { if (!ks.length) return shape(obj) + '\n'; const good = get(obj, ks); get(obj, ks.slice(0, -1))[ks[ks.length - 1]] = '__MARK__'; return (J(obj, null, 2) + '\n').replace('"__MARK__"', shape(good)); };
 const env = Object.assign({}, process.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' });
-// group: 'rows' | 'keys' | 'rules'; DC: the tool module; only: [[label, shape]] (a subset: the in-file mutations) ->
+// group: 'rows' | 'keys' | 'rules'; DC: the tool module; only: [[label, shape]] (a subset: the in-file mutations); mutant:
+//   a mutant tool whose throw is what the case tests (its rerun line says so) ->
 //   [{ label, shape, out: { code, newRow, stamp, back, head } (each a tier, or 'THREW ...'), errors: { back, head }, usable, liveBroken }]
 //   usable: the job can use the base at every point (tools/data-check.js jobReadFails is null) -- the remote numbers group:
 //   always (its key table is the good one); liveBroken: the live row is no sound row (the row itself, its pubs, sealed or
 //   pubInfo broken) -- the stamp of the previous row has no successor; one entry, its at or a key's field broken leaves it
 //   a successor (it keeps a key the job uses)
-function scan(ROOT, DC, group, tmp, only) {
+function scan(ROOT, DC, group, tmp, only, mutant) {
   const K = kit(ROOT);
   const file = group === 'rules' ? 'rules' : 'keys';
   const goodK = J(K.table(), null, 2) + '\n', goodR = J(K.rules(), null, 2) + '\n';
-  const run = (d, b, h) => { try { const r = DC.check({ root: d, code: ROOT, base: b, head: h, now: NOW }); return { tier: r.errors.length && !(r.tier === 'digest' && r.errors.length === 1 && r.needs.length) ? 'never' : r.tier, errors: r.errors }; } catch (e) { return { tier: 'THREW ' + String(e && e.message).split('\n')[0].slice(0, 60), errors: [] }; } };
+  const run = (d, b, h) => { try { const r = runOnce(d, b, h); return { tier: r.errors.length && !(r.tier === 'digest' && r.errors.length === 1 && r.needs.length) ? 'never' : r.tier, errors: r.errors }; } catch (e) { return { tier: 'THREW ' + String(e && e.message).split('\n')[0].slice(0, 60), errors: [] }; } };
   const newRowObj = { pubs: [hx('7'), hx('8')], sealed: true, at: iso(NOW - HOUR), pubInfo: { [hx('7')]: { ch: 'ea', elp: K.V }, [hx('8')]: { ch: 'ea', elp: K.V } } };
+  // (a check that throws is run once more and printed; a second throw is the THREW below)
+  const runOnce = (d, b, h) => { const x = once((mutant ? '(a mutant: its throw is what the case tests) ' : '') + 'scan ' + group + ', a check (' + d.slice(-10) + ')', () => DC.check({ root: d, code: ROOT, base: b, head: h, now: NOW })); if (x.threw) throw new Error(x.threw[1]); return x.value; };
   const out = [];
   const A = require(path.join(ROOT, 'attest.js'));
   const cells = [];
@@ -116,7 +120,7 @@ function scan(ROOT, DC, group, tmp, only) {
     if (wl) { git(['reset', '-q', '--hard', c1]); o.exit = run(d, c1, put(wl.exit(K), 'the way out')); }
     const usable = file === 'rules' || DC.jobReadFails({ A, code: ROOT, tmp: d }, badText, NOW) === null;
     out.push({ label, shape: sname, out: Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.tier])), errors: { back: o.back.errors || [], head: o.head.errors || [] }, usable, liveBroken: keyOut || (file === 'keys' && ks[1] === LIVE && (ks.length === 2 || (ks.length === 3 && ['pubs', 'sealed', 'pubInfo'].indexOf(ks[2]) >= 0))) });
-    fs.rmSync(d, { recursive: true, force: true });
+    fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
   return out;
 }

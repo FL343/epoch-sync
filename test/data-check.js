@@ -41,7 +41,7 @@ const PP = require(path.join(ROOT, 'points-plan.js'));
 const V = require(path.join(ROOT, 'validate.js'));
 const A = require(path.join(ROOT, 'attest.js'));
 const RC = require(path.join(ROOT, 'tools', 'rules-cfg.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + detail : '')); } };
@@ -685,10 +685,15 @@ const CODEREPO = (() => {
   //   from --head's tree, the clock as the push instant)
   { const Rc2 = CODEREPO.Rc;
     Rc2.g('checkout', '-q', '--detach', CODEREPO.k0);
-    const t = table(); t.keys['2026112201'].pubInfo[hx('c')].revokedAt = new Date(Date.now() + 2 * HOUR).toISOString();
+    // (the clock injected: the command takes the push instant from Date.now(), and "starts in 2.0 h" is compared word
+    //   for word -- a real clock read twice, a slow machine between, made it 1.9 h; coordinator 12-10 00:45 A)
+    const CLOCK = Date.now();   // (read once, then the command's clock is held to it)
+    const t = table(); t.keys['2026112201'].pubInfo[hx('c')].revokedAt = new Date(CLOCK + 2 * HOUR).toISOString();
     t.keys['2099010101'].at = '2099-06-01T00:00:00.000Z';
     const cd = Rc2.commit({ 'attest-keys.json': t }, 'revoke c in two hours');
-    const o = io(); const st = DC.cli(['--root', Rc2.dir, '--base', CODEREPO.k0, '--head', cd], o.io); const out = o.out.join('\n');
+    const realNow = Date.now; let st; const o = io();
+    try { Date.now = () => CLOCK; st = DC.cli(['--root', Rc2.dir, '--base', CODEREPO.k0, '--head', cd], o.io); } finally { Date.now = realNow; }
+    const out = o.out.join('\n');
     const dg = (/^Data-check-allow: (dc5-[0-9a-f]{16})$/m.exec(out) || [])[1];
     T('[6] the screen of a push that needs approval: the effect lines, the meaning from now with the !! mark, the raw paths, the trailer to write, exit 1',
       st === 1 && /^effects \(these lines are what a digest approves\):$/m.test(out) && new RegExp('^  key 2026112201 ' + hx('c') + ' ea,unbound: accept\\(sealed,elp7\\) => accept\\(sealed,elp7\\); from \\S+ pending\\(key-revoked\\)$', 'm').test(out)

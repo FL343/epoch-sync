@@ -19,7 +19,7 @@ const PP = require(path.join(ROOT, 'points-plan.js'));
 const V = require(path.join(ROOT, 'validate.js'));
 const A = require(path.join(ROOT, 'attest.js'));
 const RC = require(path.join(ROOT, 'tools', 'rules-cfg.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + detail : '')); } };

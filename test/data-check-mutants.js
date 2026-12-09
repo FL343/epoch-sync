@@ -13,12 +13,13 @@ if (!/\nif \(require\.main === module\) process\.exit\(cli\(process\.argv\.slice
 const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-test-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
+const { once, judged } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
 const CH = require(path.join(ROOT, 'tools', 'code-hash.js'));
 const PP = require(path.join(ROOT, 'points-plan.js'));
 const V = require(path.join(ROOT, 'validate.js'));
 const A = require(path.join(ROOT, 'attest.js'));
 const RC = require(path.join(ROOT, 'tools', 'rules-cfg.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + detail : '')); } };
@@ -206,15 +207,15 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
       const f = path.join(mdir, 'tools', 'm' + n + '.js');
       fs.mkdirSync(path.dirname(f), { recursive: true });
       fs.writeFileSync(f, ms);
-      let ok = false;
       const M = require(f);
-      try { ok = slips(M) === true; } catch (e) { ok = false; }
+      const a = once('[10] "' + name + '", the mutant', () => slips(M) === true);
       // the same probe on the original must not slip (else the probe proves nothing)
-      let orig = true; try { orig = slips(DC) === true; } catch (e) { orig = false; }
-      T('[10] mutation "' + name + '" -> the case slips through the mutant, not through the tool', !missing.length && ok && !orig, 'not found ' + J(missing) + ', mutant ' + ok + ', original ' + orig);
+      const b = once('[10] "' + name + '", the tool', () => slips(DC) === true);
+      const ok = a.value === true, orig = b.value === true;
+      T('[10] mutation "' + name + '" -> the case slips through the mutant, not through the tool', !missing.length && !a.threw && !b.threw && ok && !orig, 'not found ' + J(missing) + ', mutant ' + ok + ', original ' + orig + (judged(a, b) ? ' -- ' + judged(a, b) : ''));
     });
 
-  } finally { fs.rmSync(mdir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   const fake = 'const keys = JSON.parse(fs.readFileSync(path.join(__dirname, ' + "'" + "..', 'attest-keys.json'), 'utf8'));";
   T('[10] mutation "a new test reads the live key table" -> the [8] scan names it', liveReads(fake).length === 1 && !LIVE_READS['test/new.js|' + liveReads(fake)[0]]);
 }

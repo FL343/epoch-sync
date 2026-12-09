@@ -9,7 +9,7 @@ const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-paths-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
 const S = require(path.join(__dirname, 'lib', 'data-check-paths.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + String(detail).slice(0, 1500) : '')); } };
 const J = JSON.stringify;

@@ -12,10 +12,11 @@ const ROOT = path.join(__dirname, '..');
 const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-types-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
+const { once, judged } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
 const PP = require(path.join(ROOT, 'points-plan.js'));
 const RC = require(path.join(ROOT, 'tools', 'rules-cfg.js'));
 const V = require(path.join(ROOT, 'validate.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + String(detail).slice(0, 600) : '')); } };
@@ -114,12 +115,12 @@ console.log('-- [3] mutations --');
       const file = path.join(mdir, 'tools', 'm' + n + '.js');
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, ms);
-      let ok = false;
-      try { ok = slips(require(file)) === true; } catch (e) { ok = false; }
-      let orig = true; try { orig = slips(DC) === true; } catch (e) { orig = false; }
-      T('[3] mutation "' + name + '" -> the case slips through the mutant, not through the tool', !missing.length && ok && !orig, 'not found ' + J(missing) + ', mutant ' + ok + ', original ' + orig);
+      const a = once('[3] "' + name + '", the mutant', () => slips(require(file)) === true);
+      const b = once('[3] "' + name + '", the tool', () => slips(DC) === true);
+      const ok = a.value === true, orig = b.value === true;
+      T('[3] mutation "' + name + '" -> the case slips through the mutant, not through the tool', !missing.length && !a.threw && !b.threw && ok && !orig, 'not found ' + J(missing) + ', mutant ' + ok + ', original ' + orig + (judged(a, b) ? ' -- ' + judged(a, b) : ''));
     });
-  } finally { fs.rmSync(mdir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 }
 
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (data-check-types) ===' : '\n=== PASS -- 0 fail (data-check-types) ===');

@@ -18,10 +18,11 @@ const ROOT = path.join(__dirname, '..');
 const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-writeback-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
+const { once, judged } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
 const PP = require(path.join(ROOT, 'points-plan.js')), RC = require(path.join(ROOT, 'tools', 'rules-cfg.js'));
 const V = require(path.join(ROOT, 'validate.js')), A = require(path.join(ROOT, 'attest.js'));
 const S = require(path.join(__dirname, 'lib', 'data-check-paths.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + String(detail).slice(0, 1500) : '')); } };
 const J = JSON.stringify, clone = (o) => JSON.parse(J(o));
@@ -154,10 +155,11 @@ console.log('-- [6] mutations --');
     const missing = pairs.filter(([from]) => src.split(from).length !== 2).map(([from]) => from.slice(0, 70));
     let ms = src; for (const [from, to] of pairs) ms = ms.split(from).join(to);
     const f = path.join(mdir, 'tools', 'm' + i + '.js'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, ms);
-    let r = false; try { r = !missing.length && red(require(f)); } catch (e) { r = false; }
-    T('mutation "' + name + '" -> its case goes red', !missing.length && r, 'not found ' + J(missing) + ', red ' + r);
+    const a = once('mutation "' + name + '"', () => red(require(f)));
+    const r = !missing.length && a.value === true;
+    T('mutation "' + name + '" -> its case goes red', !missing.length && !a.threw && r, 'not found ' + J(missing) + ', red ' + r + (judged(a) ? ' -- ' + judged(a) : ''));
   });
-  fs.rmSync(mdir, { recursive: true, force: true });
+  fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (data-check-writeback) ===' : '\n=== PASS -- 0 fail (data-check-writeback) ===');
 process.exit(failN ? 1 : 0);

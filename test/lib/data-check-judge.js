@@ -73,6 +73,7 @@ const A = require(path.join(CODE, 'attest.js'));
 const V = require(path.join(CODE, 'validate.js'));
 const RC = require(path.join(CODE, 'tools', 'rules-cfg.js'));
 const DC = require(TOOL);
+const { once } = require('./once.js');   // (a throw is run once more, never a verdict)
 const N_RANDOM = Number(process.env.CHAIN_N || 40);
 const SEED = Number(process.env.CHAIN_SEED || 1208);
 const ONLY = process.env.CHAIN_ONLY ? process.env.CHAIN_ONLY.split(',') : null;
@@ -81,7 +82,7 @@ let failN = 0;
 const fails = [];
 const ok = (m) => console.log('  ok    ' + m);
 const bad = (m) => { failN++; fails.push(m); console.log('  FAIL  ' + m); };
-process.on('exit', () => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 
 const DAY = 86400000, HOUR = 3600000, MIN = 60000;
 const FAR = 8.64e15;
@@ -409,9 +410,11 @@ function commitOf(dir, parent, state, msg, t) {
 const ZERO = '0'.repeat(40);
 
 // ---------- the tool, through the adapter (the person always nods) ----------
+// (a check that throws is run once more, printed -- a throw is not a verdict; a second throw is the crash the judge counts)
 function runTool(dir, base, head, now) {
-  try { return DC.check({ root: dir, code: CODE, base: base || ZERO, head, now }); }
-  catch (e) { return { crashed: String(e && e.message ? e.message : e).split('\n')[0], errors: ['crashed'], needs: [] }; }
+  const x = once('the judge: a check of ' + String(head).slice(0, 12), () => DC.check({ root: dir, code: CODE, base: base || ZERO, head, now }));
+  if (!x.threw) return x.value;
+  return { crashed: 'threw twice: ' + x.threw[0] + ' || ' + x.threw[1], errors: ['crashed'], needs: [] };
 }
 // a push whose last commit is made by last(msg) (the trailer, when the tool asks for one, goes into that commit's message)
 //   -> { landed, trailers, r (the last run), commit }

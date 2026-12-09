@@ -14,8 +14,9 @@ const ROOT = path.join(__dirname, '..');
 const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-takenout-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
+const { once, judged } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
 const PP = require(path.join(ROOT, 'points-plan.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + String(detail).slice(0, 1500) : '')); } };
 const J = JSON.stringify, k = (c) => c.repeat(64), short = (id) => id.slice(0, 8);
@@ -56,7 +57,7 @@ function cases(tool) {
       r.both = chk(p, put(o, 'the spot made normal, a1 in RA and in RB'));
     }
     res[how] = r;
-    fs.rmSync(d, { recursive: true, force: true });
+    fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
   return res;
 }
@@ -78,9 +79,10 @@ console.log('-- [3] mutation --');
   const from = "    if (!KR || !isObj(KR) || identsOf(KR[R]).indexOf(id) >= 0) return '';";
   const mdir = fs.mkdtempSync(path.join(TMPROOT, 'mut-'));
   const f = path.join(mdir, 'tools', 'm0.js'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, src.split(from).join("    return '';"));
-  let red = false; try { const m = cases(require(f)); red = !leaves(m.out.only, HINT_OUT) && !leaves(m.moved.only, HINT_MOVED) && tierOf(m.out.only) === 'never'; } catch (e) { red = false; }
-  T('mutation "the hint taken out" -> [1] and [2] red (the refusal stays, the way is not said)', src.split(from).length === 2 && red, 'found ' + (src.split(from).length === 2) + ', red ' + red);
-  fs.rmSync(mdir, { recursive: true, force: true });
+  const a = once('mutation "the hint taken out"', () => { const m = cases(require(f)); return !leaves(m.out.only, HINT_OUT) && !leaves(m.moved.only, HINT_MOVED) && tierOf(m.out.only) === 'never'; });
+  const red = a.value === true;
+  T('mutation "the hint taken out" -> [1] and [2] red (the refusal stays, the way is not said)', src.split(from).length === 2 && !a.threw && red, 'found ' + (src.split(from).length === 2) + ', red ' + red + (judged(a) ? ' -- ' + judged(a) : ''));
+  fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (data-check-takenout) ===' : '\n=== PASS -- 0 fail (data-check-takenout) ===');
 process.exit(failN ? 1 : 0);

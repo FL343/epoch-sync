@@ -11,7 +11,8 @@ const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-paths-rules-')
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
 const S = require(path.join(__dirname, 'lib', 'data-check-paths.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+const { once, judged } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + String(detail).slice(0, 1500) : '')); } };
 const J = JSON.stringify;
@@ -32,25 +33,25 @@ console.log('-- mutation: the catch of the log reader taken out --');
   fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.writeFileSync(f, src.split(from).join('rd = ctx.RC.read(f);'));
   const one = ['a log entry\'s until', '100000 deep'];
-  let red = false, orig = true;
-  try { red = S.judge('rules', S.scan(ROOT, require(f), 'rules', TMPROOT, [one])).fails.some((x) => / THREW /.test(x)); } catch (e) { red = false; }
-  try { orig = S.judge('rules', S.scan(ROOT, DC, 'rules', TMPROOT, [one])).fails.length > 0; } catch (e) { orig = true; }
-  T('mutation "the log reader not caught" -> the scan of ' + one.join(' as ') + ' throws under the mutant (exit 2), is green under the tool', src.indexOf(from) >= 0 && red && !orig, 'found ' + (src.indexOf(from) >= 0) + ', mutant red ' + red + ', original red ' + orig);
-  fs.rmSync(mdir, { recursive: true, force: true });
+  const a = once('mutation "the log reader not caught", the mutant\'s scan', () => S.judge('rules', S.scan(ROOT, require(f), 'rules', TMPROOT, [one], true)).fails.some((x) => / THREW /.test(x)));
+  const b = once('mutation "the log reader not caught", the tool\'s scan', () => S.judge('rules', S.scan(ROOT, DC, 'rules', TMPROOT, [one])).fails);
+  const red = a.value === true, orig = b.threw ? true : b.value.length > 0;
+  T('mutation "the log reader not caught" -> the scan of ' + one.join(' as ') + ' throws under the mutant (exit 2), is green under the tool', src.indexOf(from) >= 0 && !a.threw && !b.threw && red && !orig, 'found ' + (src.indexOf(from) >= 0) + ', mutant red ' + red + ', original red ' + orig + (b.value && b.value.length ? ' ' + J(b.value.slice(0, 3)) : '') + (judged(a, b) ? ' -- ' + judged(a, b) : ''));
+  fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 console.log('-- mutation of the scan: a whitelisted way out that does not land --');
 {
   // revision 8 with the good numbers but the log as it was (revision 7 not in front): refused -- the scan must say so
   const wl = S.BACK_NEVER_OK['rules/rev/a number'], keep = wl.exit;
   const one = ['rev', 'a number'];
-  let red = false;
+  let a;
   try {
     wl.exit = (K) => { const r = K.rules(); return { 'rules-cfg.json': K.RC.render({ rev: 8, vals: r.vals }, r.log) }; };
-    red = S.judge('rules', S.scan(ROOT, DC, 'rules', TMPROOT, [one])).fails.some((x) => /its way out is never/.test(x));
-  } catch (e) { red = false; } finally { wl.exit = keep; }
-  let orig = true;
-  try { orig = S.judge('rules', S.scan(ROOT, DC, 'rules', TMPROOT, [one])).fails.length > 0; } catch (e) { orig = true; }
-  T('mutation "the way out of revision 7 leaves the log as it was" -> the scan of rev as a number names a dead end; the real way out lands', red && !orig, 'mutant red ' + red + ', original red ' + orig);
+    a = once('mutation "the way out of revision 7 leaves the log as it was", the mutant\'s scan', () => S.judge('rules', S.scan(ROOT, DC, 'rules', TMPROOT, [one])).fails);
+  } finally { wl.exit = keep; }
+  const b = once('mutation "the way out of revision 7 leaves the log as it was", the tool\'s scan', () => S.judge('rules', S.scan(ROOT, DC, 'rules', TMPROOT, [one])).fails);
+  const red = !a.threw && a.value.some((x) => /its way out is never/.test(x)), orig = b.threw ? true : b.value.length > 0;
+  T('mutation "the way out of revision 7 leaves the log as it was" -> the scan of rev as a number names a dead end; the real way out lands', !a.threw && !b.threw && red && !orig, 'mutant red ' + red + ' ' + J((a.value || []).slice(0, 3)) + ', original red ' + orig + ' ' + J((b.value || []).slice(0, 3)) + (judged(a, b) ? ' -- ' + judged(a, b) : ''));
 }
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (data-check-paths-rules) ===' : '\n=== PASS -- 0 fail (data-check-paths-rules) ===');
 process.exit(failN ? 1 : 0);

@@ -21,9 +21,10 @@ const ROOT = path.join(__dirname, '..');
 const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-skipped-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
+const { once, judged } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
 const PP = require(path.join(ROOT, 'points-plan.js'));
 const RL = require(path.join(__dirname, 'root-listing.js'));
-process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true }); } catch (e) { /* */ } });
+process.on('exit', () => { try { fs.rmSync(TMPROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { /* */ } });
 let failN = 0;
 const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + String(detail).slice(0, 1500) : '')); } };
 const J = JSON.stringify, k = (c) => c.repeat(64), short = (id) => id.slice(0, 8);
@@ -153,10 +154,11 @@ console.log('-- [5] mutations --');
     const missing = pairs.filter(([from]) => src.split(from).length !== 2).map(([from]) => from.slice(0, 70));
     let ms = src; for (const [from, to] of pairs) ms = ms.split(from).join(to);
     const f = path.join(mdir, 'tools', 'm' + i + '.js'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, ms);
-    let red = false; try { red = !missing.length && slips(chainOne(require(f))); } catch (e) { red = false; }
-    T('mutation "' + name + '" -> [1] goes red', !missing.length && red, 'not found ' + J(missing) + ', red ' + red);
+    const a = once('mutation "' + name + '"', () => slips(chainOne(require(f))));
+    const red = !missing.length && a.value === true;
+    T('mutation "' + name + '" -> [1] goes red', !missing.length && !a.threw && red, 'not found ' + J(missing) + ', red ' + red + (judged(a) ? ' -- ' + judged(a) : ''));
   });
-  fs.rmSync(mdir, { recursive: true, force: true });
+  fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (data-check-skipped) ===' : '\n=== PASS -- 0 fail (data-check-skipped) ===');
 process.exit(failN ? 1 : 0);

@@ -292,7 +292,7 @@ function codeFiles(dir, rel, RL) {
       fs.mkdirSync(path.join(tmp, 'a', 'b'), { recursive: true }); fs.mkdirSync(path.join(tmp, 'shadow', 'test'), { recursive: true });
       fs.writeFileSync(path.join(tmp, 'a', 'b', 'deep.js'), 'x'); fs.writeFileSync(path.join(tmp, 'shadow', 'test', 't.js'), 'x'); fs.writeFileSync(path.join(tmp, 'top.js'), 'x');
       T('[2] (mutation) the walk goes every depth and leaves tests out', J(codeFiles(tmp, '', null).sort()) === J(['a/b/deep.js', 'top.js']), J(codeFiles(tmp, '', null)));
-    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   }
 }
 
