@@ -89,6 +89,7 @@ function runCron(boards, files, script) {
       SEASON_NOW: '2026-10-01T00:00:00Z',   // pin the season clock (pre-season: no season twin boards needed)
       STUB_FIXTURE: fxPath, STUB_LOG: logPath, CONCURRENCY: '1', STRICT_BOARDS: '0', READ_RETRY_MS: '0',
       ROW_LAST_HOLD_MS: '0',   // O1220: world() hands every run the same boards -- the kept last write would count the earlier runs' rows in
+      EB_LAST_HOLD_MS: '0',    // O1224: the same for the endless best rows (the catch-up ladder mutant reads a run-4 / run-5 write)
     }, stateEnv);
     const r = spawnSync(process.execPath, ['-r', stub, script || VALIDATE], { env: e, encoding: 'utf8', cwd: dir, timeout: 120000 });
     const posts = fs.readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
