@@ -882,7 +882,7 @@ function run(ctx, root, opts, now) {
         const raw = JSON.parse(kbText);
         KR = raw.keys;
         repairs.push('repair: base attest-keys.json read in part (' + part.text + '), its cells compared with ' + gname);
-        relative.push('!! the job ' + (part.nowOk ? 'takes the base now' : 'took the base at some points') + ': the cells are compared with ' + gname + ', not with the table the job ' + (part.nowOk ? 'takes now' : 'took') + ' -- its rows, keys and revokes are held as written');
+        relative.push('!! the job ' + (part.nowOk ? 'takes the base now' : 'took the base at some points') + ': the cells are compared with ' + gname + ', not with the table the job ' + (part.nowOk ? 'takes now' : 'took') + ' -- its rows, keys and revokes are held as written (the raw changes below are against the base as written)');
         rawFind = dupFindings(kbText).concat(keysAbs(raw, ctx.base || ctx));
       } else repairs.push('repair: base attest-keys.json unreadable (' + why + '), compared with ' + gname);
     } else ja = j;
@@ -954,6 +954,15 @@ function run(ctx, root, opts, now) {
   //   A base read in part (the job takes it at some points): these rules judge it as written too -- a row, a key, a revoke
   //   the job took stays -- while its cells compare with the last version it can use (coordinator 12-09 11:56).
   const leaves = new Set();
+  // a base read in part, whose change past the check already took key id out of row R (or moved it): the way out that only
+  //   makes the unreadable spot normal is refused (the key leaves R against the last table the job could use); the refusal
+  //   says the way that lands -- add it back into R with a revoke stamp, or move it back (coordinator 12-09 18:42 three)
+  const outHint = (R, id) => {
+    if (!KR || !isObj(KR) || identsOf(KR[R]).indexOf(id) >= 0) return '';
+    const there = Object.keys(KR).filter((S) => S !== R && identsOf(KR[S]).indexOf(id) >= 0);
+    return ' -- the base as written has it out of row ' + R + ' already (a change that came in past the check): '
+      + (there.length ? 'move it back into row ' + R + ', out of row ' + there.join(', ') : 'add it back into row ' + R + ' with a revoke stamp (revokedAt)') + ', in the same push as the repair';
+  };
   const structural = (KX, bad, main) => {
   const devA = new Set(identsOf(KX.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));   // (the dev key by home)
   const rowsWith = (id) => Object.keys(KX).filter((S) => identsOf(KX[S]).indexOf(id) >= 0);
@@ -990,7 +999,7 @@ function run(ctx, root, opts, now) {
       if (inHead.indexOf(id) < 0) {
         const why = mayLeave(R, id);
         if (why) { if (main) { leaves.add(R + '\u0000' + id); repairs.push('repair: key ' + short(id) + ' out of row ' + R + ' (' + why + ')'); } }
-        else never('attest-keys.json ' + R + ' key ' + short(id) + ': leaves its row' + (mem.stamped.has(id) ? ' (it went live: a retire stamp in history)' : '') + ' -- rows and keys only come in; ' + OUT_NOTE);
+        else never('attest-keys.json ' + R + ' key ' + short(id) + ': leaves its row' + (mem.stamped.has(id) ? ' (it went live: a retire stamp in history)' : '') + ' -- rows and keys only come in; ' + OUT_NOTE + (main ? outHint(R, id) : ''));
         continue;
       }
       let held = null;
@@ -1023,7 +1032,7 @@ function run(ctx, root, opts, now) {
     if (c.id !== OTHER && !leaves.has(c.R + '\u0000' + c.id)) for (const t of at) {
       const o1 = lookup(c.before, t), o2 = lookup(c.after, t);
       for (const [board, f] of boards) {
-        if (f(o2) === 'reject' && f(o1) !== 'reject') { never('attest-keys.json ' + c.R + ' key ' + short(c.id) + (c.was ? ' (was in this row)' : '') + ' ' + c.lane + ': ' + o1 + ' -> ' + o2 + ' on the ' + board + ' board -- a record that waited or settled would be rejected' + (/bad-sig/.test(o2) ? ' and flagged' : '') + '; a key registered by mistake is revoked (and the right one added) in the same push'); named = true; break; }
+        if (f(o2) === 'reject' && f(o1) !== 'reject') { never('attest-keys.json ' + c.R + ' key ' + short(c.id) + (c.was ? ' (was in this row)' : '') + ' ' + c.lane + ': ' + o1 + ' -> ' + o2 + ' on the ' + board + ' board -- a record that waited or settled would be rejected' + (/bad-sig/.test(o2) ? ' and flagged' : '') + '; a key registered by mistake is revoked (and the right one added) in the same push' + outHint(c.R, c.id)); named = true; break; }
       }
       if (named) break;
     }
