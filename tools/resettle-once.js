@@ -167,13 +167,26 @@ function codeReady(dir, set) {
 }
 
 // ---- git
-function makeGit(repo) {
-  const run = (args) => {
-    const r = cp.spawnSync('git', ['-C', repo].concat(args), { encoding: 'utf8', maxBuffer: 1 << 30 });
-    if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + String(r.stderr || '').trim());
-    return r.stdout;
-  };
-  const oidOf = (rev, file) => { const r = cp.spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '-q', rev + ':' + file], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : null; };
+// A git call that did not run is never an answer (O1257, 12-09: the ops lane's machine failed to start child processes for a
+//   quarter of an hour -- 0xC0000142 -- and every "is this file in that commit" read as "no": 116 of 118 planned keys held as
+//   "the chain left the memory"; the same failure read as "no earlier listing" or "the state files are clean" errs the other way).
+//   gitChecked: anything but exit 0 throws. gitProbe (rev-parse --verify -q): exit 0 = the object, a quiet exit 1 = it is not
+//   there (null), anything else -- spawn error, a signal, another exit code, a message on stderr -- throws.
+function gitChecked(spawn, dir, args, opts) {
+  const r = spawn('git', ['-C', dir].concat(args), Object.assign({ encoding: 'utf8', maxBuffer: 1 << 30 }, opts || {}));
+  if (r.error || r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed (' + (r.error ? String(r.error.message || r.error) : 'exit ' + r.status + (r.signal ? ' signal ' + r.signal : '')) + '): ' + String(r.stderr || '').trim());
+  return String(r.stdout == null ? '' : r.stdout);
+}
+function gitProbe(spawn, dir, spec) {
+  const r = spawn('git', ['-C', dir, 'rev-parse', '--verify', '-q', spec], { encoding: 'utf8' });
+  if (!r.error && r.status === 0) return String(r.stdout || '').trim();
+  if (!r.error && r.status === 1 && !String(r.stderr || '').trim()) return null;
+  throw new Error('git rev-parse --verify -q ' + spec + ' did not run (' + (r.error ? String(r.error.message || r.error) : 'exit ' + r.status + (r.signal ? ' signal ' + r.signal : '')) + '): ' + String(r.stderr || '').trim());
+}
+function makeGit(repo, spawnFn) {
+  const spawn = spawnFn || cp.spawnSync;   // (tests hand a failing one)
+  const run = (args) => gitChecked(spawn, repo, args);
+  const oidOf = (rev, file) => gitProbe(spawn, repo, rev + ':' + file);
   const lru = new Map();
   const json = (oid) => {
     if (!oid) return null;
@@ -196,7 +209,7 @@ function makeGit(repo) {
     repo, run, oidOf, json, setOf,
     at: (rev, file) => json(oidOf(rev, file)),
     resolve: (rev) => run(['rev-parse', '--verify', rev + '^{commit}']).trim(),
-    parent: (c) => { const r = cp.spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '-q', c + '^1'], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : null; },
+    parent: (c) => gitProbe(spawn, repo, c + '^1'),
     shallow: () => { try { return run(['rev-parse', '--is-shallow-repository']).trim() === 'true'; } catch (e) { return false; } },
     // first-parent commits touching file up to rev, oldest first: [{ c, t (ms) }]
     history: (rev, file) => run(['log', '--first-parent', '--format=%H %ct', rev, '--', file]).split('\n').filter(Boolean)
@@ -717,7 +730,7 @@ function recordsOf(fx, keys) {
   return out;
 }
 function copyCode(code, to, stateNames) {
-  const files = cp.spawnSync('git', ['-C', code, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout.split('\0').filter(Boolean);
+  const files = gitChecked(cp.spawnSync, code, ['ls-files', '-z']).split('\0').filter(Boolean);
   for (const f of files) {
     if ((!f.includes('/') && stateNames.has(f)) || f.startsWith('test/')) continue;
     const src = path.join(code, f);
@@ -777,7 +790,7 @@ function dryRun(o) {
   // the snapshot's state must be that commit's (the plan reads the commit's history)
   for (const f of [STATE.processed, STATE.solo, STATE.starts]) {
     const snapF = path.join(o.snap, 'cron', f), oid = G.oidOf(at, f);
-    const h = cp.spawnSync('git', ['-C', repo, 'hash-object', snapF], { encoding: 'utf8' }).stdout.trim();
+    const h = gitChecked(cp.spawnSync, repo, ['hash-object', snapF]).trim();
     if (oid !== h) throw new Error(f + ' in the snapshot is not ' + f + ' at ' + short(at));
   }
   const plan = planKeys(G, at, o.sets, { dir: null, lists: o.lists, chainWaitMs: o.chainWaitMs || (o.envExtra && o.envExtra.COMP_CHAIN_WAIT_MS) });   // the chain window the reconcile in B runs with
@@ -936,8 +949,7 @@ function setList(s, all) {
   return out;
 }
 function cleanState(G, files) {
-  const r = cp.spawnSync('git', ['-C', G.repo, 'status', '--porcelain', '--'].concat(files), { encoding: 'utf8' });
-  return r.stdout.trim();
+  return gitChecked(cp.spawnSync, G.repo, ['status', '--porcelain', '--'].concat(files)).trim();   // (a status that did not run is not "clean")
 }
 function main(argv) {
   const a = parseArgs(argv), cmd = a._[0], log = (s) => console.log(s);
@@ -1038,7 +1050,7 @@ function main(argv) {
   return 2;
 }
 
-module.exports = { SETS, FLAG_SETS, STATE, RESETTLE, KEY_RE, codeReady, nowArg, teamLineOf, makeGit, listedBefore, closeOf, startFor, planKeys, holdKeys, dryVerdicts, reportGate, printPlan, applyToDir, undoInDir, statusOf, flagsInDir, flagCells, workflowEnv, loadSnapshot, recordsOf, boardDiff, dryRun, parseArgs };
+module.exports = { SETS, FLAG_SETS, STATE, RESETTLE, KEY_RE, codeReady, nowArg, gitChecked, gitProbe, teamLineOf, makeGit, listedBefore, closeOf, startFor, planKeys, holdKeys, dryVerdicts, reportGate, printPlan, applyToDir, undoInDir, statusOf, flagsInDir, flagCells, workflowEnv, loadSnapshot, recordsOf, boardDiff, dryRun, parseArgs };
 
 if (require.main === module) {
   let code = 1;

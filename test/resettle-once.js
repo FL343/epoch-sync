@@ -42,6 +42,10 @@
 //       at a key's close, nor when a later segment closes; mutants -> red
 //   [17] a later segment the dry run refused chain-back (a replay below the run's head) does not hold its casual run; a listed key
 //       still must settle; another refusal, a new forgery flag or a competitive run still holds; mutants -> red
+//   [18] a git call that did not run is never an answer (12-09: child processes failing to start made every "is this file in
+//       that commit" read as "no"): a missing path / a root's parent = null (git's quiet exit 1); a spawn error, a signal, another
+//       exit code (0xC0000142), a message on stderr = an error -- in the probe, in the checked call, through planKeys, and the
+//       clean-state check of apply; mutants (the probe back to "not 0 = null" / the state check back to reading stdout) -> red
 // State isolation is structural (every *_FILE var redirected, cwd = temp dir), like test/couch-casual-settle.js (harness
 //   copied from it); every temp file is under os.tmpdir().
 const { spawnSync } = require('child_process');
@@ -599,6 +603,8 @@ T('[7] a second pass finds nothing (idempotent)', F7.twice);
   const [F1, F2] = R.FLAG_SETS.o1263;
   fs.writeFileSync(path.join(fd, 'signals.json'), JSON.stringify({ players: { [PA]: { f: 1, fm: { [F1]: 1, '7_7_7': 2 } }, [PB]: { f: 1, fm: { [F2]: 1 } } }, flagged: {} }));
   fs.writeFileSync(path.join(fd, 'trust.json'), JSON.stringify({ acct: { [PA]: { fp: 0, ev: [{ s: 'fl', m: F1, t: 1 }] }, [PB]: { fp: 0, ev: [{ s: 'fl', m: F2, t: 2 }] } } }));
+  // a checkout, as the real one (the state check of --yes asks git; a folder git cannot read is refused -- [18])
+  git(fd, ['init', '-q', '-b', 'main']); git(fd, ['add', '-A']); git(fd, ['commit', '-q', '-m', 'state']);
   const before = fs.readFileSync(path.join(fd, 'signals.json'), 'utf8') + fs.readFileSync(path.join(fd, 'trust.json'), 'utf8');
   const f1 = cli(['flags', '--keys', 'o1263', '--repo', fd]);
   const mid = fs.readFileSync(path.join(fd, 'signals.json'), 'utf8') + fs.readFileSync(path.join(fd, 'trust.json'), 'utf8');
@@ -1183,6 +1189,50 @@ function backChecks(TT, tag) {
   if (M17b) { const m = backChecks(M17b, 'm-back-kind'); T('[17] mutant: the rule without the casual-only check -> [17] goes red (a competitive run let through)', !m.comp && m.later, m.detail); }
   const M17 = mutantTool('back', "!/^settled \\(tick [0-9]+\\)$/.test(String(r.result)) && !replayBelowHead(k, r)) skip.set", "!/^settled \\(tick [0-9]+\\)$/.test(String(r.result))) skip.set");
   if (M17) { const m = backChecks(M17, 'm-back'); T('[17] mutant: dryVerdicts without the replay-below-head rule -> [17] goes red (the run held on a chain-back)', !m.later && m.listed && m.other, m.detail); }
+}
+
+// ---- [18] a git call that did not run is never an answer (O1257, 12-09) ----
+function spawnChecks(TT, tag, toolPath) {
+  const H = histRepo('spawn-' + tag), res = {};
+  const real = require('child_process').spawnSync;
+  const throws = (fn, re) => { try { fn(); return false; } catch (e) { return re ? re.test(String(e.message)) : true; } };
+  const G = TT.makeGit(H.dir);
+  const root = H.c[0];
+  res.real = typeof G.oidOf('HEAD', 'processed.json') === 'string' && G.oidOf('HEAD', 'processed.json').length >= 40
+    && G.oidOf('HEAD', 'no-such-file.json') === null && G.parent(root) === null && G.parent(H.c[2]) === H.c[1];
+  // a spawn that never ran (the 12-09 shape: 0xC0000142, no output), a spawn error, a signal, a fatal on stderr: each throws
+  const fake = (r) => (cmd, args, opts) => (args.indexOf('rev-parse') >= 0 || args.indexOf('cat-file') >= 0 || args.indexOf('log') >= 0 ? r : real(cmd, args, opts));
+  const bad = [
+    { status: 3221225794, stdout: '', stderr: '' },
+    { error: Object.assign(new Error('spawnSync git EPERM'), { code: 'EPERM' }), status: null, stdout: null, stderr: null },
+    { status: null, signal: 'SIGKILL', stdout: '', stderr: '' },
+    { status: 1, stdout: '', stderr: 'fatal: bad object' },
+    { status: 128, stdout: '', stderr: 'fatal: not a git repository' },
+  ];
+  res.probe = bad.every((r) => { const Gf = TT.makeGit(H.dir, fake(r)); return throws(() => Gf.oidOf('HEAD', 'processed.json')) && throws(() => Gf.parent(H.c[2])) && throws(() => Gf.at('HEAD', 'processed.json')); });
+  res.checked = bad.every((r) => throws(() => TT.gitChecked(fake(r), H.dir, ['log', '--format=%H'])));
+  // through planKeys: a plan over a history the machine cannot read is an error, not a plan of "review" / "not processed" keys
+  let calls = 0;
+  const flaky = (cmd, args, opts) => (args.indexOf('rev-parse') >= 0 && ++calls > 6 ? { status: 3221225794, stdout: '', stderr: '' } : real(cmd, args, opts));
+  res.plan = throws(() => TT.planKeys(TT.makeGit(H.dir, flaky), 'HEAD', ['c', 's'], { lists: LISTS }), /3221225794/);
+  // apply's clean-state check on a directory git cannot read: an error (it read "" = clean before)
+  const notRepo = fs.mkdtempSync(path.join(TMP, 'not-a-repo-'));
+  const out = spawnSync(process.execPath, [toolPath, 'apply', '--repo', notRepo, '--set', 'o920', '--no-dry'], { cwd: ROOT, encoding: 'utf8' });
+  res.clean = out.status === 1 && /status --porcelain/.test(out.stderr) && !/^plan at /m.test(out.stdout);
+  res.detail = JSON.stringify({ calls, clean: [out.status, (out.stdout || '').slice(0, 200), (out.stderr || '').slice(0, 300)] });
+  return res;
+}
+{
+  const S18 = spawnChecks(R, 'fix', TOOL);
+  T('[18] real git: an existing file -> its oid, a missing path -> null, a root commit\'s parent -> null', S18.real, S18.detail);
+  T('[18] the probe on a call that did not run (0xC0000142 / spawn error / signal / fatal on stderr / exit 128): throws', S18.probe, S18.detail);
+  T('[18] the checked call on the same: throws', S18.checked, S18.detail);
+  T('[18] planKeys over a history the machine stops reading part way: an error, not a plan of held keys', S18.plan, S18.detail);
+  T('[18] apply on a directory git cannot read: refused (the state check did not run), nothing planned', S18.clean, S18.detail);
+  const M18 = mutantTool('spawn-probe', "  if (!r.error && r.status === 1 && !String(r.stderr || '').trim()) return null;\n  throw new Error(", "  return null;\n  throw new Error(");
+  if (M18) { const m = spawnChecks(M18, 'm-spawn-probe', path.join(TMP, 'tool-spawn-probe.js')); T('[18] mutant: the probe back to "not exit 0 = not there" -> [18] goes red', !m.probe && !m.plan, m.detail); }
+  const M18b = mutantTool('spawn-clean', "  return gitChecked(cp.spawnSync, G.repo, ['status', '--porcelain', '--'].concat(files)).trim();", "  const r = cp.spawnSync('git', ['-C', G.repo, 'status', '--porcelain', '--'].concat(files), { encoding: 'utf8' }); return String(r.stdout || '').trim();");
+  if (M18b) { const m = spawnChecks(M18b, 'm-spawn-clean', path.join(TMP, 'tool-spawn-clean.js')); T('[18] mutant: the state check back to reading stdout -> [18] goes red (a failed status read as clean)', !m.clean, m.detail); }
 }
 
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {}
