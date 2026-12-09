@@ -40,6 +40,8 @@
 //       in planKeys / the run walk not recognising a segment another list named -> red
 //   [16] Q425's late mark (run.lw, written when a later segment starts waiting) is not a chain move: neither in the run walk, nor
 //       at a key's close, nor when a later segment closes; mutants -> red
+//   [17] a later segment the dry run refused chain-back (a replay below the run's head) does not hold its casual run; a listed key
+//       still must settle; another refusal, a new forgery flag or a competitive run still holds; mutants -> red
 // State isolation is structural (every *_FILE var redirected, cwd = temp dir), like test/couch-casual-settle.js (harness
 //   copied from it); every temp file is under os.tmpdir().
 const { spawnSync } = require('child_process');
@@ -372,7 +374,7 @@ const K1 = '111_501_7', K9 = '119_509_7', S0 = '100_601_7', S1 = '101_601_7', S2
 const RKA = PA + '|0|601', RKB = PB + '|0|601', RKC = 'T|' + PC + '+' + PC + '|0|602';
 const LISTS = { c: { lane: 'coop', keys: { [K1]: [0, 5], [K9]: [0, 5] } }, s: { lane: 'solo', keys: { [S1]: null, [U1]: null } } };
 const T0 = Date.parse('2026-11-18T10:00:00Z');
-function histRepo(tag) {
+function histRepo(tag, kindA) {   // kindA: S0..S2's run save kind (validate.js soloRunKind; default 1 = casual) -- [17] reads it
   const dir = path.join(TMP, 'hist-' + tag);
   fs.mkdirSync(dir, { recursive: true });
   git(dir, ['init', '-q', '-b', 'main']);
@@ -392,7 +394,7 @@ function histRepo(tag) {
   c[0] = commit(() => {});
   c[1] = commit((s) => { s.starts[K1] = { t0: T0 + 1000, mt: 7, roster: { 0: PA, 1: PB }, settled: [] }; s.starts[S1] = { t0: T0 + 2000, mt: 7, roster: {}, settled: [] }; s.solo.runs[RKC] = { max: 5, t: T0 }; });
   c[2] = commit((s) => { s.processed.push(K1); });   // K1 closed (its start entry still there)
-  c[3] = commit((s) => { s.processed.push(S0); s.solo.done[S0] = ['k1', 1, PA]; s.solo.runs[RKA] = { max: 5, t: T0 + 3000 }; delete s.starts[K1]; });   // S0 settled
+  c[3] = commit((s) => { s.processed.push(S0); s.solo.done[S0] = ['k1', 1, PA]; s.solo.runs[RKA] = { max: 5, t: T0 + 3000, k: kindA == null ? 1 : kindA }; delete s.starts[K1]; });   // S0 settled
   c[4] = commit((s) => { s.processed.push(S1); s.solo.done[S1] = ['k1', 2, PA]; delete s.starts[S1]; });   // S1 rejected (start went in the same run)
   c[5] = commit((s) => { s.processed.push(S2, SB); s.solo.done[S2] = ['k1', 3, PA]; s.solo.done[SB] = ['k1', 3, PB]; s.solo.runs[RKB] = { max: 5, t: T0 }; });   // S2 rejected; another owner's segment settled
   c[6] = commit((s) => { s.processed.push(U1); s.solo.done[U1] = ['k1', 4, PC]; });   // U1 rejected
@@ -700,7 +702,7 @@ const mutantTool = (tag, from, to) => {
   if (M4) T('[11] mutant: flags leave the trust events -> [7] goes red', !flagChecks(M4).events);
   const M6 = mutantTool('hold', "    for (const x of r.keys) if (!held.has(x)) held.set(x, x === m ? why : 'its run holds ' + m + ' (' + why + ')');", "    held.set(m, why);");
   if (M6) { const r = holdChecks(M6, 'm-hold'); T('[11] mutant: a held key leaves its run open -> [6] goes red (a run reopened with a hole)', !r.skipRun && !r.dry); }
-  const M7 = mutantTool('dry', "    else if (!/^settled \\(tick [0-9]+\\)$/.test(String(r.result))) skip.set", "    else if (false) skip.set");
+  const M7 = mutantTool('dry', "    else if (!/^settled \\(tick [0-9]+\\)$/.test(String(r.result)) && !replayBelowHead(k, r)) skip.set", "    else if (false) skip.set");
   if (M7) { const r = holdChecks(M7, 'm-dry'); T('[11] mutant: the dry run\'s verdict ignored -> [6] goes red', !r.dry && !r.missing); }
   const M5 = mutantTool('start', "  if (a && a[m] && typeof a[m] === 'object') return { src: 'close', e: a[m] };", '');
   if (M5) { const r = planChecks(M5, 'm-start'); T('[11] mutant: the start entry at the close not read -> [6] goes red', !r.k1); }
@@ -1142,6 +1144,45 @@ function lwChecks(TT, tag) {
   T('[16] a later segment closed in the commit that also raised its run\'s late mark: found with its run', L16.later, L16.detail);
   const M16c = mutantTool('lw-later', "            if (!rC[g.rk] || !sameChain(rP[g.rk], rC[g.rk])) continue;", "            if (!rC[g.rk] || !same(rP[g.rk], rC[g.rk])) continue;");
   if (M16c) { const m = lwChecks(M16c, 'm-lw-later'); T('[16] mutant: the later-segment check compares the whole run object -> [16] goes red (that segment left closed, a hole in the run)', !m.later, m.detail); }
+}
+
+// ---- [17] a later segment the dry run refused chain-back -- a replay below the run's head -- does not hold its run (O1257, 12-09) ----
+//   after any casual resume from an earlier checkpoint the head stays where the old line left it (soloAdvance only raises run.max), so
+//   a segment of the resumed line that ends at or below it is refused chain-back (nothing paid, nobody flagged): 18 such segments in 11
+//   of the runs q413 / o1257 reopen. A listed key must still settle; another refusal, or a new forgery flag in B, still holds the run
+function backChecks(TT, tag) {
+  const H = histRepo('back-' + tag), G = TT.makeGit(H.dir), res = {};
+  const st = (pl) => Object.fromEntries(pl.keys.map((k) => [k.m, k.status]));
+  const cb = (m) => 'refused again: ::warning::match=' + m + ': solo segment aaaaaaaa chain REJECT (chain-back) depth 5->5';
+  const run = (keys) => { const p = TT.planKeys(G, 'HEAD', ['c', 's'], { lists: LISTS }); const sk = TT.dryVerdicts({ keys }, p); TT.holdKeys(p, sk); return { p, sk, s: st(p) }; };
+  const ok1 = { m: K1, result: 'settled (tick 1)' }, ok2 = { m: S1, result: 'settled (tick 2)' };
+  const a = run([ok1, ok2, { m: S2, result: cb(S2) }]);
+  res.later = a.sk.size === 0 && a.s[S1] === 'ok' && a.s[S2] === 'ok' && a.p.runs.find((r) => r.rk === RKA).status === 'ok';
+  const b = run([ok1, { m: S1, result: cb(S1) }, { m: S2, result: 'settled (tick 3)' }]);
+  res.listed = b.sk.has(S1) && b.s[S1] === 'refused' && b.s[S2] === 'refused';
+  const c = run([ok1, ok2, { m: S2, result: 'refused again: ::warning::match=' + S2 + ': solo segment aaaaaaaa perk REJECT (perk_chain: prefix) build 1 depth 5->5' }]);
+  res.other = c.sk.has(S2) && c.s[S1] === 'refused' && c.s[S2] === 'refused';
+  const d = run([ok1, ok2, { m: S2, result: cb(S2), flagB: 'aaaaaaaa' }]);
+  res.flag = d.sk.has(S2) && /chain-back, but a new forgery flag/.test(d.sk.get(S2)) && d.s[S1] === 'refused';
+  // the same run, competitive (save kind 0): the chain-back holds it whole, as before (competitive not loosened)
+  const Hc = histRepo('back-comp-' + tag, 0), Gc = TT.makeGit(Hc.dir);
+  const pc = TT.planKeys(Gc, 'HEAD', ['c', 's'], { lists: LISTS }), skc = TT.dryVerdicts({ keys: [ok1, ok2, { m: S2, result: cb(S2) }] }, pc);
+  TT.holdKeys(pc, skc);
+  res.comp = skc.has(S2) && st(pc)[S1] === 'refused' && pc.runs.find((r) => r.rk === RKA).kind === 0 && a.p.runs.find((r) => r.rk === RKA).kind === 1;
+  res.detail = JSON.stringify({ a: [...a.sk], b: [...b.sk], c: [...c.sk], d: [...d.sk], comp: [...skc] });
+  return res;
+}
+{
+  const B17 = backChecks(R, 'fix');
+  T('[17] a later segment the dry run refused chain-back: its run is not held (the listed key settled)', B17.later, B17.detail);
+  T('[17] a listed key refused chain-back: held with its run (a listed key must settle)', B17.listed, B17.detail);
+  T('[17] a later segment refused for anything else (perk_chain): held with its run, as before', B17.other, B17.detail);
+  T('[17] a later segment refused chain-back with a new forgery flag on it in B: held with its run', B17.flag, B17.detail);
+  T('[17] the same on a competitive run (save kind 0): held whole, as before (the plan carries the run\'s kind)', B17.comp, B17.detail);
+  const M17b = mutantTool('back-kind', "k.lane === 'solo' && !k.listed && k.runKind === 1 && /chain REJECT", "k.lane === 'solo' && !k.listed && /chain REJECT");
+  if (M17b) { const m = backChecks(M17b, 'm-back-kind'); T('[17] mutant: the rule without the casual-only check -> [17] goes red (a competitive run let through)', !m.comp && m.later, m.detail); }
+  const M17 = mutantTool('back', "!/^settled \\(tick [0-9]+\\)$/.test(String(r.result)) && !replayBelowHead(k, r)) skip.set", "!/^settled \\(tick [0-9]+\\)$/.test(String(r.result))) skip.set");
+  if (M17) { const m = backChecks(M17, 'm-back'); T('[17] mutant: dryVerdicts without the replay-below-head rule -> [17] goes red (the run held on a chain-back)', !m.later && m.listed && m.other, m.detail); }
 }
 
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {}

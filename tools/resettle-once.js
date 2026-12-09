@@ -392,12 +392,17 @@ function planKeys(G, at, setNames, opts) {
       }
     }
     for (const g of gl) {
+      // the run's save kind as the reconcile keeps it (validate.js soloRunKind, Q327: 0 competitive, 1 casual, 2 classic; absent = not
+      //   known) -- dryVerdicts lets a chain-back replay below the head pass only on a casual run (O1257: competitive is not loosened)
+      const kind = ((sH.runs || {})[g.rk] || {}).k;
+      g.kind = kind == null ? null : (kind | 0);
+      for (const k of g.keys) k.runKind = g.kind;
       if (g.status === 'ok') {   // a run is reopened whole or not at all: one segment that cannot be holds the run
         const bad = g.keys.find((k) => k.status !== 'ok');
         if (bad) { g.status = 'review'; g.why = 'segment ' + bad.m + ' is ' + bad.status + (bad.why ? ' (' + bad.why + ')' : '') + ' -- the run goes whole or not at all'; }
       }
       if (g.status !== 'ok') for (const k of g.keys) if (k.status === 'ok') { k.status = 'review'; k.why = 'run held: ' + g.why; }
-      out.runs.push({ rk: g.rk, owner: g.owner, status: g.status, why: g.why || null, keys: g.keys.map((k) => k.m) });
+      out.runs.push({ rk: g.rk, owner: g.owner, status: g.status, why: g.why || null, keys: g.keys.map((k) => k.m), kind: g.kind });
     }
   }
   // team competitive lists (cloud audit Q450): segments the lane refused at the chain -- soloChainPlan's wait ran out
@@ -502,6 +507,13 @@ function holdKeys(plan, skip) {
   for (const k of plan.keys) plan.counts[k.status] = (plan.counts[k.status] | 0) + 1;
   return plan;
 }
+// O1257 (12-09): a later segment of a reopened solo / couch run (not listed) that the dry run refused `chain REJECT (chain-back)` is a
+//   replay below the run's head: the reconcile's answer to such a segment after any casual resume from an earlier checkpoint (the head
+//   never comes down -- soloAdvance only raises run.max; the segment is processed again, nothing paid, nobody flagged). It does not
+//   hold its run (the runs q413 / o1257 reopen are mostly such resumes: 18 below-head segments in 11 of them would hold each whole);
+//   a listed key must still settle, any other refusal of any key still holds its run, and only a casual run (the run memory's save
+//   kind 1) is let through -- a competitive run is held whole as before (the season coordinator, 12-09: competitive not loosened)
+const replayBelowHead = (k, r) => k.lane === 'solo' && !k.listed && k.runKind === 1 && /chain REJECT \(chain-back\)/.test(String(r && r.result));
 // a dry run's report.json -> the keys apply must not reopen (Map m -> why): every planned key the dry run did not see settle
 function dryVerdicts(report, plan) {
   const byM = new Map(((report && report.keys) || []).map((r) => [r.m, r]));
@@ -510,8 +522,8 @@ function dryVerdicts(report, plan) {
     if (k.status !== 'ok') continue;
     const r = byM.get(k.m);
     if (!r) skip.set(k.m, 'not in the dry run');
-    else if (!/^settled \(tick [0-9]+\)$/.test(String(r.result))) skip.set(k.m, 'dry run: ' + String(r.result).slice(0, 120));
-    else if (r.flagB) skip.set(k.m, 'dry run: settled, but a new forgery flag on it in B (' + r.flagB + ')');
+    else if (!/^settled \(tick [0-9]+\)$/.test(String(r.result)) && !replayBelowHead(k, r)) skip.set(k.m, 'dry run: ' + String(r.result).slice(0, 120));
+    else if (r.flagB) skip.set(k.m, 'dry run: ' + (replayBelowHead(k, r) ? 'chain-back' : 'settled') + ', but a new forgery flag on it in B (' + r.flagB + ')');
   }
   return skip;
 }
