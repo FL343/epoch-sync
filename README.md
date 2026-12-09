@@ -401,8 +401,9 @@ key table the job cannot use at some point (its reader throws on a stamp, a key 
 deep) is never pushed; as the previous version its cells are compared with the last version the job can use, and
 when the job took it at some point its rows, keys and revokes are still held as written (going back to the good
 table must not take out what the job took). The way out makes the unreadable spot normal; when the change that came
-in past the check also took a key out of its row, or moved it, the way out also adds it back with a revoke stamp, or
-moves it back (the refusal says which). The history the check remembers (row names, keys, their home rows, stamps)
+in past the check also took a key out of its row, or moved it, the way out also adds it back with a revoke stamp (the
+dev row takes no stamp: just add it back), or moves it back and takes the row it was moved into out whole when it has no
+other key; a row it took out whole goes back whole (the refusal says which). The history the check remembers (row names, keys, their home rows, stamps)
 leaves out a version the job took at no point; it judges past versions with the readers of the tree checked now, not
 the ones live at the time, so a stricter reader can leave out a version the job once took -- of such a version it
 keeps apart what it has nowhere else (a row name, a key, a key in another row), and a push that touches it needs an
@@ -412,6 +413,8 @@ out changes that entry only (to what the tool writes back, or to what the last g
 set included. It reads every time
 in UTC, the zone the job settles in, whatever the zone of the machine it runs on (a time written without a zone,
 which only a file that came in past the check can carry, is read there as the job reads it).
+Removing its temporary folders is not part of the check: a folder another process still holds is retried, and one
+left behind is a note, never "could not check".
 On main, `data-check.yml` also runs the tool as it was before the push, so a push that weakens the tool still
 alerts; both runs read the data with the readers of the pushed tree -- a push that weakens the readers and
 changes the data together is the one the push gate refuses. Proving a code version inside the 10-minute
