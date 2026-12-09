@@ -183,7 +183,8 @@ absent, so a run is unaffected before it is provisioned.
   guest seats) and stamps `rev` on the receipts of the couch matches it settles (bits 24-30 of the flags);
   a settled match is never read again under a later revision. A file the job cannot use holds every couch
   match until it is fixed. Write it with `tools/rules-cfg.js set ...` only (`test/rules-cfg-tool.js`); a
-  change is a commit on the job's branch.
+  change is a commit on the job's branch. A new number: append its name and default, read a file without it as
+  the default, push that code alone, then the file (`tools/data-check.js`, below; `test/data-check-knob.js`).
 - `streak-plan.js` — the matchmade win streak rules (O181): events ordered by the match's start minute
   (this job settles out of order), a 12 h window folded into a prefix, freezes (interrupted matches, a
   loss after a teammate left, the first convicted absence in a week), breaks (a confessed quit, a
@@ -410,7 +411,13 @@ keeps apart what it has nowhere else (a row name, a key, a key in another row), 
 approval, its screen naming it. Every log entry of the remote numbers is written as tools/rules-cfg.js writes it back
 (its read() then its render()): one it would write otherwise is refused, and when one came in past the check the way
 out changes that entry only (to what the tool writes back, or to what the last good version had) -- the tool's next
-set included. It reads every time
+set included. A remote number is added or taken out in two pushes: first the readers alone (`points-plan.js`
+`CFG_KEYS` / `DEFAULTS`, `tools/rules-cfg.js`), the file untouched -- not refused when the log entries the tool
+now writes back otherwise are their only new finding: a "!!" line says the next set rewrites them, the tier is the
+rest's -- then the file alone (the new tool's next set, or the file as it writes it back: a digest). A name is only
+ever appended, and the code that adds it must read a file without it (the missing name as its default; the names
+before stay required): a reader that cannot read the live file is refused, the job itself could not use it. The
+readers and the file in one push is the one the push gate refuses. It reads every time
 in UTC, the zone the job settles in, whatever the zone of the machine it runs on (a time written without a zone,
 which only a file that came in past the check can carry, is read there as the job reads it).
 Removing its temporary folders is not part of the check: a folder another process still holds is retried, and one

@@ -63,7 +63,9 @@
 //     its change past the check took a key out of its row or moved it, the refusal names the way: add it back with a
 //     revoke stamp, or move it back, with the repair); a head the job cannot use is refused; a remote numbers file whose
 //     only findings are log entries the tool writes back otherwise: those entries may change, to what it writes back or
-//     to what the last good version had, and nothing else (the tool's next set lands). Memory leaves out a version the
+//     to what the last good version had, and nothing else (the tool's next set lands); a push of readers alone (the file
+//     untouched) whose only new finding is such entries -- a remote number added or taken out -- is not refused: a "!!"
+//     reminder that the next set rewrites them, the tier by the rest. Memory leaves out a version the
 //     job took at no point, but keeps apart what it has nowhere else (a row name, a key, a key in another row): a push
 //     touching that is no routine, its screen names it (a stricter reader can leave out a version the job once took).
 //     A base the job reads, however deep it is nested, is compared as it is (the job settles by it): a top that fails the
@@ -934,7 +936,18 @@ function run(ctx, root, opts, now) {
   // the self-check: a finding of a unit this push leaves as it was (and that the base has too) is preexisting
   for (const f of headFind) { if (f.units.every(unitSame) && baseMsgs.has(f.msg)) pre.push('preexisting: ' + f.msg); else never(f.msg); }
   const rulesBaseFind = rulesAbs(rulesEff(rbText, ctx.base || ctx));   // (the base's readers)
-  for (const m of rulesHeadFind) { if (rh === rbText && rulesBaseFind.indexOf(m) >= 0) pre.push('preexisting: ' + m); else never(m); }
+  // a push of readers alone -- the remote numbers file the base's byte for byte -- whose only new finding is log entries
+  //   tools/rules-cfg.js now writes back otherwise (a remote number added or taken out: the reader of a file without the
+  //   name takes its default) is not this push's doing: a reminder (the next set rewrites them; that push goes on its own,
+  //   with an approval), the tier by the rest; what the base's readers found already stays preexisting. Any other new
+  //   finding, or a file this push touches by one byte, is refused as before (coordinator 12-10 00:45 three)
+  const fresh = rulesHeadFind.filter((m) => !(rh === rbText && rulesBaseFind.indexOf(m) >= 0));
+  const readersOnly = rh === rbText && fresh.length > 0 && fresh.every((m) => WRITES_BACK.test(m));
+  for (const m of rulesHeadFind) {
+    if (rh === rbText && rulesBaseFind.indexOf(m) >= 0) pre.push('preexisting: ' + m);
+    else if (readersOnly) { relative.push(writesBackNote(m)); for (const x of rulesBaseFind) if (WRITES_BACK.test(x)) pre.push('preexisting: ' + x); }
+    else never(m);
+  }
   // every version of a data file a commit of this push carries is the base's or the pushed one: the history remembers every
   //   version (a key's home, a row name, the numbers a revision had), and a version between them is one no one checked -- a
   //   push whose net change is nothing could leave a key under a row name a later package needs, or numbers under a revision
