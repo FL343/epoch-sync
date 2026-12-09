@@ -467,8 +467,30 @@ function mutant(file, pairs) {
   const p = path.join(dir, 'validate.js'); fs.writeFileSync(p, v);
   return { path: p, done: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (x) {} } };
 }
+// the run steps of the real-main comparisons clear the settle's age gates by a minute or more (12-09, the pretest flake): a match
+//   whose start is exactly as old as a gate -- the pacing gate SANITY_MIN_START_AGE_MS (validate.js `pacingDefer(pend, nowMs,
+//   SANITY.MIN_START_AGE_MS)`; the one that held it) or the absence grace ABSENT_GRACE_MS, both 300 s by default -- settles in
+//   this run or the next by a fraction of a second: the child reads its clock (nowMs) a little after this file pins it
+//   (H.clockEnv((IN - Date.now()) / 1000)), more so on a busy machine. Two runs that should be alike then settle in different
+//   runs. Every `[<n> * MIN,` and `step(C)(<n> * MIN,` of this file (the run schedules) -> the ones below the larger gate + 1
+//   minute (a step of 0 holds the starts only)
+function graceClear(src) {
+  const gate = (re) => { const m = re.exec(VSRC); return m ? Number(m[1]) : NaN; };
+  const gates = [gate(/ABSENT_GRACE_MS \|\| (\d+)\)/), gate(/SANITY_MIN_START_AGE_MS \|\| (\d+)\)/)], bad = [];
+  if (!gates.every((g) => g > 0)) return ['an age gate default not found in validate.js (ABSENT_GRACE_MS / SANITY_MIN_START_AGE_MS)'];
+  const grace = Math.max(...gates);
+  for (const re of [/\[(\d+) \* MIN, /g, /\bstepC?\((\d+) \* MIN, /g]) for (const x of src.matchAll(re)) if (Number(x[1]) * MIN < grace + MIN) bad.push(x[0] + ' (needs >= ' + ((grace + MIN) / MIN) + ' min)');
+  return bad;
+}
 function stage4() {
   console.log('[4] over the real main()');
+  {
+    const TSRC = fs.readFileSync(__filename, 'utf8');
+    const bad = graceClear(TSRC);
+    T('[4] every run step of the real-main comparisons clears the settle\'s age gates (pacing / absence, 300 s) by a minute (a step on a gate settles in one run or the next by the machine\'s load)', bad.length === 0, J(bad));
+    const anchor = '[[0, gS], [7 * MIN, gS.concat(gR)]';
+    T('[M] the guest-seat schedule put back on the gate (5 minutes, the 12-09 pretest flake) -- caught', TSRC.indexOf(anchor) >= 0 && graceClear(TSRC.replace(anchor, '[[0, gS], [' + 5 + ' * MIN, gS.concat(gR)]')).length === 1, String(TSRC.indexOf(anchor)));
+  }
   const off = play(IN), on = play(IN, { EVT_PASS: '1' });
   T('[4] both settle the quick match and the room', settled(off) && settled(on), on.out.slice(-1500));
   const box = evWrites(on, 70), cfg = evWrites(on, 71);
@@ -615,7 +637,9 @@ function stage4() {
     const gKey = H.keyOf(gS[0].d);
     const runG = (env, script) => {
       const rs = []; let state = null;
-      for (const [ms, recs] of [[0, gS], [5 * MIN, gS.concat(gR)], [6 * MIN, gS.concat(gR)], [6 * MIN, gS.concat(gR)]]) {
+      // 7 minutes a step, as every real-main run of this file (12-09: 5 minutes sat on the pacing gate SANITY_MIN_START_AGE_MS, 300 s
+      //   -- the on and the off run settled in different runs, the pretest went red; graceClear pins the margin)
+      for (const [ms, recs] of [[0, gS], [7 * MIN, gS.concat(gR)], [7 * MIN, gS.concat(gR)], [7 * MIN, gS.concat(gR)]]) {
         const r = H.runCron(BOARDS(recs), state ? H.advance(state, ms) : null, Object.assign({ TIERCUT_CARRIER_SID: CARRIER, PASS_XP: '1' }, H.clockEnv((IN - Date.now()) / 1000), env || {}), script || null, 'event-pass-guest');
         rs.push(r); state = r.state;
         if (r.code !== 0) break;
