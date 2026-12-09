@@ -31,6 +31,15 @@
 //   [13] end to end, the review's probe shape: old rule live (segment 2 rejected, segment 3 waiting at the chain) -> dry run
 //       (0 closed in B only, nothing down) -> apply -> new rule live: settled once each, CP as before, XP / chain as the new
 //       rule from the start; the mutant without the still-open step brings the review's finding back
+//   [14] apply --now (O1257): the CLI dates the edit with the given time, so a rehearsal in a scratch checkout and the apply
+//       made later with the job paused write the same bytes (all four files); without --now the clock dates it; a value with
+//       milliseconds, not UTC, or more than 48 hours from the clock is refused before anything is written; mutant: the CLI
+//       not passing it on -> red
+//   [15] a key named by two lists run together (q413 + o1257 in one call): planned once (under the first list), reopened once,
+//       its flag taken once; two lists naming segments of one run: one run, each segment once; mutants: no closing once-filter
+//       in planKeys / the run walk not recognising a segment another list named -> red
+//   [16] Q425's late mark (run.lw, written when a later segment starts waiting) is not a chain move: neither in the run walk nor
+//       at a key's close; mutants -> red
 // State isolation is structural (every *_FILE var redirected, cwd = temp dir), like test/couch-casual-settle.js (harness
 //   copied from it); every temp file is under os.tmpdir().
 const { spawnSync } = require('child_process');
@@ -83,6 +92,14 @@ console.log('=== Q413 / O920 / O922 one-shot re-settlement ===');
     '-1486860584_1056385758_7'];
   T('[1] q413 holds the 15 keys the state shows until O903 reached main, each in the flag list too', STATE15.every((m) => m in R.SETS.q413.keys && R.FLAG_SETS.q413.includes(m)), STATE15.filter((m) => !(m in R.SETS.q413.keys)).join(' '));
   T('[1] q413 does not hold the key refused after O903 reached main', !('-1327600002_880919402_7' in R.SETS.q413.keys));
+  // o1257 (O1257, 12-09): 13 resumed segments of the checkpoint-pick shape + 4 later segments the same refusals stuck; its flag
+  //   list = its keys; none shared with q413 (the ops lane runs --set q413,o1257 in one call); not the two old-timeline tails of
+  //   another class, nor the team competitive run
+  eq('[1] o1257 17 keys, its flag list = its keys', [n('o1257'), JSON.stringify(R.FLAG_SETS.o1257) === JSON.stringify(Object.keys(R.SETS.o1257.keys))], [17, true]);
+  T('[1] o1257 and q413 share no key', Object.keys(R.SETS.o1257.keys).every((m) => !(m in R.SETS.q413.keys)));
+  T('[1] o1257 holds the 12-08T15:54Z refusal (605677808_2095866646_7) and the 12-08 couch one (-2089242955_1284301837_7)', '605677808_2095866646_7' in R.SETS.o1257.keys && '-2089242955_1284301837_7' in R.SETS.o1257.keys);
+  T('[1] o1257 holds neither old-timeline tail of the other class nor any team competitive key', !('-392993582_1205538230_7' in R.SETS.o1257.keys) && !('1121240767_1245931316_7' in R.SETS.o1257.keys)
+    && Object.keys(R.SETS.o1257.keys).every((m) => !m.endsWith('_1606489221_7')) && R.SETS.o1257.lane === 'solo');
 }
 
 // ---- [2] loadResettleFree ----
@@ -553,6 +570,12 @@ T('[7] a second pass finds nothing (idempotent)', F7.twice);
   const t = fs.mkdtempSync(path.join(TMP, 'ready-'));
   fs.writeFileSync(path.join(t, 'validate.js'), SRC.replace('function loadResettleFree(', 'function loadResettleFreeX('));
   T('[9] codeReady: without the hook nothing is ready', !R.codeReady(t, 'o920').ok && !R.codeReady(t, 'o920').hook);
+  // o1257: ready only where perks.js has the O1257 reader fix (a key reopened on the old reader is refused and flagged again)
+  T('[9] codeReady: this tree has the O1257 fix (ckptPickFree) and the hook (o1257)', R.codeReady(ROOT, 'o1257').ok && R.codeReady(ROOT, 'o1257').fix);
+  const t2 = fs.mkdtempSync(path.join(TMP, 'ready-o1257-'));
+  fs.writeFileSync(path.join(t2, 'validate.js'), SRC);
+  fs.writeFileSync(path.join(t2, 'perks.js'), fs.readFileSync(path.join(ROOT, 'perks.js'), 'utf8').replace('function ckptPickFree(', 'function ckptPickFreeX('));
+  T('[9] codeReady: perks.js without ckptPickFree -> o1257 not ready (q413 still is)', !R.codeReady(t2, 'o1257').ok && R.codeReady(t2, 'q413').ok);
   // --env-stdin: the secrets come from stdin (the vault's tier3-env JSON), only the listed names; without it the dry run stops first
   const cli = (args, input) => { const e = Object.assign({}, process.env); for (const k of ['APPID', 'STATE_SALT', 'LB_PREFIX', 'XP_LB']) delete e[k];
     const r = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'resettle-once.js')].concat(args), { cwd: ROOT, env: e, input: input || '', encoding: 'utf8' }); return (r.stdout || '') + (r.stderr || ''); };
@@ -645,7 +668,7 @@ const mutantTool = (tag, from, to) => {
   return require(f);
 };
 {
-  const M1 = mutantTool('chain', "          if (i > g.from && !same(rP[g.rk], rC[g.rk])) {", "          if (false) {");
+  const M1 = mutantTool('chain', "          if (i > g.from && !sameChain(rP[g.rk], rC[g.rk])) {", "          if (false) {");
   if (M1) { const r = planChecks(M1, 'm-chain'); T('[11] mutant: no chain-move check -> [6] goes red (a run with a settle after its reject reopened)', !r.u1); }
   const M2 = mutantTool('owner', "            if (!m.endsWith('_' + g.seed + '_7') || doneOwner(x, dC[x]) !== g.owner) continue;", "            if (!m.endsWith('_' + g.seed + '_7')) continue;");
   if (M2) { const r = planChecks(M2, 'm-owner'); T('[11] mutant: no owner filter -> [6] goes red (another owner\'s segment under the seed taken)', !r.sb); }
@@ -942,6 +965,155 @@ function dry13(TT, live, tag) {
       T('[13] a second plan refuses; undo finds both taken by the reconcile', pl2.keys.every((k) => k.status === 'refused') && un.reclosed.length === 0 && JSON.stringify(un.taken.slice().sort()) === JSON.stringify([n1, n2].sort()), JSON.stringify({ pl2: pl2.keys.map((k) => [k.m, k.status]), un }));
     }
   }
+}
+
+// ---- [14] apply --now (O1257) ----
+//   the CLI takes the real lists: a synthetic state history where the first o920 key was closed (the others never processed);
+//   validate.js / perks.js copied in (codeReady reads them; untracked -- apply checks only the state files are clean)
+function nowRepo(tag) {
+  const dir = path.join(TMP, 'now-' + tag), KO = Object.keys(R.SETS.o920.keys)[0];
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, ['init', '-q', '-b', 'main']);
+  const start = { [KO]: { t0: T0 + 1000, mt: 7, roster: { 0: PA, 1: PB }, settled: [] } };
+  const steps = [[[], {}], [[], start], [[KO], start]];
+  steps.forEach(([proc, starts], i) => {
+    fs.writeFileSync(path.join(dir, 'processed.json'), JSON.stringify(proc));
+    fs.writeFileSync(path.join(dir, 'starts.json'), JSON.stringify(starts));
+    fs.writeFileSync(path.join(dir, 'endless-solo.json'), JSON.stringify({ runs: {}, done: {}, wait: {} }));
+    git(dir, ['add', '-A']);
+    const when = new Date(T0 + (i + 1) * 600000).toISOString();
+    spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'state ' + i], { env: Object.assign({}, process.env, { GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when }) });
+  });
+  for (const f of ['validate.js', 'perks.js']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
+  return { dir, KO };
+}
+function nowChecks(tool, tag) {
+  const A = nowRepo(tag), KO = A.KO, res = {};
+  const copy = (x) => { const d = path.join(TMP, 'now-' + tag + '-' + x); fs.cpSync(A.dir, d, { recursive: true }); return d; };
+  const B = copy('b'), C = copy('c'), D = copy('d');
+  const isoS = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const nowMs = Math.floor(Date.now() / 1000) * 1000 - 3 * 3600000, nowIso = isoS(nowMs);   // a rehearsal three hours earlier
+  const cli = (dir, extra) => spawnSync(process.execPath, [tool, 'apply', '--repo', dir, '--set', 'o920', '--no-dry', '--yes'].concat(extra || []), { cwd: ROOT, encoding: 'utf8' });
+  const FILES = ['processed.json', 'endless-solo.json', 'starts.json', 'resettle.json'];
+  const bytes = (d) => FILES.map((f) => { try { return fs.readFileSync(path.join(d, f), 'utf8'); } catch (e) { return '<none>'; } }).join('\n--\n');
+  // E: the real checkout at apply time -- the reconcile has committed more since the rehearsal (another key closed): the state files
+  //   differ, resettle.json (what the rehearsal is compared on) must not
+  const E = copy('e');
+  fs.writeFileSync(path.join(E, 'processed.json'), JSON.stringify([KO, '999_998_7']));
+  git(E, ['add', '-A', '--', 'processed.json']); git(E, ['commit', '-q', '-m', 'later state']);
+  const rA = cli(A.dir, ['--now', nowIso]), rB = cli(B, ['--now', nowIso]), rC = cli(C), rE = cli(E, ['--now', nowIso]);
+  const rd = (d, f) => { try { return fs.readFileSync(path.join(d, f), 'utf8'); } catch (e) { return '<none ' + f + '>'; } };
+  res.later = rE.status === 0 && rd(E, 'resettle.json') === rd(A.dir, 'resettle.json') && rd(E, 'processed.json') !== rd(A.dir, 'processed.json');
+  res.out = [rA, rB, rC].map((r) => r.status + ' ' + (r.stdout || '').slice(-300) + (r.stderr || '').slice(0, 300)).join('\n');
+  const rsOf = (d) => { try { return JSON.parse(fs.readFileSync(path.join(d, 'resettle.json'), 'utf8')); } catch (e) { return {}; } };
+  const rsA = rsOf(A.dir), rsC = rsOf(C);
+  res.ran = rA.status === 0 && rB.status === 0 && rC.status === 0 && /dated [0-9T:-]+Z \(--now, not the clock\)/.test(rA.stdout);
+  res.same = bytes(A.dir) === bytes(B) && bytes(A.dir).indexOf('<none>') < 0;
+  res.dated = !!(rsA.keys && rsA.keys[KO]) && rsA.keys[KO].at === nowIso && rsA.until === isoS(nowMs + 7 * 86400000);
+  res.clock = !!(rsC.keys && rsC.keys[KO]) && rsC.keys[KO].at !== nowIso && Math.abs(Date.parse(rsC.keys[KO].at) - Date.now()) < 10 * 60000;
+  const before = bytes(D);
+  const bad = ['2026-12-12T07:30:00.000Z', '2026-12-12 07:30:00', isoS(nowMs).replace('Z', '+00:00'), isoS(Date.now() - 3 * 86400000), isoS(Date.now() + 3 * 86400000)].map((x) => cli(D, ['--now', x]));
+  res.refused = bad.every((r) => r.status === 2 && /^--now /.test(r.stderr)) && /48 hours/.test(bad[3].stderr) && /whole seconds in UTC/.test(bad[0].stderr) && bytes(D) === before;
+  res.badOut = bad.map((r) => r.status + ' ' + (r.stderr || '').trim()).join(' | ');
+  return res;
+}
+{
+  const N = nowChecks(TOOL, 'fix');
+  T('[14] apply --now: exit 0 each, the CLI says it dates with --now', N.ran, N.out);
+  T('[14] two applies with the same --now (rehearsal, then the real one later): all four files byte for byte the same', N.same, N.out);
+  T('[14] ... dated with it: the key\'s `at` is the --now, `until` is it + 7 days', N.dated, N.out);
+  T('[14] the real checkout moved on since the rehearsal (another key closed): processed.json differs, resettle.json byte for byte the same', N.later, N.out);
+  T('[14] without --now the clock dates the edit (so --now is what made the two match)', N.clock, N.out);
+  T('[14] a --now with milliseconds / not UTC / more than 48 hours from the clock: exit 2, nothing written', N.refused, N.badOut);
+  eq('[14] nowArg: whole UTC seconds -> ms; else a reason', [R.nowArg('2026-12-12T07:30:00Z', Date.parse('2026-12-12T00:00:00Z')), typeof R.nowArg('2026-12-12T07:30:00Z', Date.parse('2026-12-15T00:00:00Z')), typeof R.nowArg('x', 0)], [Date.parse('2026-12-12T07:30:00Z'), 'string', 'string']);
+  const M14 = mutantTool('now', "{ untilDays: a['until-days'], again: !!a.again, now: nowMs }", "{ untilDays: a['until-days'], again: !!a.again }");
+  if (M14) { const m = nowChecks(path.join(TMP, 'tool-now.js'), 'm-now'); T('[14] mutant: the CLI does not pass --now on -> [14] goes red (dated by the clock, not the same bytes)', !m.dated); }
+}
+
+// ---- [15] a key named by two lists run together (O1257: the ops lane runs --set q413,o1257 in one call) ----
+//   [6]'s history with every key listed twice (co-op K1 in c and c2, solo S1 in s and s2): one plan entry each (under the first
+//   list), the same counts as [6], one reopen each (no "already in resettle.json" skip); and the flags of a key handed twice in
+//   one call are taken once (fp + 1 once per account)
+function dupChecks(TT, tag) {
+  const H = histRepo('dup-' + tag), G = TT.makeGit(H.dir), res = {};
+  const L2 = { c: LISTS.c, s: LISTS.s, c2: { lane: 'coop', keys: { [K1]: [0, 5] } }, s2: { lane: 'solo', keys: { [S1]: null } } };
+  const plan = TT.planKeys(G, 'HEAD', ['c', 's', 'c2', 's2'], { lists: L2 });
+  const cnt = (m) => plan.keys.filter((k) => k.m === m).length;
+  res.once = cnt(K1) === 1 && cnt(S1) === 1 && cnt(S2) === 1 && plan.keys.find((k) => k.m === S1).set === 's' && plan.keys.find((k) => k.m === K1).set === 'c';
+  res.counts = JSON.stringify(plan.counts) === JSON.stringify({ ok: 3, refused: 0, review: 1, 'not-processed': 1 });
+  const ap = TT.applyToDir(H.dir, plan, { now: T0 + 10 * 3600000 });
+  const rs = JSON.parse(fs.readFileSync(path.join(H.dir, 'resettle.json'), 'utf8'));
+  res.apply = JSON.stringify(ap.reopened.slice().sort()) === JSON.stringify([K1, S1, S2].sort()) && ap.skipped.length === 0 && Object.keys(rs.keys).length === 3;
+  const dir = fs.mkdtempSync(path.join(TMP, 'flags-dup-'));
+  const K = '5_6_7';
+  fs.writeFileSync(path.join(dir, 'signals.json'), JSON.stringify({ players: { [PA]: { f: 1, fm: { [K]: 1 } } }, flagged: { [K]: 5 } }));
+  fs.writeFileSync(path.join(dir, 'trust.json'), JSON.stringify({ acct: { [PA]: { fp: 0, ev: [{ s: 'fl', m: K, t: 1 }] } } }));
+  const r = TT.flagsInDir(dir, [K, K]); r.write();
+  const tr = JSON.parse(fs.readFileSync(path.join(dir, 'trust.json'), 'utf8'));
+  res.flags = tr.acct[PA].fp === 1 && tr.acct[PA].ev[0].fp === 'review' && r.rows.filter((x) => x.p).length === 1;
+  // two lists naming different segments of ONE run (q413's 902435330_ and o1257's 805383977_28611711_7): one run, each segment once
+  const H3 = histRepo('dup-run-' + tag), G3 = TT.makeGit(H3.dir);
+  const L3 = { s: LISTS.s, s2: { lane: 'solo', keys: { [S2]: null } } };
+  const p3 = TT.planKeys(G3, 'HEAD', ['s', 's2'], { lists: L3 });
+  const c3 = (m) => p3.keys.filter((k) => k.m === m).length, runA = p3.runs.filter((r) => r.rk === RKA);
+  const ap3 = TT.applyToDir(H3.dir, p3, { now: T0 + 10 * 3600000 });
+  res.run = c3(S1) === 1 && c3(S2) === 1 && p3.keys.find((k) => k.m === S2).set === 's2' && runA.length === 1 && JSON.stringify(runA[0].keys.slice().sort()) === JSON.stringify([S1, S2].sort())
+    && runA[0].status === 'ok' && JSON.stringify(ap3.reopened.slice().sort()) === JSON.stringify([S1, S2].sort()) && ap3.skipped.length === 0;
+  res.detail = JSON.stringify({ keys: plan.keys.map((k) => [k.m, k.set, k.status]), notes: plan.notes, ap, fp: tr.acct[PA].fp, p3: p3.keys.map((k) => [k.m, k.set, k.status]), runs3: p3.runs, ap3 });
+  return res;
+}
+{
+  const D15 = dupChecks(R, 'fix');
+  T('[15] a key in two lists run together: planned once, under the first list (planKeys\' closing once-filter)', D15.once, D15.detail);
+  T('[15] ... the plan counts as with one list each', D15.counts, D15.detail);
+  T('[15] ... apply reopens each once (no skip, one exemption row each)', D15.apply, D15.detail);
+  T('[15] a key handed twice to flags in one call: its flag taken once', D15.flags, D15.detail);
+  T('[15] two lists naming different segments of one run: one run, each segment planned and reopened once', D15.run, D15.detail);
+  const M15b = mutantTool('dup-run', "            if (k) { if (!(x in k.done)) { k.done[x] = dC[x]; } continue; }\n", "");
+  if (M15b) { const m = dupChecks(M15b, 'm-dup-run'); T('[15] mutant: the run walk does not recognise a segment another list named -> [15] goes red (planned twice)', !m.run); }
+  const M15 = mutantTool('dup', "  out.keys = out.keys.filter((k) => (seenK.has(k.m) ? false : (seenK.add(k.m), true)));\n", "");
+  if (M15) { const m = dupChecks(M15, 'm-dup'); T('[15] mutant: planKeys without its closing once-filter -> [15] goes red (the key planned twice, the second skipped)', !m.once && !m.apply, m.detail); }
+  const src = fs.readFileSync(TOOL, 'utf8');
+  T('[15] static: the flags subcommand takes the union of its lists (a key in two lists handed once)', /const keys = \[\.\.\.new Set\(\[\]\.concat\(\.\.\.sets\.map\(\(s\) => FLAG_SETS\[s\]\)\)\)\];/.test(src));
+}
+
+// ---- [16] Q425's late mark (run.lw) is not a chain move (O1257, 12-09: 43613f39 / f163def8 / 8ffa0ed8 held for review on it alone) ----
+//   [6]'s history + commit 8: a later segment of S1's run starts waiting for a late token resume (only run.lw and a wait entry
+//   change; its start entry names the owner) + commit 9: a solo key of another run refused in the same commit that marked that
+//   run's lw. Both runs reopen (the waiting segment joins its run, kind 'unblocked'); mutants: the run walk / the close check
+//   comparing the whole run object -> red
+const PD = 'dddddddddddddddd', SD = '105_603_7', W8 = '104_601_7', RKD = PD + '|0|603';
+function lwRepo(tag) {
+  const H = histRepo('lw-' + tag);
+  const rd = (f) => JSON.parse(fs.readFileSync(path.join(H.dir, f), 'utf8'));
+  const commitAt = (n, fn) => {
+    const solo = rd('endless-solo.json'), proc = rd('processed.json'), starts = rd('starts.json');
+    fn(solo, proc, starts);
+    fs.writeFileSync(path.join(H.dir, 'endless-solo.json'), JSON.stringify(solo)); fs.writeFileSync(path.join(H.dir, 'processed.json'), JSON.stringify(proc));
+    fs.writeFileSync(path.join(H.dir, 'starts.json'), JSON.stringify(starts));
+    git(H.dir, ['add', '-A']);
+    const when = new Date(T0 + n * 600000).toISOString();
+    spawnSync('git', ['-C', H.dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'state ' + n], { env: Object.assign({}, process.env, { GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when }) });
+  };
+  commitAt(8, (s, p, st) => { s.runs[RKA].lw = 30; s.wait[W8] = { t0: T0 + 8 * 600000 }; st[W8] = { t0: T0 + 8 * 600000 - 1000, mt: 7, roster: { 0: PA }, settled: [] }; s.runs[RKD] = { max: 10, t: T0 }; });
+  commitAt(9, (s, p) => { s.runs[RKD].lw = 5; p.push(SD); s.done[SD] = ['k1', 9, PD]; });
+  return H;
+}
+function lwChecks(TT, tag) {
+  const H = lwRepo(tag), G = TT.makeGit(H.dir);
+  const plan = TT.planKeys(G, 'HEAD', ['s'], { lists: { s: { lane: 'solo', keys: { [S1]: null, [SD]: null } } } });
+  const st = Object.fromEntries(plan.keys.map((k) => [k.m, k.status])), w8 = plan.keys.find((k) => k.m === W8), rA = plan.runs.find((r) => r.rk === RKA), rD = plan.runs.find((r) => r.rk === RKD);
+  return { walk: st[S1] === 'ok' && st[S2] === 'ok' && !!w8 && w8.kind === 'unblocked' && w8.status === 'ok' && !!rA && rA.status === 'ok',
+    close: st[SD] === 'ok' && !!rD && rD.status === 'ok', detail: JSON.stringify({ keys: plan.keys.map((k) => [k.m, k.status, k.kind || '', k.why || '']), runs: plan.runs }) };
+}
+{
+  const L16 = lwChecks(R, 'fix');
+  T('[16] a run whose only change after its refused segment is Q425\'s late mark: reopened, the waiting segment joins it', L16.walk, L16.detail);
+  T('[16] a key refused in the commit that also wrote its run\'s late mark: not "the chain moved at its close"', L16.close, L16.detail);
+  const M16a = mutantTool('lw-walk', "          if (i > g.from && !sameChain(rP[g.rk], rC[g.rk])) {", "          if (i > g.from && !same(rP[g.rk], rC[g.rk])) {");
+  if (M16a) { const m = lwChecks(M16a, 'm-lw-walk'); T('[16] mutant: the run walk compares the whole run object -> [16] goes red (the run held on the late mark)', !m.walk && m.close, m.detail); }
+  const M16b = mutantTool('lw-close', "      if (!sameChain((st0.runs || {})[rk], (st.runs || {})[rk])) {", "      if (!same((st0.runs || {})[rk], (st.runs || {})[rk])) {");
+  if (M16b) { const m = lwChecks(M16b, 'm-lw-close'); T('[16] mutant: the close check compares the whole run object -> [16] goes red (the key held as a settle)', m.walk && !m.close, m.detail); }
 }
 
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {}

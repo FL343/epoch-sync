@@ -41,15 +41,18 @@
 //   Nothing else: no board write, no commit, no push. A key listed in any version of resettle.json in the history is never
 //   reopened again (`undo` re-closes keys still open; `--again` only reopens a key whose last record says undo re-closed it).
 // Subcommands (run from an epoch-sync checkout; read-only unless --yes):
-//   plan    --set o920,o922,q413,q450 [--at <commit>] [--json <file>] [--skip m,m]   what would be reopened, from the git history alone
-//   apply   --set ... --from-dry <report.json> [--skip m,m] [--yes] [--until-days 7] [--again]
+//   plan    --set o920,o922,q413,q450,o1257 [--at <commit>] [--json <file>] [--skip m,m]   what would be reopened, from the git history alone
+//   apply   --set ... --from-dry <report.json> [--skip m,m] [--yes] [--until-days 7] [--again] [--now <YYYY-MM-DDTHH:MM:SSZ>]
 //           edit the working tree (the reconcile job paused); only keys the dry run saw settle, a solo / couch run whole or not at
 //           all, a team run from its first segment up to the first that would not settle; a report with a value down, a key
 //           closed in B only outside the plan, a new flag outside the plan or a failed run is refused
+//           --now: the time the edit is dated with (each key's `at`, the exemption's `until`) instead of the clock, so an apply made
+//           ahead in a scratch checkout and the one made later with the reconcile job paused write the same bytes (O1257);
+//           whole seconds, UTC, within 48 hours of the clock
 //   undo    [--yes]                                                  re-close every listed key the reconcile has not taken again
 //   finish  [--yes]                                                  delete resettle.json once every key is closed again / expired
 //   status                                                           where each listed key is now
-//   flags   --keys q413,q407 [--yes]                                 take back the "suspected forgery" flags of these keys (Q407 form)
+//   flags   --keys q413,q407,o1257 [--yes]                           take back the "suspected forgery" flags of these keys (Q407 form)
 //   dry-run --snap <dir> [--set ...] [--code <dir>] [--ticks 12] [--work <dir>] [--env-stdin]
 //           a board + state snapshot (the vault snapshot layout: manifest.json, boards/<appid>/*.jsonl.gz, cron/*.json) run
 //           through the real validate.js twice, offline (tools/resettle-steam.js): as is, and with the keys reopened; reports
@@ -105,10 +108,31 @@ const SETS = {
     '-673622722_1606489221_7': null, '-623289865_1606489221_7': null, '-640067484_1606489221_7': null, '-589734627_1606489221_7': null,
     '-606512246_1606489221_7': null, '-824621293_1606489221_7': null, '-841398912_1606489221_7': null, '-853781256_1606489221_7': null,
     '-837003637_1606489221_7': null, '-820226018_1606489221_7': null } },
+  // o1257 (O1257, 2026-12-08): a casual / couch casual token resume from a checkpoint row the guard wrote at the level's verdict,
+  //   before that level's own perk draw settled -- the resumed log lacks the checkpoint level's own pick, the reader refused it
+  //   `perk REJECT (perk_chain: prefix)` and flagged its writer (fixed by ckptPickFree, perks.js: on a casual resume that pick is
+  //   free; competitive saves at the shop, after the draw, and is unchanged). From the run logs and the state after O903 reached
+  //   main (11-20T12:13Z) up to 12-08T15:54Z, each read back from its closing run's log line:
+  //   - 13 resumed segments of that shape (every one SEG_RESUMED + SEG_CASUAL, none SEG_COMP), the last 605677808_2095866646_7
+  //     (12-08T15:54Z, a resume at 10 of a run FINAL at 14; on undo it is a casual token revive like any other, O218);
+  //   - 4 later segments the same refusal stuck: -1520258761_1238865629_7 (40 -> 42, waited at the chain behind
+  //     -1425312030_1238865629_7, then refused on the old timeline); 805383977_28611711_7 (65 -> 65, this shape, in a q413 run behind
+  //     902435330_28611711_7); 1590010423_ / -117958678_1092770214_7 (85 -> 87 / 89, in a q413 run behind -1490636725_1092770214_7).
+  //   Not here: two old-timeline tails refused after a resume from an earlier checkpoint of their run was judged first in the same
+  //   run (-392993582_1205538230_7 11-23, 1121240767_1245931316_7 11-24) -- another class, the fix does not touch it; the
+  //   perk_forge picks-count competitive couch key of the same weeks; the team competitive keys (q450's run).
+  //   A run is reopened whole or not at all, as for q413: a segment whose records left the shards holds its run.
+  o1257: { lane: 'solo', fix: 'O1257', why: 'casual resume perk REJECT (perk_chain: prefix) short of the checkpoint level\'s own pick + the run\'s later segments', keys: {
+    '-1425312030_1238865629_7': null, '358567721_415195387_7': null, '-905612968_1060580487_7': null, '2129296928_2106709302_7': null,
+    '583635158_926383376_7': null, '-1682601421_1673659522_7': null, '663584922_508601937_7': null, '1238575781_105480744_7': null,
+    '-1327600002_880919402_7': null, '659190159_1514768585_7': null, '-942765250_529743567_7': null, '-2089242955_1284301837_7': null,
+    '605677808_2095866646_7': null, '-1520258761_1238865629_7': null, '805383977_28611711_7': null, '1590010423_1092770214_7': null,
+    '-117958678_1092770214_7': null } },
 };
 // the flags `flags` takes back: q413 = the 35 segments above (their writers were flagged when the segment was refused);
-//   q407 = the two friends' rooms of six (cloud audit Q407; only once its fix is on main, else the old rule flags again)
-const FLAG_SETS = { q413: Object.keys(SETS.q413.keys), q407: ['1436293812_1720557369_10', '333666603_1234671714_10'] };
+//   q407 = the two friends' rooms of six (cloud audit Q407; only once its fix is on main, else the old rule flags again);
+//   o1257 = its 17 segments (each writer flagged when the segment was refused)
+const FLAG_SETS = { q413: Object.keys(SETS.q413.keys), q407: ['1436293812_1720557369_10', '333666603_1234671714_10'], o1257: Object.keys(SETS.o1257.keys) };
 const STATE = { processed: 'processed.json', solo: 'endless-solo.json', starts: 'starts.json', signals: 'signals.json', trust: 'trust.json' };
 const RESETTLE = 'resettle.json';
 const KEY_RE = /^-?\d+_-?\d+_7$/;
@@ -122,6 +146,7 @@ function codeReady(dir, set) {
     o920: /const rcC = rerollChain\(\{[^}]*\}, null, CASUAL_LIVES\)/.test(v),
     o922: /function coopResumePerkLoose\(pv, startDepth\) \{/.test(v),   // review 1's form: no backing asked for
     q413: /function chainCutOf\(/.test(pk),
+    o1257: /function ckptPickFree\(/.test(pk),
     q407: /const rd = roomDispute\(g, vecOf\);/.test(v),
     q450: /function seatOnlyDispute\(/.test(v) && /run\.so = \(Array\.isArray\(run\.so\) \? run\.so : \[\]\)\.concat\(\[m\]\)/.test(v),   // Q418's pass
   };
@@ -177,6 +202,14 @@ const doneOwner = (k, e) => (Array.isArray(e) && e[2] != null ? String(e[2]) : (
 const doneKeyOf = (k) => String(k).split('|')[0];
 const runOwns = (rk, p) => { const a = String(rk).split('|'); return a[0] === 'T' ? String(a[1] || '').split('+').indexOf(p) >= 0 : a[0] === p; };
 const same = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+// a solo / couch run's chain, as "did the chain move" sees it. Q425's late mark (run.lw: the deepest checkpoint a waiting later
+//   segment of the run fits a token resume at; validate.js casualLateMark) is written when such a segment starts waiting -- nothing
+//   settles, the chain (max, pick log, reroll bitmap, FINAL) stays put -- and only the continue ladder reads it (the next casual token
+//   resume keeps the count and uses it up), which the exemption waives for a listed run. It is not a chain move (O1257, 12-09: three
+//   runs held for review on it alone -- 43613f39's with its 11 waiting segments among them)
+const CHAIN_NOISE = ['lw'];
+const chainOf = (r) => { if (!r || typeof r !== 'object') return r; const o = Object.assign({}, r); for (const f of CHAIN_NOISE) delete o[f]; return o; };
+const sameChain = (a, b) => same(chainOf(a), chainOf(b));
 function readJson(file, dflt) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return dflt; } }
 // the way validate.js writes each file (JSON.stringify without spacing), via a sibling temp file
 function writeJson(file, obj) { const tmp = file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(obj)); fs.renameSync(tmp, file); }
@@ -271,7 +304,7 @@ function planKeys(G, at, setNames, opts) {
       const cands = Object.keys(st.runs || {}).filter((rk) => rk.endsWith('|' + seed) && runOwns(rk, p));
       if (cands.length !== 1) { Object.assign(k, { status: 'review', owner: p, why: cands.length ? cands.length + ' chains of this owner under the seed' : 'no chain of the owner under the seed at its close' }); out.keys.push(k); continue; }
       const rk = cands[0];
-      if (!same((st0.runs || {})[rk], (st.runs || {})[rk])) { Object.assign(k, { status: 'review', owner: p, run: rk, why: 'the chain moved at its close (a settle, not a reject)' }); out.keys.push(k); continue; }
+      if (!sameChain((st0.runs || {})[rk], (st.runs || {})[rk])) { Object.assign(k, { status: 'review', owner: p, run: rk, why: 'the chain moved at its close (a settle, not a reject)' }); out.keys.push(k); continue; }
       if (!idxOf.has(cl.c)) { Object.assign(k, { status: 'review', owner: p, run: rk, why: 'its close did not touch ' + STATE.solo }); out.keys.push(k); continue; }
       Object.assign(k, { status: 'ok', owner: p, run: rk });
       out.keys.push(k);
@@ -294,7 +327,7 @@ function planKeys(G, at, setNames, opts) {
         const fresh = Object.keys(dC).filter((x) => !same(dC[x], dP[x]));
         for (const g of gl) {
           if (g.status !== 'ok' || i < g.from) continue;
-          if (i > g.from && !same(rP[g.rk], rC[g.rk])) {   // (at g.from the chain was checked per key above)
+          if (i > g.from && !sameChain(rP[g.rk], rC[g.rk])) {   // (at g.from the chain was checked per key above)
             g.status = 'review'; g.why = rC[g.rk] ? 'the chain moved at ' + short(C.c) + ' (' + iso(C.t) + '): something settled on the run after its first closed segment' : 'the chain left the memory at ' + short(C.c);
             continue;
           }
@@ -303,7 +336,7 @@ function planKeys(G, at, setNames, opts) {
             if (!m.endsWith('_' + g.seed + '_7') || doneOwner(x, dC[x]) !== g.owner) continue;
             let k = g.keys.find((y) => y.m === m);
             if (k) { if (!(x in k.done)) { k.done[x] = dC[x]; } continue; }
-            if (!rC[g.rk] || !same(rP[g.rk], rC[g.rk])) continue;   // (a key closed with a chain move is caught above)
+            if (!rC[g.rk] || !sameChain(rP[g.rk], rC[g.rk])) continue;   // (a key closed with a chain move is caught above)
             k = { m, set: g.keys[0].set, lane: 'solo', listed: false, owner: g.owner, run: g.rk, closed: C.c, closedAt: C.t, done: { [x]: dC[x] } };
             const why = refuse(m);
             if (why) Object.assign(k, { status: 'refused', why });
@@ -859,9 +892,18 @@ function parseArgs(argv) {
     const eq = x.indexOf('=');
     if (eq > 0) { a[x.slice(2, eq)] = x.slice(eq + 1); continue; }
     const k = x.slice(2), nx = argv[i + 1];
-    if (nx != null && !nx.startsWith('--') && ['set', 'keys', 'at', 'json', 'until-days', 'snap', 'code', 'repo', 'ticks', 'work', 'skip', 'from-dry'].indexOf(k) >= 0) { a[k] = nx; i++; } else a[k] = true;
+    if (nx != null && !nx.startsWith('--') && ['set', 'keys', 'at', 'json', 'until-days', 'snap', 'code', 'repo', 'ticks', 'work', 'skip', 'from-dry', 'now'].indexOf(k) >= 0) { a[k] = nx; i++; } else a[k] = true;
   }
   return a;
+}
+// --now: whole seconds, UTC (iso() drops milliseconds: a value with them could not be written back the same), within 48 hours of
+//   the clock (the apply is made the same day as its rehearsal; a stray date would shorten or stretch the exemption)
+function nowArg(v, clockMs) {
+  const t = String(v);
+  const ms = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(t) ? Date.parse(t) : NaN;
+  if (!Number.isFinite(ms) || iso(ms) !== t) return 'wants whole seconds in UTC, as 2026-12-12T07:30:00Z (got ' + t.slice(0, 40) + ')';
+  if (Math.abs(ms - clockMs) > 48 * 3600000) return t + ' is more than 48 hours from the clock (' + iso(clockMs) + ')';
+  return ms;
 }
 function setList(s, all) {
   const names = String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -880,8 +922,14 @@ function main(argv) {
   const G = makeGit(repo);
   if (cmd === 'plan' || cmd === 'apply') {
     const sets = setList(a.set, SETS);
-    if (!sets.length) { console.error('--set o920 / o922 / q413 / q450 (comma separated, or all)'); return 2; }
+    if (!sets.length) { console.error('--set o920 / o922 / q413 / q450 / o1257 (comma separated, or all)'); return 2; }
     for (const s of sets) { const r = codeReady(repo, s); log('code: ' + s + ' needs ' + SETS[s].fix + (r.fix ? ' -- in this checkout' : ' -- NOT in this checkout') + (r.hook ? '' : '; the resettle hook is not in validate.js')); }
+    let nowMs = null;
+    if (cmd === 'apply' && a.now != null) {
+      nowMs = nowArg(a.now, Date.now());
+      if (typeof nowMs === 'string') { console.error('--now ' + nowMs); return 2; }
+      log('dated ' + iso(nowMs) + ' (--now, not the clock)');
+    }
     if (cmd === 'apply') {
       const dirty = cleanState(G, [STATE.processed, STATE.solo, STATE.starts, RESETTLE]);
       if (dirty) { console.error('the state files have local changes -- start from a clean checkout of origin/main:\n' + dirty); return 1; }
@@ -907,7 +955,7 @@ function main(argv) {
     if (cmd === 'plan') return plan.counts.review || plan.counts.refused ? 1 : 0;
     if (a.at && G.resolve(a.at) !== G.resolve('HEAD')) { console.error('apply plans at HEAD only'); return 2; }
     if (!a.yes) { log('dry: nothing written (add --yes to edit the working tree)'); return 0; }
-    const res = applyToDir(repo, plan, { untilDays: a['until-days'], again: !!a.again });
+    const res = applyToDir(repo, plan, { untilDays: a['until-days'], again: !!a.again, now: nowMs });
     log('reopened ' + res.reopened.length + ' key(s)' + (res.unblocked.length ? ', listed ' + res.unblocked.length + ' still-open later segment(s) for the exemption' : '') + (res.until ? ', no continue debits until ' + res.until : '') + (res.skipped.length ? '; skipped ' + res.skipped.map((s) => s[0] + ' (' + s[1] + ')').join('; ') : ''));
     log('next: git add ' + [STATE.processed, STATE.solo, STATE.starts, RESETTLE].join(' ') + ' && git commit (the reconcile job still paused), push, then enable the job');
     return res.skipped.length ? 1 : 0;
@@ -937,12 +985,12 @@ function main(argv) {
   }
   if (cmd === 'flags') {
     const sets = setList(a.keys, FLAG_SETS);
-    if (!sets.length) { console.error('--keys q413 / q407'); return 2; }
+    if (!sets.length) { console.error('--keys q413 / q407 / o1257'); return 2; }
     const dirty = cleanState(G, [STATE.signals, STATE.trust]);
     if (dirty && a.yes) { console.error('signals.json / trust.json have local changes:\n' + dirty); return 1; }
     const bad = sets.filter((s) => !codeReady(repo, s).fix);
     if (bad.length) { console.error('refused: ' + bad.join(', ') + ' -- the fix is not on this checkout, the old rule would flag the same keys again'); return 1; }
-    const keys = [].concat(...sets.map((s) => FLAG_SETS[s]));
+    const keys = [...new Set([].concat(...sets.map((s) => FLAG_SETS[s])))];   // a key in two lists: its flag is taken once
     const r = flagsInDir(repo, keys);
     for (const x of r.rows) log('  ' + x.m + ': ' + (x.p ? x.p.slice(0, 8) + (x.fm ? ' fm cell removed' : ' (no fm cell)') + ', ' + x.ev + ' trust event(s) marked fp=review' : 'no flag on file'));
     log(r.rows.filter((x) => x.p).length + ' flag(s) on ' + keys.length + ' key(s)');
@@ -966,7 +1014,7 @@ function main(argv) {
   return 2;
 }
 
-module.exports = { SETS, FLAG_SETS, STATE, RESETTLE, KEY_RE, codeReady, teamLineOf, makeGit, listedBefore, closeOf, startFor, planKeys, holdKeys, dryVerdicts, reportGate, printPlan, applyToDir, undoInDir, statusOf, flagsInDir, flagCells, workflowEnv, loadSnapshot, recordsOf, boardDiff, dryRun, parseArgs };
+module.exports = { SETS, FLAG_SETS, STATE, RESETTLE, KEY_RE, codeReady, nowArg, teamLineOf, makeGit, listedBefore, closeOf, startFor, planKeys, holdKeys, dryVerdicts, reportGate, printPlan, applyToDir, undoInDir, statusOf, flagsInDir, flagCells, workflowEnv, loadSnapshot, recordsOf, boardDiff, dryRun, parseArgs };
 
 if (require.main === module) {
   let code = 1;
