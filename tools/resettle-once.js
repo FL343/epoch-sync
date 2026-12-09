@@ -113,8 +113,12 @@ const SETS = {
   //   `perk REJECT (perk_chain: prefix)` and flagged its writer (fixed by ckptPickFree, perks.js: on a casual resume that pick is
   //   free; competitive saves at the shop, after the draw, and is unchanged). From the run logs and the state after O903 reached
   //   main (11-20T12:13Z) up to 12-08T15:54Z, each read back from its closing run's log line:
-  //   - 13 resumed segments of that shape (every one SEG_RESUMED + SEG_CASUAL, none SEG_COMP), the last 605677808_2095866646_7
-  //     (12-08T15:54Z, a resume at 10 of a run FINAL at 14; on undo it is a casual token revive like any other, O218);
+  //   - 15 resumed segments of that shape (every one SEG_RESUMED + SEG_CASUAL, none SEG_COMP), the last 605677808_2095866646_7
+  //     (12-08T15:54Z, a resume at 10 of a run FINAL at 14; on undo it is a casual token revive like any other, O218); two of them,
+  //     -633985638_2141751586_7 (11-25) and -1891631547_1025936202_7 (12-06), the flag sweep of 12-09 found after their records had
+  //     left the shards: each reached the perk check below its run's head (so a resume, at 25), and the build its closing line
+  //     printed is the replay of the run's stored chain without the checkpoint pick (its first 4 of 5) -- their flags go, their runs
+  //     stay closed (no record, nothing to settle);
   //   - 4 later segments the same refusal stuck: -1520258761_1238865629_7 (40 -> 42, waited at the chain behind
   //     -1425312030_1238865629_7, then refused on the old timeline); 805383977_28611711_7 (65 -> 65, this shape, in a q413 run behind
   //     902435330_28611711_7); 1590010423_ / -117958678_1092770214_7 (85 -> 87 / 89, in a q413 run behind -1490636725_1092770214_7).
@@ -127,11 +131,11 @@ const SETS = {
     '583635158_926383376_7': null, '-1682601421_1673659522_7': null, '663584922_508601937_7': null, '1238575781_105480744_7': null,
     '-1327600002_880919402_7': null, '659190159_1514768585_7': null, '-942765250_529743567_7': null, '-2089242955_1284301837_7': null,
     '605677808_2095866646_7': null, '-1520258761_1238865629_7': null, '805383977_28611711_7': null, '1590010423_1092770214_7': null,
-    '-117958678_1092770214_7': null } },
+    '-117958678_1092770214_7': null, '-633985638_2141751586_7': null, '-1891631547_1025936202_7': null } },
 };
 // the flags `flags` takes back: q413 = the 35 segments above (their writers were flagged when the segment was refused);
 //   q407 = the two friends' rooms of six (cloud audit Q407; only once its fix is on main, else the old rule flags again);
-//   o1257 = its 17 segments (each writer flagged when the segment was refused);
+//   o1257 = its 19 segments (each writer flagged when the segment was refused);
 //   o1263 = flags only, nothing reopened (O1263, 12-09): two old-timeline tails of casual runs, each refused `perk REJECT (perk_chain:
 //     prefix)` and flagged because a resume from an earlier checkpoint of its run was judged first in the same run and settled (the
 //     shallower start first), moving the chain to the resumed line -- -392993582_1205538230_7 (11-23, the resume at 35 settled in the
