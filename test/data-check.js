@@ -558,7 +558,7 @@ console.log('-- [5] the remote numbers --');
     T('[5] ... the real tool over that file: its log still has revision 3 at revision 3 -> never (the entry has to come out by hand)', q.tier === 'never' && has(q.r.errors, /the log has revision 3 at or above the current revision 3|a revision twice/), J(q.r.errors)); }
   // the cap of the log
   { const Rq = repo('cap');
-    const vals = (i) => Object.assign(vals0(), { [k0]: (i % 900) / 1000 + 0.05 });
+    const vals = (i) => Object.assign(vals0(), { [k0]: ((i % 900) + 50) / 1000 });   // (on the 0.001 grid: what the real tool writes)
     const log = []; for (let i = 125; i >= 0; i--) log.push(Object.assign({ rev: i, vals: i === 0 ? vals0() : vals(i) }, { until: iso(NOW - (200 - i) * MIN) }));
     const full = RC.render({ rev: 126, vals: vals(126) }, log);
     const cq = Rq.commit({ 'attest-keys.json': table(), 'rules-cfg.json': full }, 'full log');

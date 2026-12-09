@@ -516,7 +516,11 @@ function rulesEff(text, ctx) {
   try { rd = ctx.RC.read(f); } catch (e) { rd = { bad: 'read() throws', log: [] }; }
   let raw = null;
   if (text != null) { try { raw = JSON.parse(text); } catch (e) { raw = null; } }
-  return { bad: cur.bad || null, rev: cur.rev, vals: cur.vals, log: rd.bad ? [] : rd.log.map((x) => Object.assign({ rev: x.rev, vals: x.vals }, x.until ? { until: x.until } : {})), raw };
+  // back: the log as tools/rules-cfg.js writes it back (its read() then its render(), the head tree's) -- what its next set
+  //   keeps of every entry
+  let back = null;
+  if (text != null && !rd.bad && rd.cfg) { try { back = JSON.parse(ctx.RC.render(rd.cfg, rd.log)).log; } catch (e) { back = null; } }
+  return { bad: cur.bad || null, rev: cur.rev, vals: cur.vals, log: rd.bad ? [] : rd.log.map((x) => Object.assign({ rev: x.rev, vals: x.vals }, x.until ? { until: x.until } : {})), raw, back };
 }
 const curStr = (r) => (r.bad ? 'unusable(' + r.bad + ')' : 'rev ' + r.rev + ' ' + J(r.vals));
 const logStr = (x) => 'rev ' + x.rev + ' ' + J(x.vals) + (x.until ? ' until ' + x.until : '');
@@ -544,8 +548,17 @@ function rulesAbs(r) {
   const untilOdd = rawLog(r).filter((x) => isObj(x) && x.until !== undefined && typeof x.until !== 'string');
   if (untilOdd.length) out.push('rules-cfg.json: the log has ' + untilOdd.length + ' entr' + (untilOdd.length === 1 ? 'y' : 'ies') + ' whose until is not a string (tools/rules-cfg.js writes it back as one)');
   if (rawLog(r).length !== r.log.length) out.push('rules-cfg.json: the log has ' + (rawLog(r).length - r.log.length) + ' entr' + (rawLog(r).length - r.log.length === 1 ? 'y' : 'ies') + ' the reader cannot read (tools/rules-cfg.js read() drops them)');
+  // (every log entry as tools/rules-cfg.js writes it back: one it writes otherwise -- an until of '' or 0 dropped, a number
+  //   1e-13 off the 0.001 grid rounded, a field or a name it does not know dropped -- changes under its next set, which the
+  //   log rule then refuses: every later set stuck. Coordinator 12-09 18:42 two. The order of fields and names is free.
+  //   An until that is not a string is named above already)
+  if (Array.isArray(r.back) && rawLog(r).length === r.back.length) {
+    const odd = rawLog(r).map((x, i) => (isObj(x) && (x.until === undefined || typeof x.until === 'string') && canon(x) !== canon(r.back[i]) ? J(x.rev) : null)).filter((x) => x !== null);
+    if (odd.length) out.push('rules-cfg.json: the log has ' + odd.length + ' entr' + (odd.length === 1 ? 'y' : 'ies') + ' tools/rules-cfg.js writes back otherwise (revision ' + odd.join(', ') + '): its next set would change ' + (odd.length === 1 ? 'it' : 'them') + ' -- write ' + (odd.length === 1 ? 'it' : 'them') + ' as it does');
+  }
   return out;
 }
+const WRITES_BACK = /^rules-cfg\.json: the log has \d+ entr(y|ies) tools\/rules-cfg\.js writes back otherwise /;
 const rawLog = (r) => (isObj(r.raw) && Array.isArray(r.raw.log) ? r.raw.log : []);
 // the names of a raw file the reader does not know (top-level / vals / log entries / their vals)
 function unknownNames(raw, keys) {
@@ -835,8 +848,14 @@ function run(ctx, root, opts, now) {
   }
   const baseFind = kbText != null && !repairs.length ? dupFindings(kbText).concat(keysAbs(ja, ctx.base || ctx)) : [];   // (the base's readers)
   const ra0 = rulesEff(rbText, ctx);
-  let ra = ra0, rulesRepair = null;
-  if (rbText != null && rbText !== rh && rulesAbs(ra0).length) {
+  let ra = ra0, rulesRepair = null, rulesBack = null;
+  if (rbText != null && rbText !== rh && rulesAbs(ra0).length && !ra0.bad && Array.isArray(ra0.back) && rulesAbs(ra0).every((m) => WRITES_BACK.test(m))) {
+    // (a base whose only findings are log entries tools/rules-cfg.js writes back otherwise: the log rule compares with the
+    //   log as it writes it back -- those entries may change to that and nothing else; coordinator 12-09 18:42 two. The
+    //   other findings keep the repair they had)
+    rulesBack = ra0.back;
+    repairs.push('repair: base rules-cfg.json fails the self-check (' + rulesAbs(ra0)[0].replace(/^rules-cfg\.json: /, '') + ') -- only those entries may change, to what tools/rules-cfg.js writes back');
+  } else if (rbText != null && rbText !== rh && rulesAbs(ra0).length) {
     rulesRepair = rulesAbs(ra0)[0];
     if (ra0.bad) { const g = mem.lastGood[RULES_FILE]; ra = g ? rulesEff(g.text, ctx) : rulesEff(null, ctx); }
     repairs.push('repair: base rules-cfg.json fails the self-check (' + rulesRepair.replace(/^rules-cfg\.json: /, '') + ')' + (ra0.bad ? ', compared with ' + (mem.lastGood[RULES_FILE] ? mem.lastGood[RULES_FILE].blob : 'the defaults') : ''));
@@ -980,12 +999,16 @@ function run(ctx, root, opts, now) {
       else if (rb.rev === ra.rev + 1 && mem.revLast.has(rb.rev) && mem.revLast.get(rb.rev) !== J(rb.vals)) red('revision ' + rb.rev + ' was in force with other numbers (' + mem.revLast.get(rb.rev) + '); write it back with those numbers first');
       if (!rulesRepair) {
         // (the log as written, entry for entry: an entry the reader would drop is a change too)
-        const same = (x, y) => canon(x) === canon(y);
-        if (rb.rev === ra.rev && !same(rawLog(rb), rawLog(ra))) red('the log changed at revision ' + ra.rev + ' -- the log is the base\'s, entry for entry');
+        // (the forms each base entry may have in the head: as written; in the repair of entries tools/rules-cfg.js writes back
+        //   otherwise, such an entry may also be what it writes back, or the entry as the last good version has it)
+        const lgLog = (() => { const g = mem.lastGood[RULES_FILE]; if (!rulesBack || !g) return []; try { const o = JSON.parse(g.text); return Array.isArray(o.log) ? o.log : []; } catch (e) { return []; } })();
+        const forms = rawLog(ra).map((x, i) => (rulesBack && canon(x) !== canon(rulesBack[i]) ? [canon(x), canon(rulesBack[i])].concat(lgLog.filter((y) => isObj(y) && isObj(x) && y.rev === x.rev).map(canon)) : [canon(x)]));
+        const logOk = (list, fs_) => list.length === fs_.length && list.every((x, i) => fs_[i].indexOf(canon(x)) >= 0);
+        if (rb.rev === ra.rev && !logOk(rawLog(rb), forms)) red('the log changed at revision ' + ra.rev + ' -- the log is the base\'s, entry for entry' + (rulesBack ? ' (only its entries tools/rules-cfg.js writes back otherwise may change, to what it writes back)' : ''));
         if (rb.rev === ra.rev + 1) {
-          const first = rb.log[0], firstRaw = rawLog(rb)[0], want = rawLog(ra).slice(0, ctx.RC.LOG_CAP - 1);
+          const first = rb.log[0], firstRaw = rawLog(rb)[0], want = forms.slice(0, ctx.RC.LOG_CAP - 1);
           const u = first && first.until !== undefined ? isoMs(first.until) : null;
-          if (!first || !isObj(firstRaw) || Object.keys(firstRaw).some((k) => ['rev', 'vals', 'until'].indexOf(k) < 0) || first.rev !== ra.rev || J(first.vals) !== J(ra.vals) || u === null || u > now + HOUR || !same(rawLog(rb).slice(1), want)) red('the log of revision ' + rb.rev + ' is not the base\'s current numbers (until an ISO time, not after the push + 1 h) in front of the base\'s log');
+          if (!first || !isObj(firstRaw) || Object.keys(firstRaw).some((k) => ['rev', 'vals', 'until'].indexOf(k) < 0) || first.rev !== ra.rev || J(first.vals) !== J(ra.vals) || u === null || u > now + HOUR || !logOk(rawLog(rb).slice(1), want)) red('the log of revision ' + rb.rev + ' is not the base\'s current numbers (until an ISO time, not after the push + 1 h) in front of the base\'s log');
         }
       }
     }
