@@ -370,16 +370,22 @@ function rowThresholds(A, ents) {
   return [...out].filter((x) => x >= -FAR && x <= FAR).sort((a, b) => a - b);
 }
 const identsOf = (e) => (isObj(e) && Array.isArray(e.pubs) ? e.pubs.map(identOf).filter(Boolean) : []);
-// does the job read this key table? attest.loadPubTable -- the job's own path: JSON.parse, the keys object, applyKeyPolicy,
+// can the job use this key table? attest.loadPubTable -- the job's own path: JSON.parse, the keys object, applyKeyPolicy,
 //   null on anything that throws -- with the reader of the tree pushed, on each of the four readings at each instant the
-//   table's stamps name and at the push. Nothing at one of them (not JSON, no keys object, a reader that throws: a stamp or a
-//   key nested some thousands deep, whose String() overflows the stack) = the job reads no table there, every record waits.
-//   -> null (it reads it) | why
-const JOB_READS = new Map();   // (reader, push instant, text) -> null | why
-function jobReadFails(ctx, text, now) {
-  const ck = ctx.code + '\u0000' + now + '\u0000' + text;
+//   table's stamps name and at the push; and on each key it can use there, keyElpVer -- the one reader a record's
+//   verification calls on the table that loadPubTable does not (verifySoloRecord / verifyCouchRecord, after the signature;
+//   it throws on an elp nested some thousands deep, and the verifier then takes the key for a bad one: bad-sig). Nothing
+//   at one point, or a throw (not JSON, no keys object, a stamp, a key or an elp nested deep) = the job cannot use it there.
+//   jobReadFails -> null (it can at every point) | why. The list of the job's readers: data-split-v7-design.md.
+//   jobReadsSomewhere: does it give a table at one point at least? A version it gives nothing at every point the job never
+//   took (not JSON and no keys object are such versions): memory leaves it out; one it reads at some points stays in memory
+//   whole (the job took its keys then -- forgetting them would let a later push reject their records unnamed).
+const JOB_READS = new Map();   // (question, reader, push instant, text) -> answer
+function jobReadWalk(ctx, text, now, some) {
+  const ck = some + '\u0000' + ctx.code + '\u0000' + now + '\u0000' + text;
   if (JOB_READS.has(ck)) return JOB_READS.get(ck);
-  let why = null, j = null;
+  let why = null, j = null, any = false;
+  const fails = [], pts = [];   // ('detail': every point, its answer)
   try { j = JSON.parse(text); } catch (e) { why = 'not JSON'; }
   if (!why && !(isObj(j) && isObj(j.keys))) why = 'no keys object';
   if (!why) {
@@ -387,17 +393,35 @@ function jobReadFails(ctx, text, now) {
     const file = path.join(ctx.tmp, KEYS_FILE);
     fs.writeFileSync(file, text);
     const at = [...new Set(rowThresholds(ctx.A, Object.values(j.keys)).concat([now]))].sort((x, y) => x - y);
-    for (const lane of LANES) {
+    walk: for (const lane of LANES) {
       for (const t of at) {
         let r;
         try { r = ctx.A.loadPubTable(file, { channel: lane, nowMs: t }); } catch (e) { r = null; }
-        if (r === null || r === undefined) { why = 'the job reads no table from it: loadPubTable gives nothing on the ' + laneName(lane) + ' reading' + (Math.abs(t) >= FAR ? '' : ' at ' + new Date(t).toISOString()); break; }
+        const wh = ' on the ' + laneName(lane) + ' reading' + (Math.abs(t) >= FAR ? '' : ' at ' + new Date(t).toISOString());
+        let bad = null;
+        if (r === null || r === undefined) bad = 'the job reads no table from it: loadPubTable gives nothing' + wh;
+        else {
+          any = true;
+          if (some === true) break walk;
+          for (const R of Object.keys(r)) { const e = r[R]; if (bad || !isObj(e) || !Array.isArray(e.pubs)) continue; for (const p of e.pubs) { try { ctx.A.keyElpVer(e, p); } catch (x) { bad = 'the job cannot use it: keyElpVer throws on a key of row ' + R + wh; break; } } }
+        }
+        if (some === 'detail') { pts.push({ lane, t, ok: !bad }); if (bad && !why) why = bad; continue; }
+        if (bad) { why = bad; if (!some) break walk; }
       }
-      if (why) break;
     }
   }
-  JOB_READS.set(ck, why);
-  return why;
+  const out = some === 'detail' ? { why, pts } : some ? any : why;
+  JOB_READS.set(ck, out);
+  return out;
+}
+const jobReadFails = (ctx, text, now) => jobReadWalk(ctx, text, now, false);
+const jobReadsSomewhere = (ctx, text, now) => jobReadWalk(ctx, text, now, true);
+// a base the job takes at some points, not at others: where it fails, and whether it takes it now (every reading)
+function jobReadPart(ctx, text, now) {
+  const d = jobReadWalk(ctx, text, now, 'detail');
+  const failing = d.pts.filter((x) => !x.ok), nowOk = d.pts.filter((x) => x.t === now).every((x) => x.ok);
+  const when = [...new Set(failing.map((x) => (Math.abs(x.t) >= FAR ? 'before every stamp' : new Date(x.t).toISOString())))];
+  return { nowOk, text: 'the job cannot use it at ' + failing.length + ' of ' + d.pts.length + ' points (' + when.slice(0, 3).join(', ') + (when.length > 3 ? ', ...' : '') + '); ' + (nowOk ? 'it uses it now' : 'not now either') };
 }
 // row R: base entry a, head entry b (undefined = no row), hist = the identities whose home is R (memory: a row dropped and
 //   registered again under its name must not reject the records of the keys it had) -> [{ R, id, lane, before: segs,
@@ -481,7 +505,8 @@ function rulesEff(text, ctx) {
   const f = path.join(ctx.tmp, RULES_FILE);
   try { fs.unlinkSync(f); } catch (e) { /* none yet */ }
   if (text != null) fs.writeFileSync(f, text);
-  const cur = ctx.V.loadRulesCfg(f);
+  let cur;
+  try { cur = ctx.V.loadRulesCfg(f); } catch (e) { const vals = {}; for (const k of ctx.PP.CFG_KEYS) vals[k] = ctx.PP.DEFAULTS[k]; cur = { rev: 0, vals, bad: 'the job\'s reader throws' }; }   // (the job's function: caught)
   // (tools/rules-cfg.js read() turns a log entry's until into a string: String() of a value nested some thousands deep
   //   overflows the stack -- the job never reads the log; the reader that throws reads no log, and its entries are ones
   //   "the reader cannot read", a self-check finding)
@@ -657,7 +682,7 @@ function memory(root, base, ctx, bs, now) {
   const texts = readBlobs(root, [...new Set(vers.map((v) => v.blob))], [base, '--', KEYS_FILE, RULES_FILE]);
   const tables = new Map();
   for (const blob of keySeq.slice().reverse()) {   // oldest first
-    if (!tables.has(blob)) { let j = null; try { j = JSON.parse(texts.get(blob).toString('utf8')); } catch (e) { j = null; } tables.set(blob, isObj(j) && isObj(j.keys) ? j.keys : null); }
+    if (!tables.has(blob)) { const text = texts.get(blob).toString('utf8'); tables.set(blob, jobReadsSomewhere(ctx, text, Number.isFinite(now) ? now : Date.now()) ? JSON.parse(text).keys : null); }
     const K = tables.get(blob);
     if (!K) continue;
     const where = new Map();
@@ -672,9 +697,9 @@ function memory(root, base, ctx, bs, now) {
   for (const v of vers) {   // newest first
     const text = texts.get(v.blob).toString('utf8');
     if (v.file === KEYS_FILE) {
-      let j = null;
-      try { j = JSON.parse(text); } catch (e) { j = null; }
-      if (!isObj(j) || !isObj(j.keys)) continue;
+      // (a version the job never took -- it gives no table at any point, not JSON among them -- leaves no fact behind)
+      if (!jobReadsSomewhere(ctx, text, Number.isFinite(now) ? now : Date.now())) continue;
+      const j = JSON.parse(text);
       if (!mem.lastGood[KEYS_FILE] && jobReadFails(ctx, text, Number.isFinite(now) ? now : Date.now()) === null) mem.lastGood[KEYS_FILE] = { text, blob: v.blob };
       for (const R of Object.keys(j.keys)) {
         mem.rows.add(R);
@@ -785,7 +810,7 @@ function run(ctx, root, opts, now) {
   // ---- the base ----
   const kbText = B.read(KEYS_FILE), rbText = B.read(RULES_FILE);
   const repairs = [];
-  let ja = null;
+  let ja = null, KR = null, rawFind = [];   // (KR: a base read in part, as written)
   if (kbText == null) { ja = { v: 1, keys: {} }; notes.push('attest-keys.json: not in the base -- every row is new'); }
   else {
     let j = null;
@@ -794,7 +819,16 @@ function run(ctx, root, opts, now) {
     if (why) {
       const g = mem.lastGood[KEYS_FILE];
       ja = g ? JSON.parse(g.text) : { v: 1, keys: {} };
-      repairs.push('repair: base attest-keys.json unreadable (' + why + '), compared with ' + (g ? g.blob : 'an empty table (no readable version in history)'));
+      const gname = g ? g.blob : 'an empty table (no readable version in history)';
+      // (read at one point at least -- the job took it then: its structure is judged as written too, below)
+      if (jobReadsSomewhere(ctx, kbText, now)) {
+        const part = jobReadPart(ctx, kbText, now);
+        const raw = JSON.parse(kbText);
+        KR = raw.keys;
+        repairs.push('repair: base attest-keys.json read in part (' + part.text + '), its cells compared with ' + gname);
+        relative.push('!! the job ' + (part.nowOk ? 'takes the base now' : 'took the base at some points') + ': the cells are compared with ' + gname + ', not with the table the job ' + (part.nowOk ? 'takes now' : 'took') + ' -- its rows, keys and revokes are held as written');
+        rawFind = dupFindings(kbText).concat(keysAbs(raw, ctx.base || ctx));
+      } else repairs.push('repair: base attest-keys.json unreadable (' + why + '), compared with ' + gname);
     } else ja = j;
   }
   const baseFind = kbText != null && !repairs.length ? dupFindings(kbText).concat(keysAbs(ja, ctx.base || ctx)) : [];   // (the base's readers)
@@ -855,11 +889,15 @@ function run(ctx, root, opts, now) {
   //   a key leaves a row that is not its home (memory: a later copy, or a row it was moved to past the check) when the head
   //   has it in one of its homes (when every row it is in has been its home since it first came in, one of them may give
   //   it up); the dev key, or an all-0 / all-f key, leaves a build row. Those cells are left out of "a new rejection" below.
-  const devA = new Set(identsOf(KA.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));   // (the dev key by home)
-  const rowsWith = (id) => Object.keys(KA).filter((S) => identsOf(KA[S]).indexOf(id) >= 0);
-  const mayGo = (R) => !isObj(KA[R]) || !Array.isArray(KA[R].pubs) || !identsOf(KA[R]).length || (R !== 'dev' && !buildName(R));
+  //   A base read in part (the job takes it at some points): these rules judge it as written too -- a row, a key, a revoke
+  //   the job took stays -- while its cells compare with the last version it can use (coordinator 12-09 11:56).
+  const leaves = new Set();
+  const structural = (KX, bad, main) => {
+  const devA = new Set(identsOf(KX.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));   // (the dev key by home)
+  const rowsWith = (id) => Object.keys(KX).filter((S) => identsOf(KX[S]).indexOf(id) >= 0);
+  const mayGo = (R) => !isObj(KX[R]) || !Array.isArray(KX[R].pubs) || !identsOf(KX[R]).length || (R !== 'dev' && !buildName(R));
   const mayLeave = (R, id) => {
-    if (R !== 'dev' && (devA.has(id) || KA[R].pubs.some((p) => typeof p === 'string' && identOf(p) === id && (/^0+$/.test(p) || /^f+$/i.test(p))))) return 'not a package key';
+    if (R !== 'dev' && (devA.has(id) || KX[R].pubs.some((p) => typeof p === 'string' && identOf(p) === id && (/^0+$/.test(p) || /^f+$/i.test(p))))) return 'not a package key';
     const hs = mem.homes.get(id) || new Set();
     const homeInHead = [...hs].filter((S) => identsOf(KB[S]).indexOf(id) >= 0);
     if (!hs.has(R)) {
@@ -870,37 +908,44 @@ function run(ctx, root, opts, now) {
     const rs = rowsWith(id);
     return rs.length >= 2 && rs.every((S) => hs.has(S)) && homeInHead.some((S) => S !== R) ? 'one key in rows ' + rs.join(', ') + ' since it first came in' : null;
   };
-  const leaves = new Set();
-  for (const R of Object.keys(KA)) {
+  for (const R of Object.keys(KX)) {
     if (!(R in KB)) {
       // (a row whose every key may leave it -- copies of keys whose own rows keep them -- has no key of its own: it may go)
-      const ids = identsOf(KA[R]), copies = ids.length > 0 && ids.every((id) => mayLeave(R, id));
+      const ids = identsOf(KX[R]), copies = ids.length > 0 && ids.every((id) => mayLeave(R, id));
       if (!mayGo(R) && !copies) never('attest-keys.json ' + R + ': the row is removed -- rows and keys only come in (its records would wait unanswered, and a row of that name later would reject them); ' + OUT_NOTE);
       else {
-        if (!baseRowBad.has(R)) repairs.push('repair: base row ' + R + ' ' + (copies ? 'holds no key of its own (' + ids.map((id) => short(id) + ': ' + mayLeave(R, id)).join('; ') + ')' : 'has no key the reader can use') + ' -- taken out');
-        for (const id of ids) leaves.add(R + '\u0000' + id);
+        if (main && !bad.has(R)) repairs.push('repair: base row ' + R + ' ' + (copies ? 'holds no key of its own (' + ids.map((id) => short(id) + ': ' + mayLeave(R, id)).join('; ') + ')' : 'has no key the reader can use') + ' -- taken out');
+        if (main) for (const id of ids) leaves.add(R + '\u0000' + id);
       }
       continue;
     }
-    const ea = KA[R];
+    const ea = KX[R];
     if (!isObj(ea) || !Array.isArray(ea.pubs)) continue;
     const inHead = identsOf(KB[R]);
     for (const p of ea.pubs) {
       const id = identOf(p);
-      if (!id || leaves.has(R + '\u0000' + id)) continue;
+      if (!id || (main && leaves.has(R + '\u0000' + id))) continue;
       if (inHead.indexOf(id) < 0) {
         const why = mayLeave(R, id);
-        if (why) { leaves.add(R + '\u0000' + id); repairs.push('repair: key ' + short(id) + ' out of row ' + R + ' (' + why + ')'); }
+        if (why) { if (main) { leaves.add(R + '\u0000' + id); repairs.push('repair: key ' + short(id) + ' out of row ' + R + ' (' + why + ')'); } }
         else never('attest-keys.json ' + R + ' key ' + short(id) + ': leaves its row' + (mem.stamped.has(id) ? ' (it went live: a retire stamp in history)' : '') + ' -- rows and keys only come in; ' + OUT_NOTE);
         continue;
       }
-      if (A.keyHoldReason(R, ea, p, { channel: null, nowMs: now }) === 'revoked') {
+      let held = null;
+      try { held = A.keyHoldReason(R, ea, p, { channel: null, nowMs: now }); } catch (e) { held = null; }   // (the job's function: caught)
+      if (held === 'revoked') {
         const rv = readerMs(((isObj(ea.pubInfo) && isObj(ea.pubInfo[p])) ? ea.pubInfo[p] : {}).revokedAt);
         const eb = KB[R], ok = eb.pubs.filter((q) => identOf(q) === id).every((q) => { const v = readerMs(((isObj(eb.pubInfo) && isObj(eb.pubInfo[q])) ? eb.pubInfo[q] : {}).revokedAt); return v !== null && v <= rv; });
-        if (!ok) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force (' + ea.pubInfo[p].revokedAt + ') is moved later or taken off -- a revoke in force only ever moves earlier');
+        if (!ok) never('attest-keys.json ' + R + ' key ' + short(id) + ': its revoke in force (' + (typeof ea.pubInfo[p].revokedAt === 'string' ? ea.pubInfo[p].revokedAt : jshow(ea.pubInfo[p].revokedAt)) + ') is moved later or taken off -- a revoke in force only ever moves earlier');
       }
     }
+    // (sealed, a boolean in a base row that passes the self-check, keeps its value)
+    const eb = KB[R];
+    if (isObj(eb) && typeof ea.sealed === 'boolean' && !bad.has(R) && eb.sealed !== ea.sealed) never('attest-keys.json ' + R + ': sealed ' + ea.sealed + ' -> ' + J(eb.sealed));
   }
+  };
+  structural(KA, baseRowBad, true);
+  if (KR) { const rawBad = new Set(); for (const f of rawFind) for (const u of f.units) if (u.startsWith('row:')) rawBad.add(u.slice(4)); structural(KR, rawBad, false); }
   // ---- outcomes of the changed rows ----
   const cells = [];
   if (!headWhy) for (const R of changed) if (claimable(R)) cells.push(...rowCells(A, R, KA[R], KB[R], rowHomes.get(R)));
@@ -921,10 +966,6 @@ function run(ctx, root, opts, now) {
       if (named) break;
     }
     if (devIds.has(c.id) && c.after.some(([, o]) => prodOf(o) === 'settle') && !c.before.some(([, o]) => prodOf(o) === 'settle')) never('attest-keys.json ' + c.R + ': the dev key (its private half is public) would settle on the production board');
-  }
-  for (const R of changed) {
-    const ea = KA[R], eb = KB[R];
-    if (isObj(ea) && isObj(eb) && typeof ea.sealed === 'boolean' && !baseRowBad.has(R) && eb.sealed !== ea.sealed) never('attest-keys.json ' + R + ': sealed ' + ea.sealed + ' -> ' + J(eb.sealed));
   }
   // ---- never: the remote numbers ----
   const rLines = rulesLines(ra0.bad ? ra : ra0, rb);
@@ -1010,6 +1051,7 @@ function run(ctx, root, opts, now) {
   for (const R of changed) if (R !== 'dev' && !(R in KA) && isObj(KB[R]) && Array.isArray(KB[R].pubs) && new Set(identsOf(KB[R])).size === 1) notes.push(oneKeyNote(R));
   const dedupe = (xs) => [...new Set(xs)];
   res.relative = dedupe(relative);
+  if (errors.length) { const u = [...new Set(errors)]; errors.length = 0; errors.push(...u); }
   if (errors.length) { res.tier = 'never'; if (errors.some((e) => !between.has(e))) errors.push(NEVER_NOTE); return finishTrailers(res, root, base, opts, null); }
   // routine: one shape per changed row, the remote numbers untouched, nothing else changed, and the outcomes exactly those
   //   of the base with only that change
@@ -1180,7 +1222,7 @@ function cli(argv, io) {
   return r.errors.length ? 1 : 0;
 }
 
-module.exports = { dupKeys, dupFindings, jtext, canon, jobReadFails, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
+module.exports = { dupKeys, dupFindings, jtext, canon, jobReadFails, jobReadsSomewhere, jobReadPart, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
   trailersOf, check, cli, routineShapes, effectLock, worseNow, ELP_FROM, ISO, FAR, TAG, OTHER, NEVER_NOTE };
 
 if (require.main === module) process.exit(cli(process.argv.slice(2)));

@@ -910,7 +910,7 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
       (M) => { const c = wKeep(); return routine(M, c, { 'attest-keys.json': (() => { const t = JSON.parse(W.g('show', c + ':attest-keys.json')); for (const k of ['d', 'e']) t.keys['2099010101'].pubInfo[hx(k)].retiredAt = iso(NOW - HOUR); return t; })() }); }],
     ['one key in two rows: the later copy may not go (one key in two rows: no way out)', [["const why = mayLeave(R, id);", "const why = null;"]],
       (M) => { const c = wDup(); return !lands(M, c, { 'attest-keys.json': table() }); }],
-    ['the dev key by row, not by home (a package key copied into the dev row may leave its own row)', [["const devA = new Set(identsOf(KA.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));", "const devA = new Set(identsOf(KA.dev));"]],
+    ['the dev key by row, not by home (a package key copied into the dev row may leave its own row)', [["const devA = new Set(identsOf(KX.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));", "const devA = new Set(identsOf(KX.dev));"]],
       (M) => { const c = wDevCopy(); return lands(M, c, { 'attest-keys.json': (() => { const t = JSON.parse(W.g('show', c + ':attest-keys.json')); t.keys['2026112201'].pubs = [hx('4')]; t.keys['2026112201'].pubInfo = { [hx('4')]: { ch: 'ea', elp: 7 } }; return t; })() }); }],
     ['no !! for a cell worse right now', [["if (!worseNow(o1, o2)) continue;", "continue;"]],
       (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => { t.keys['2026112201'].pubInfo[hx('c')] = { ch: 'demo' }; }) }, 'x'); const r = M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }); return !r.relative.some((l) => /^!! key 2026112201 c{8} ea: .* right now$/.test(l)); }],
