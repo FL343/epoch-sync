@@ -399,7 +399,7 @@ function jobReadWalk(ctx, text, now, some) {
   if (!why) {
     if (!ctx.tmp) ctx.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-'));
     const file = path.join(ctx.tmp, KEYS_FILE);
-    fs.writeFileSync(file, text);
+    retried(() => fs.writeFileSync(file, text));
     const at = [...new Set(rowThresholds(ctx.A, Object.values(j.keys)).concat([now]))].sort((x, y) => x - y);
     walk: for (const lane of LANES) {
       for (const t of at) {
@@ -508,11 +508,16 @@ function rawLines(file, ta, tb) {
 
 // ---------- the remote numbers ----------
 // text (null = no file) -> { bad, rev, vals, log: [{ rev, vals, until? }], raw } as the head's readers read it
+// a temporary file written again and again (the same name): retried a few times when another process holds it a moment
+//   (Windows: EBUSY / EPERM / EACCES) -- the check never fails for it (coordinator 12-10 00:45 four-2)
+const RETRY_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function retried(fn) { for (let i = 0; ; i++) { try { return fn(); } catch (e) { if (i >= 9 || !RETRY_CODES.has(e && e.code)) throw e; pause(25 * (i + 1)); } } }
 function rulesEff(text, ctx) {
   if (!ctx.tmp) ctx.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-'));   // (one per check; check() removes it)
   const f = path.join(ctx.tmp, RULES_FILE);
   try { fs.unlinkSync(f); } catch (e) { /* none yet */ }
-  if (text != null) fs.writeFileSync(f, text);
+  if (text != null) retried(() => fs.writeFileSync(f, text));
   let cur;
   try { cur = ctx.V.loadRulesCfg(f); } catch (e) { const vals = {}; for (const k of ctx.PP.CFG_KEYS) vals[k] = ctx.PP.DEFAULTS[k]; cur = { rev: 0, vals, bad: 'the job\'s reader throws' }; }   // (the job's function: caught)
   // (tools/rules-cfg.js read() turns a log entry's until into a string: String() of a value nested some thousands deep
@@ -565,6 +570,12 @@ function rulesAbs(r) {
   return out;
 }
 const WRITES_BACK = /^rules-cfg\.json: the log has \d+ entr(y|ies) tools\/rules-cfg\.js writes back otherwise /;
+// the reminder for that finding when this push's readers alone brought it (the file as it was): its next set rewrites them
+function writesBackNote(m) {
+  const x = /^rules-cfg\.json: the log has (\d+) entr(?:y|ies) tools\/rules-cfg\.js writes back otherwise \(revision ([^)]*)\)/.exec(String(m));
+  if (!x) return null;
+  return '!! rules-cfg.json: this push\'s readers write back ' + x[1] + ' log entr' + (x[1] === '1' ? 'y' : 'ies') + ' otherwise (revision ' + x[2] + '); the file is as it was -- the next set of tools/rules-cfg.js rewrites ' + (x[1] === '1' ? 'it' : 'them') + ': push that on its own (it needs an approval)';
+}
 const rawLog = (r) => (isObj(r.raw) && Array.isArray(r.raw.log) ? r.raw.log : []);
 // the names of a raw file the reader does not know (top-level / vals / log entries / their vals)
 function unknownNames(raw, keys) {
@@ -823,7 +834,7 @@ function check(opts) {
       baseDir = b.dir || headDir;
     }
   }
-  let ctx = null, bctx = null;
+  let ctx = null, bctx = null, res = null;
   try {
     ctx = loadReaders(headDir);
     bctx = baseDir && baseDir !== headDir ? loadReaders(baseDir) : ctx;
@@ -833,11 +844,17 @@ function check(opts) {
     try {
       const r = run(ctx, root, opts, now);
       r.code = opts.code ? 'the code option' : opts.head ? 'the tree of ' + opts.head : 'the code on disk';
+      res = r;
       return r;
     } finally { if (prevElp === undefined) delete process.env.ELP_DEV_VER; else process.env.ELP_DEV_VER = prevElp; }
   } finally {
-    for (const d of tmps) fs.rmSync(d, { recursive: true, force: true });
-    for (const c of [ctx, bctx]) if (c && c.tmp) { fs.rmSync(c.tmp, { recursive: true, force: true }); c.tmp = null; }
+    // (cleaning up is not the check: a folder another process still holds is retried, and one left behind is a note --
+    //   never a throw over a finished check, which was "could not check", exit 2; coordinator 12-10 00:45 four-2)
+    const left = [];
+    const rm = (d) => { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { left.push(d + ' (' + ((e && e.code) || (e && e.message) || e) + ')'); } };
+    for (const d of tmps) rm(d);
+    for (const c of [ctx, bctx]) if (c && c.tmp) { rm(c.tmp); c.tmp = null; }
+    if (left.length && res) res.notes.push('a temporary folder was left behind: ' + left.join(', ') + ' (removing it failed; the check itself is done)');
   }
 }
 function run(ctx, root, opts, now) {
@@ -962,13 +979,18 @@ function run(ctx, root, opts, now) {
   const leaves = new Set();
   // a base read in part, whose change past the check already took key id out of row R (or moved it): the way out that only
   //   makes the unreadable spot normal is refused (the key leaves R against the last table the job could use); the refusal
-  //   says the way that lands -- add it back into R with a revoke stamp, or move it back (coordinator 12-09 18:42 three)
+  //   says the way that lands -- add it back into R with a revoke stamp, or move it back (coordinator 12-09 18:42 three);
+  //   the dev row takes no stamp (it is not sealed): add it back there; a row the key was moved into that has no other key
+  //   goes whole (left empty it is refused); a row taken out whole goes back whole (review 8, coordinator 12-10 00:45)
   const outHint = (R, id) => {
     if (!KR || !isObj(KR) || identsOf(KR[R]).indexOf(id) >= 0) return '';
     const there = Object.keys(KR).filter((S) => S !== R && identsOf(KR[S]).indexOf(id) >= 0);
+    const alone = there.filter((S) => identsOf(KR[S]).every((x) => x === id));
     return ' -- the base as written has it out of row ' + R + ' already (a change that came in past the check): '
-      + (there.length ? 'move it back into row ' + R + ', out of row ' + there.join(', ') : 'add it back into row ' + R + ' with a revoke stamp (revokedAt)') + ', in the same push as the repair';
+      + (there.length ? 'move it back into row ' + R + ', out of row ' + there.join(', ') + (alone.length ? ' (take row ' + alone.join(', ') + ' out whole: it has no other key)' : '')
+        : R === 'dev' ? 'add it back into the dev row (no revoke stamp: the dev row is not sealed)' : 'add it back into row ' + R + ' with a revoke stamp (revokedAt)') + ', in the same push as the repair';
   };
+  const rowOutHint = (R) => (KR && isObj(KR) && !(R in KR) ? ' -- the base as written has row ' + R + ' out already (a change that came in past the check): put the row back whole (to stop taking its keys, revoke them), in the same push as the repair' : '');
   const structural = (KX, bad, main) => {
   const devA = new Set(identsOf(KX.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));   // (the dev key by home)
   const rowsWith = (id) => Object.keys(KX).filter((S) => identsOf(KX[S]).indexOf(id) >= 0);
@@ -989,7 +1011,7 @@ function run(ctx, root, opts, now) {
     if (!(R in KB)) {
       // (a row whose every key may leave it -- copies of keys whose own rows keep them -- has no key of its own: it may go)
       const ids = identsOf(KX[R]), copies = ids.length > 0 && ids.every((id) => mayLeave(R, id));
-      if (!mayGo(R) && !copies) never('attest-keys.json ' + R + ': the row is removed -- rows and keys only come in (its records would wait unanswered, and a row of that name later would reject them); ' + OUT_NOTE);
+      if (!mayGo(R) && !copies) never('attest-keys.json ' + R + ': the row is removed -- rows and keys only come in (its records would wait unanswered, and a row of that name later would reject them); ' + OUT_NOTE + (main ? rowOutHint(R) : ''));
       else {
         if (main && !bad.has(R)) repairs.push('repair: base row ' + R + ' ' + (copies ? 'holds no key of its own (' + ids.map((id) => short(id) + ': ' + mayLeave(R, id)).join('; ') + ')' : 'has no key the reader can use') + ' -- taken out');
         if (main) for (const id of ids) leaves.add(R + '\u0000' + id);
@@ -1344,7 +1366,7 @@ function cli(argv, io) {
 }
 
 module.exports = { dupKeys, dupFindings, jtext, canon, jobReadFails, jobReadsSomewhere, jobReadPart, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
-  trailersOf, check, cli, routineShapes, effectLock, worseNow, ELP_FROM, ISO, FAR, TAG, OTHER, NEVER_NOTE };
+  trailersOf, check, cli, writesBackNote, routineShapes, effectLock, worseNow, ELP_FROM, ISO, FAR, TAG, OTHER, NEVER_NOTE };
 for (const k of Object.keys(module.exports)) if (typeof module.exports[k] === 'function' && k !== 'cli') module.exports[k] = utc(module.exports[k]);
 
 if (require.main === module) process.exit(cli(process.argv.slice(2)));
