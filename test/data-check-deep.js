@@ -149,6 +149,24 @@ for (const n of [250, 100000]) {
     T(name + 'the same as a head -> never (a finding, no throw)', tierOf(r) === 'never' && (rules || has(r.errors, /nested deeper than 200/)), tierOf(r) + ' ' + J(r.errors).slice(0, 300));
   }
 }
+// the remote numbers: a log entry's until nested 100000 deep (the job does not read the log; tools/rules-cfg.js read() turns
+//   until into a string, and String() of it overflows the stack): the reader that throws reads no log -- the entry is one
+//   "the reader cannot read", a finding like any other (preexisting, a repair, never in a head), no throw
+{
+  const R = repo('rules-until');
+  const r2 = (() => { const o = JSON.parse(rgood); o.rev = 2; o.log = [{ rev: 1, vals: o.vals, until: '2026-12-01T00:00:00.000Z' }]; return J(o, null, 2) + '\n'; })();
+  const deepUntil = r2.replace('"2026-12-01T00:00:00.000Z"', nestText(100000, '2026-12-01T00:00:00.000Z'));
+  const c0 = R.commit({ 'attest-keys.json': table(), 'rules-cfg.json': r2 }, 'good');
+  const c1 = R.commit({ 'rules-cfg.json': deepUntil }, 'came in past the check: until nested deep');
+  let r = R.run(c1, R.commit({ 'x.txt': 'x' }, 'code only'));
+  T('[3] the remote numbers, a log entry\'s until 100000 deep: code only -> routine, a preexisting note', tierOf(r) === 'routine' && has(r.preexisting, /the reader cannot read/), tierOf(r) + ' ' + J(r.errors).slice(0, 300) + J(r.preexisting).slice(0, 200));
+  R.g('reset', '-q', '--hard', c1);
+  r = R.run(c1, R.commit({ 'rules-cfg.json': r2 }, 'back'));
+  T('[3] ... back to the good file -> a digest with its repair line', tierOf(r) === 'digest' && has(r.effects, /^repair: base rules-cfg\.json fails the self-check/), tierOf(r) + ' ' + J(r.effects).slice(0, 300) + J(r.errors).slice(0, 200));
+  R.g('reset', '-q', '--hard', c0);
+  r = R.run(c0, R.commit({ 'rules-cfg.json': deepUntil }, 'the deep one pushed'));
+  T('[3] ... the same as a head -> never, no throw', tierOf(r) === 'never' && has(r.errors, /the reader cannot read/), tierOf(r) + ' ' + J(r.errors).slice(0, 300));
+}
 
 console.log('-- [4] the bypass carried a real change --');
 for (const n of [250, 100000]) {
@@ -262,6 +280,8 @@ console.log('-- [5] mutations --');
     //   key that is no string is one -- so its tier stays never; what goes is the refusal that says the job reads nothing)
     ['a head the job reads nothing from is not refused for it (a note, not a finding)', [["if (headWhy) never('attest-keys.json: ' + headWhy", "if (headWhy) notes.push('attest-keys.json: ' + headWhy"]],
       (M) => { const b = deepTable((t, m) => { t.keys[LIVE].pubInfo[hx('e')].revokedAt = m; }, 100000, '2999-01-01T00:00:00Z'); R.g('reset', '-q', '--hard', c0); const r = R.run(c0, R.commit({ 'attest-keys.json': b }, 'unread head'), M); return !r.threw && !has(r.errors, /the job reads no table from it/); }],
+    ['the remote numbers\' log reader not caught (a log entry\'s until nested deep: a throw)', [["try { rd = ctx.RC.read(f); } catch (e) { rd = { bad: 'read() throws', log: [] }; }", "rd = ctx.RC.read(f);"]],
+      (M) => { const o = JSON.parse(rgood); o.rev = 2; o.log = [{ rev: 1, vals: o.vals, until: '__DEEP__' }]; const t = (J(o, null, 2) + '\n').replace(MARK, nestText(100000)); R.g('reset', '-q', '--hard', c0); const cr = R.commit({ 'rules-cfg.json': t }, 'until deep'); return !!R.run(cr, R.commit({ 'x.txt': 'y' }, 'code only'), M).threw; }],
     ['no repair line for a top that came in bad', [["repairs.push('repair: base attest-keys.json fails the self-check at the top ('", "void ('repair: base attest-keys.json fails the self-check at the top ('"]],
       (M) => { const r = R.run(cTop, off, M); return !r.threw && !has(r.effects, /fails the self-check at the top/); }],
   ];

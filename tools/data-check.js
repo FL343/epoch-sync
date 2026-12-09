@@ -481,7 +481,12 @@ function rulesEff(text, ctx) {
   const f = path.join(ctx.tmp, RULES_FILE);
   try { fs.unlinkSync(f); } catch (e) { /* none yet */ }
   if (text != null) fs.writeFileSync(f, text);
-  const cur = ctx.V.loadRulesCfg(f), rd = ctx.RC.read(f);
+  const cur = ctx.V.loadRulesCfg(f);
+  // (tools/rules-cfg.js read() turns a log entry's until into a string: String() of a value nested some thousands deep
+  //   overflows the stack -- the job never reads the log; the reader that throws reads no log, and its entries are ones
+  //   "the reader cannot read", a self-check finding)
+  let rd;
+  try { rd = ctx.RC.read(f); } catch (e) { rd = { bad: 'read() throws', log: [] }; }
   let raw = null;
   if (text != null) { try { raw = JSON.parse(text); } catch (e) { raw = null; } }
   return { bad: cur.bad || null, rev: cur.rev, vals: cur.vals, log: rd.bad ? [] : rd.log.map((x) => Object.assign({ rev: x.rev, vals: x.vals }, x.until ? { until: x.until } : {})), raw };
