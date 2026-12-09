@@ -54,12 +54,14 @@
 //     The repairs (never routine; their cells are not "a new rejection"): a row the base's reader cannot use as a row (not
 //     an object, no list of keys, no key it can read) or whose name no edit can fix goes; a key leaves a row that is not its
 //     home (a copy, or a row it was moved to past the check) while the head has it in a home -- a row of such copies goes;
-//     the dev key or an all-0 / all-f key leaves a build row; a base the job reads no table from (not JSON, no keys
-//     object, or attest.loadPubTable -- the job's own path -- giving nothing on one of the four readings at one of the
-//     table's instants: a stamp or a key nested some thousands deep makes its reader throw) is compared with the last
-//     version in history the job reads; a head it reads no table from is refused. A base the job reads, however deep it is
-//     nested, is compared as it is (the job settles by it): a top that fails the self-check and changes gets its repair
-//     line, as a row does.
+//     the dev key or an all-0 / all-f key leaves a build row; a base the job cannot use (not JSON, no keys object, or
+//     attest.loadPubTable -- the job's own path -- giving nothing on one of the four readings at one of the table's
+//     instants, or keyElpVer throwing on a key it can use there: a stamp, a key or an elp nested some thousands deep) is
+//     compared with the last version in history the job can use -- and when the job took it at some point, its rows,
+//     keys, revokes and sealed are held as written too (a base read in part: only its cells go to the other version); a
+//     head the job cannot use is refused. Memory leaves out only a version the job took at no point. A base the job
+//     reads, however deep it is nested, is compared as it is (the job settles by it): a top that fails the self-check and
+//     changes gets its repair line, as a row does.
 //   routine (no trailer) -- every changed row has exactly ONE of these shapes (the same shape on several of its keys is
 //     fine), the remote numbers file is the base's byte for byte, nothing outside the rows changed, AND the outcomes of each
 //     changed row are EXACTLY those of the base with only that change (the second lock: the reference built from the

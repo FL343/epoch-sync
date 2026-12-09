@@ -396,9 +396,13 @@ is not the previous one's as written, a commit of the push carrying a version of
 previous one nor the pushed one (push such commits one by one, or squash them; with a merge, squash or rebase).
 After something came in past the check, its way out lands with an approval: the table as it was, a row that is
 not a row (or whose name no record can carry) taken out, a copy of a key taken out of the row that is not its
-own. A file that parses is always checked, however deep it is nested (the job's `JSON.parse` reads any depth); a
-key table the job itself reads nothing from (its reader throws on a stamp or a key nested some thousands deep) is
-read as no table, like one that does not parse: compared with the last version the job reads, never pushed.
+own. A file that parses is always checked, however deep it is nested (the job's `JSON.parse` reads any depth). A
+key table the job cannot use at some point (its reader throws on a stamp, a key or an elp nested some thousands
+deep) is never pushed; as the previous version its cells are compared with the last version the job can use, and
+when the job took it at some point its rows, keys and revokes are still held as written (going back to the good
+table must not take out what the job took; the way out makes only the unreadable spot normal). The history the
+check remembers (row names, keys, their home rows, stamps) leaves out only a version the job took at no point; it
+judges past versions with the readers of the tree checked now, not the ones live at the time.
 On main, `data-check.yml` also runs the tool as it was before the push, so a push that weakens the tool still
 alerts; both runs read the data with the readers of the pushed tree -- a push that weakens the readers and
 changes the data together is the one the push gate refuses. Proving a code version inside the 10-minute
