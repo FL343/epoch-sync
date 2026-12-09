@@ -672,18 +672,20 @@ function loadReaders(code) {
 // (--full-history: a merge's side is history too, git's default simplification could drop it; --topo-order: a commit comes
 //   after its children whatever its date, so "first appears" is read in the order the history was made)
 function memory(root, base, ctx, bs, now) {
-  const mem = { stamped: new Map(), ids: new Set(), rows: new Set(), revLast: new Map(), lastGood: {}, versions: 0, homes: new Map() };
+  const mem = { stamped: new Map(), ids: new Set(), rows: new Set(), revLast: new Map(), lastGood: {}, versions: 0, homes: new Map(), skipped: [] };
   const git = gitIn(root);
   if (String(git(['rev-parse', '--is-shallow-repository'])).trim() === 'true') throw new Error('a shallow clone: the history (the memory) is not all there');
   const log = String(git(['log', '-m', '--full-history', '--topo-order', '--raw', '--no-abbrev', '--format=C %H', base, '--', KEYS_FILE, RULES_FILE]));
   const vers = [], seenBlob = new Set(), keySeq = [];   // keySeq: the key table's versions as history has them, newest first
+  let commitNow = null;
   for (const l of log.split('\n')) {
+    if (/^C [0-9a-f]+$/.test(l)) { commitNow = l.slice(2); continue; }
     const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\t(.+)$/.exec(l);
     if (!m || /^0+$/.test(m[1]) || (m[2] !== KEYS_FILE && m[2] !== RULES_FILE)) continue;
     if (m[2] === KEYS_FILE) keySeq.push(m[1]);
     if (seenBlob.has(m[2] + ' ' + m[1])) continue;
     seenBlob.add(m[2] + ' ' + m[1]);
-    vers.push({ file: m[2], blob: m[1] });
+    vers.push({ file: m[2], blob: m[1], commit: commitNow });
   }
   // the base's own copies too (a base whose file never changed in a commit of its own still has it)
   bs = bs || side(root, base);
@@ -691,7 +693,7 @@ function memory(root, base, ctx, bs, now) {
     const b = bs.blob(f);
     if (b === '-') continue;
     if (f === KEYS_FILE && keySeq[0] !== b) keySeq.unshift(b);
-    if (!seenBlob.has(f + ' ' + b)) { seenBlob.add(f + ' ' + b); vers.unshift({ file: f, blob: b }); }
+    if (!seenBlob.has(f + ' ' + b)) { seenBlob.add(f + ' ' + b); vers.unshift({ file: f, blob: b, commit: base }); }
   }
   if (!vers.length) return mem;
   const texts = readBlobs(root, [...new Set(vers.map((v) => v.blob))], [base, '--', KEYS_FILE, RULES_FILE]);
@@ -709,11 +711,18 @@ function memory(root, base, ctx, bs, now) {
     }
   }
   mem.versions = vers.length;
+  const seenIn = new Map(), skippedRaw = [];   // seenIn: id -> the rows it is in, in versions the job took
   for (const v of vers) {   // newest first
     const text = texts.get(v.blob).toString('utf8');
     if (v.file === KEYS_FILE) {
-      // (a version the job never took -- it gives no table at any point, not JSON among them -- leaves no fact behind)
-      if (!jobReadsSomewhere(ctx, text, Number.isFinite(now) ? now : Date.now())) continue;
+      // (a version the job never took -- it gives no table at any point, not JSON among them -- leaves no fact in memory;
+      //   its row names and keys are kept apart, so that a later push touching them is no routine: coordinator 12-09 18:42
+      //   one -- a stricter reader in a code push can make a version the job took read as no table)
+      if (!jobReadsSomewhere(ctx, text, Number.isFinite(now) ? now : Date.now())) {
+        let k = null; try { const j = JSON.parse(text); if (isObj(j) && isObj(j.keys)) k = j.keys; } catch (e) { k = null; }
+        if (k) skippedRaw.push({ commit: v.commit, rows: Object.keys(k).map((R) => [R, identsOf(k[R])]) });
+        continue;
+      }
       const j = JSON.parse(text);
       if (!mem.lastGood[KEYS_FILE] && jobReadFails(ctx, text, Number.isFinite(now) ? now : Date.now()) === null) mem.lastGood[KEYS_FILE] = { text, blob: v.blob };
       for (const R of Object.keys(j.keys)) {
@@ -724,6 +733,8 @@ function memory(root, base, ctx, bs, now) {
           const id = identOf(p);
           if (!id) continue;
           mem.ids.add(id);
+          if (!seenIn.has(id)) seenIn.set(id, new Set());
+          seenIn.get(id).add(R);
           const i = isObj(e.pubInfo) && isObj(e.pubInfo[p]) ? e.pubInfo[p] : null;
           if (i && i.retiredAt !== undefined) { if (!mem.stamped.has(id)) mem.stamped.set(id, new Set()); mem.stamped.get(id).add(R); }
         }
@@ -735,7 +746,37 @@ function memory(root, base, ctx, bs, now) {
       if (!mem.revLast.has(r.rev)) mem.revLast.set(r.rev, J(r.vals));
     }
   }
+  // of a version left out, only what memory lacks: a row name it never saw, a key it never saw, a key in a row it never saw
+  //   the key in (a row and keys memory has from the versions the job took leave nothing to add -- else every later push on
+  //   such a row would need a nod)
+  const seenSkip = new Set();
+  for (const s of skippedRaw) for (const [R, ids] of s.rows) {
+    const add = (x) => { const k = x.kind + ' ' + x.R + ' ' + (x.id || ''); if (!seenSkip.has(k)) { seenSkip.add(k); mem.skipped.push(Object.assign({ commit: s.commit }, x)); } };
+    if (!mem.rows.has(R)) add({ kind: 'row', R });
+    for (const id of ids) {
+      if (!mem.ids.has(id)) add({ kind: 'key', R, id });
+      else if (!(seenIn.get(id) || new Set()).has(R)) add({ kind: 'pair', R, id });
+    }
+  }
   return mem;
+}
+// a push that touches what memory left out (a row name, or a key of a row, of a version the job read no table from): no
+//   routine -- a digest, the screen names it (coordinator 12-09 18:42 one). Touches = the row is changed in this push, or a
+//   changed row has (or had) the key
+function skippedHits(mem, changed, KA, KB) {
+  const out = [], C = new Set(changed);
+  const inRow = (K, R, id) => identsOf(K[R]).indexOf(id) >= 0;
+  for (const s of mem.skipped) {
+    const keyRows = s.id ? changed.filter((R) => inRow(KA, R, s.id) || inRow(KB, R, s.id)) : [];
+    if (!C.has(s.R) && !keyRows.length) continue;
+    const what = s.kind === 'row' ? 'row ' + s.R : 'key ' + short(s.id) + ' of row ' + s.R;
+    let where;
+    if (s.kind === 'row') where = s.R in KB ? 'the row is in this push' : 'the row is not in this push';
+    else { const rs = Object.keys(KB).filter((R) => inRow(KB, R, s.id)); where = rs.length ? 'the key is in row ' + rs.join(', ') + ' in this push' : 'the key is in no row in this push'; }
+    out.push({ effect: 'memory: ' + what + ' came in with commit ' + String(s.commit || '?').slice(0, 12) + ', a version the job reads no table from (left out of memory); ' + where,
+      screen: '!! memory: ' + what + ' came in with ' + String(s.commit || '?').slice(0, 12) + ', a version this tree\'s reader reads no table from at any point -- a record of it may have settled under the reader of its day; ' + where });
+  }
+  return out;
 }
 
 // ---------- trailers ----------
@@ -1016,7 +1057,9 @@ function run(ctx, root, opts, now) {
     if (newNames.length) red('names this tree\'s reader does not know: ' + newNames.join(', ') + ' (an old tool\'s set would drop them)');
   }
   // ---- the tier ----
-  effects.push(...repairs, ...kLines.concat(rLines).sort());
+  const memHits = skippedHits(mem, changed, KA, KB);
+  effects.push(...repairs, ...memHits.map((h) => h.effect), ...kLines.concat(rLines).sort());
+  relative.push(...memHits.map((h) => h.screen));
   // the raw changes, with their values (what a digest shows when the effect lines say nothing)
   rawPaths.push(...rawLines(KEYS_FILE, kbText, kh), ...rawLines(RULES_FILE, rbText, rh));
   // relative to now (not in the digest): !! = worse right now (accepted -> not accepted / another elp / unsealed), or held
@@ -1081,7 +1124,8 @@ function run(ctx, root, opts, now) {
   // routine: one shape per changed row, the remote numbers untouched, nothing else changed, and the outcomes exactly those
   //   of the base with only that change
   const shapes = routineShapes(ctx, KA, KB, changed, mem, now, rh === rbText && !repairs.length && (!parsed || canon(Object.assign({}, ja, { keys: null })) === canon(Object.assign({}, jh, { keys: null }))));
-  if (shapes.ok) {
+  if (memHits.length) notes.push('not routine: it touches what memory left out (' + memHits.length + ' line' + (memHits.length === 1 ? '' : 's') + ' "memory:" below)');
+  else if (shapes.ok) {
     const lock = effectLock(A, cells, shapes.of, KA, KB, now, rowHomes);
     if (lock.length) notes.push('the routine shape' + (shapes.list.length > 1 ? 's' : '') + ' (' + shapes.list.join(', ') + ') but not the routine outcome: ' + lock.slice(0, 3).join(' | '));
     else { res.tier = 'routine'; notes.push('routine: ' + (shapes.list.join(', ') || 'no change')); return finishTrailers(res, root, base, opts, null); }
