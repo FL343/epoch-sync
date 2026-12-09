@@ -21,6 +21,8 @@
 //   [4] main(): solo casual -- resumed 15 -> 16 short of the pick at 15 (a card), then a plain 16 -> 21 segment that crosses the draw
 //       level 20 with the same 2-pick log (the client draws no more): both settle, nobody flagged
 //   [5] main(): a resume two picks short -> still perk REJECT (perk_chain: prefix) + flagged
+//   [1] / [2] also: the 12-09 contract-slot case (signed couch casual run, S 3, a 6 before the checkpoint): the checkpoint pick missing
+//       settles; another signing record or a changed earlier pick stays rejected; mutation: a signed run never freed -> red
 //   [6] mutations (each must turn this file red): the exception not called / the free pick moved one further back / the draw-level
 //       check dropped / the signing rule dropped (= compared at the cut one short) / the casual-only gate dropped (competitive let in)
 // Usage: node test/casual-resume-ckpt-pick.js [<epoch-sync root>] [--no-mut]   (root defaults to this checkout; --no-mut = the mutation
@@ -127,6 +129,25 @@ const withS = (arr, S) => P.packPicks(pad(arr), S);
   T('[1] the run memory used here is a signed one (S 1, contract code in its build)', P.unpackPicks(runSigned.pk.lo, runSigned.pk.hi).pact === 1 && P.pactCodeOfBuild(b3s) === code3);
   const pv15 = vp({ build: b2u, picksLo: r2.lo, picksHi: r2.hi, seasonId: 0, runSeed: RS3, startDepth: 15, endDepth: 17, flags: RES | CAS }, runSigned, 1);
   T('[1] C = 15: the run signed after its draw at 15, the resume has the 2 picks before it and no signing -> ok (unsigned from here)', pv15.ok === true && pv15.ckptPick === true, JSON.stringify(pv15));
+}
+
+// the 12-09 contract-slot case (couch casual, two seats, season 0): the run memory as the state holds it (11 picks, signing record 3,
+//   a 6 = self-pick swap at the 8th pick), the resumed 55 -> 60 record's build from the log line (contract code 2)
+const PACT = { season: 0, runSeed: 2116196939, picks: [1, 2, 5, 3, 1, 2, 1, 6, 3, 2, 3], S: 3, build: 309795598, sd: 55, ed: 60 };
+function replayBuildS(arr, S, season, runSeed, pc, flags, endDepth) {
+  const a = pad(arr); a.pact = S;
+  const r = P.replay(P.seasonSeed(season), a, endDepth, perks.replayOpts({ seasonId: season, runSeed, flags }, pc, 'ea'));
+  return r.ok ? (r.build >>> 0) : null;
+}
+const pactRun = () => ({ pk: withS(PACT.picks, PACT.S) });
+const pactTail = (picks, S, build) => { const p = withS(picks, S); return { build, picksLo: p.lo, picksHi: p.hi, seasonId: PACT.season, runSeed: PACT.runSeed, startDepth: PACT.sd, endDepth: PACT.ed, flags: RES | CAS | COUCH }; };
+{
+  const b10 = replayBuildS(PACT.picks.slice(0, 10), PACT.S, PACT.season, PACT.runSeed, 2, RES | CAS | COUCH, PACT.ed);
+  T('[1] contract case: the log line\'s build = the replay of the first 10 picks with the signing record 3 (contract code 2; the chain holds a 6)',
+    b10 === PACT.build && P.pactCodeOfBuild(PACT.build) !== 0 && PACT.picks.indexOf(6) >= 0 && P.drawIdxAt(PACT.sd) === 10 && P.maxDrawsByDepth(PACT.sd) === 11, 'b10=' + b10);
+  const pvP = vp(pactTail(PACT.picks.slice(0, 10), PACT.S, PACT.build), pactRun(), 2);
+  T('[1] contract case: signed run (S 3, n >= the signing draw) + a 6 before the checkpoint + the checkpoint pick missing -> ok through the exception',
+    pvP.ok === true && pvP.n === 10 && pvP.build === PACT.build && pvP.ckptPick === true, JSON.stringify(pvP));
 }
 
 // ---- [2] the shapes that must stay rejected ----
@@ -379,6 +400,16 @@ function scenarios(tree, only) {
 const TREE = copyTree(ROOT, 'fix');
 try { scenarios(TREE); } finally { try { fs.rmSync(TREE, { recursive: true, force: true }); } catch (e) {} }
 
+// contract case, still rejected: another signing record (S 1 for the run's 3: the full cut compares it), a pick before the checkpoint
+//   changed (the 6 -> 1)
+{
+  const pvS = vp(pactTail(PACT.picks.slice(0, 10), 1, PACT.build), pactRun(), 2);
+  eq('[2] contract case, the record signed otherwise (S 1 for 3) -> still perk_chain prefix', rej(pvS), [false, 'perk_chain', 'prefix']);
+  const p6 = PACT.picks.slice(0, 10); p6[7] = 1;
+  const pv6 = vp(pactTail(p6, PACT.S, PACT.build), pactRun(), 2);
+  eq('[2] contract case, the 6 before the checkpoint changed -> still perk_chain prefix', rej(pv6), [false, 'perk_chain', 'prefix']);
+}
+
 // ---- [6] mutations: each must turn this file red ----
 if (!NO_MUT) {
   const PERKS_SRC = fs.readFileSync(path.join(ROOT, 'perks.js'), 'utf8');
@@ -387,6 +418,7 @@ if (!NO_MUT) {
     ['the free pick moved one further back (the pick right before the checkpoint freed too)', 'const m = Math.min(na, cut - 1);', 'const m = Math.min(na, cut - 2);'],
     ['the draw-level check dropped (any resume depth)', 'if (P.drawIdxAt((f && f.startDepth) | 0) !== cut - 1) return false;', ''],
     ['the signing rule dropped (= compared at the cut one short)', 'if (cut > P.PACT_AT_DRAW) {', 'if (false) {'],
+    ['a signed run never freed (the contract case back to perk_chain prefix)', 'const n = Math.min(na, cut), sp = a.pact | 0, sc = b.pact | 0;\n    if (sp !== 0) { if (n >= P.PACT_AT_DRAW && sc !== sp) return false; }', 'const n = Math.min(na, cut), sp = a.pact | 0, sc = b.pact | 0;\n    if (sp !== 0) return false;'],
     ['the casual-only gate dropped (a competitive or non-resumed segment let in)', "const cut = chainCutOf(f);\n  if (cut == null || cut < 1) return false;\n  if (((f && f.flags) | 0) & require('./attest.js').SEG_COMP) return false;",
       'const cut = load().maxDrawsByDepth((f && f.startDepth) | 0);\n  if (cut < 1) return false;'],
   ];
