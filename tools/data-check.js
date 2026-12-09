@@ -46,7 +46,8 @@
 //     self-check (the format -- keepUntil only beside retiredAt; no ch / elp / stamp on a row that is not sealed, where the
 //     reader takes none of them; a row name a record can carry: 10 digits, no leading 0, at most 4294967295; nothing nested
 //     deeper than 200, which the scan for keys written twice steps over --; the numbers usable; no logged revision at or
-//     above the current one, none twice, none the reader drops). A row or a key never leaves: the way to stop taking a key is to revoke it; the one
+//     above the current one, none twice, none the reader drops, every entry as tools/rules-cfg.js writes it back -- its
+//     read() then render()). A row or a key never leaves: the way to stop taking a key is to revoke it; the one
 //     case for taking something out (a thing that must never be public written into the table) is the gate's override.
 //     preexisting: a self-check finding of a row (or the top of the table, or the remote numbers file) this push leaves
 //     as it was is a note, not a finding -- something that came in past the check must not block every later push. If one
@@ -58,10 +59,15 @@
 //     attest.loadPubTable -- the job's own path -- giving nothing on one of the four readings at one of the table's
 //     instants, or keyElpVer throwing on a key it can use there: a stamp, a key or an elp nested some thousands deep) is
 //     compared with the last version in history the job can use -- and when the job took it at some point, its rows,
-//     keys, revokes and sealed are held as written too (a base read in part: only its cells go to the other version); a
-//     head the job cannot use is refused. Memory leaves out only a version the job took at no point. A base the job
-//     reads, however deep it is nested, is compared as it is (the job settles by it): a top that fails the self-check and
-//     changes gets its repair line, as a row does.
+//     keys, revokes and sealed are held as written too (a base read in part: only its cells go to the other version; when
+//     its change past the check took a key out of its row or moved it, the refusal names the way: add it back with a
+//     revoke stamp, or move it back, with the repair); a head the job cannot use is refused; a remote numbers file whose
+//     only findings are log entries the tool writes back otherwise: those entries may change, to what it writes back or
+//     to what the last good version had, and nothing else (the tool's next set lands). Memory leaves out a version the
+//     job took at no point, but keeps apart what it has nowhere else (a row name, a key, a key in another row): a push
+//     touching that is no routine, its screen names it (a stricter reader can leave out a version the job once took).
+//     A base the job reads, however deep it is nested, is compared as it is (the job settles by it): a top that fails the
+//     self-check and changes gets its repair line, as a row does.
 //   routine (no trailer) -- every changed row has exactly ONE of these shapes (the same shape on several of its keys is
 //     fine), the remote numbers file is the base's byte for byte, nothing outside the rows changed, AND the outcomes of each
 //     changed row are EXACTLY those of the base with only that change (the second lock: the reference built from the
