@@ -379,20 +379,28 @@ are data, out of the fingerprint since 2026-12-08: a push of one settles at once
 alert, outside the settle path). It works out what the job would do with the data -- for each (row, key) the
 outcome of a record on each channel over time: accepted (under which endless rules), pending (why) or rejected;
 for the remote numbers the revision and its numbers -- and sorts a push into three tiers. Routine changes pass
-(a new row of keys, a key added to a row with no stamp (its `at` may come along), a retire stamp put on at the
-push with a successor row of the same channel, a row's `at`; one of these per row, and the outcomes must be
-exactly those of the previous table with only that change). Changes that are not routine need the approval of
-the person who pushes: the check prints the effect lines, what is worse right now (`!!`), the raw changes with
+(a new row of keys -- an ea row's `elp` not below the highest one registered --, a key added to a row with no
+stamp (its `at` may come along), a retire stamp put on at the push with a successor row of the same channel, a
+row's `at`; one of these per row, and the outcomes must be exactly those of the previous table with only that
+change). A new row with one key gets a note: from then on the build's records signed by any other key (another
+platform's package) are rejected, not left waiting, until that key is added. Changes that are not routine need
+the approval of the person who pushes: the check prints the effect lines, what is worse right now (`!!`), what is
+taken longer than before or more than 30 days past its retire stamp (`!!`, until when), the raw changes with
 their values, and a trailer, `Data-check-allow: dc5-<16 hex>` (a digest of those lines and of the two files), to
 put in the trailer block of a commit of the push. Some changes never pass: rows and keys only come in (a row is
 never removed, a key never leaves its row -- to stop taking a key, revoke it), a revoke in force moved later, a
 record that waited or settled becoming rejected (also a key the row had before: a row dropped and registered
-again with other keys), `keepUntil` without `retiredAt`, a revision going down, skipping or meaning other
-numbers, a log that is not the previous one's as written, a commit of the push carrying a version of a data file
-that is neither the previous one nor the pushed one (push such commits one by one, or squash them). After
-something came in past the check, its way out
-lands with an approval: the table as it was, a row that is not a row taken out, a copy of a key taken out of
-the row that is not its own. Proving a code version inside the 10-minute reconcile runs
+again with other keys), `keepUntil` without `retiredAt`, a row name no record can carry (a build number is 10
+digits, no leading 0, at most 4294967295), a revision going down, skipping or meaning other numbers, a log that
+is not the previous one's as written, a commit of the push carrying a version of a data file that is neither the
+previous one nor the pushed one (push such commits one by one, or squash them; with a merge, squash or rebase).
+After something came in past the check, its way out lands with an approval: the table as it was, a row that is
+not a row (or whose name no record can carry) taken out, a copy of a key taken out of the row that is not its
+own. A file that parses is always checked, however deep it is nested (the job's `JSON.parse` reads any depth).
+On main, `data-check.yml` also runs the tool as it was before the push, so a push that weakens the tool still
+alerts; both runs read the data with the readers of the pushed tree -- a push that weakens the readers and
+changes the data together is the one the push gate refuses. Proving a code version inside the 10-minute
+reconcile runs
 took 38 minutes on 2026-12-05 (the yield flag went up and the fallback layers took over), so a code version is
 proved first by `.github/workflows/pretest.yml` (four shards at once; it saves the very cache entry the
 reconcile's `tests passed before?` step looks up):
