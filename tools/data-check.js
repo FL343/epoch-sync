@@ -93,10 +93,46 @@ const STAMPS = ['retiredAt', 'keepUntil', 'revokedAt'];
 const HEX64 = /^[0-9a-f]{64}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const isoMs = (v) => { if (typeof v !== 'string' || !ISO.test(v)) return null; const t = Date.parse(v); return Number.isFinite(t) ? t : null; };
-const readerMs = (v) => { const t = Date.parse(String(v || '')); return Number.isFinite(t) ? t : null; };   // attest.js isoMs
+// attest.js isoMs; a value nested some thousands deep makes its String() throw: attest.js then throws too (loadPubTable reads
+//   no table at all, see run()), here it is no time (a threshold less: the reader that does not throw never reads it)
+const readerMs = (v) => { let t; try { t = Date.parse(String(v || '')); } catch (e) { return null; } return Number.isFinite(t) ? t : null; };
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 const ZERO = /^(0{40}|0{64})$/;   // (git's "no commit": 40 zeros, or 64 in a sha256 repository; "0" is no commit name)
-const J = JSON.stringify;
+// JSON text with no recursion limit. The job reads its files with JSON.parse, which takes any depth; JSON.stringify recurses
+//   and throws (RangeError) on a value nested some thousands deep. J and canon use JSON.stringify and, only where it throws,
+//   jtext: the same text, made with a stack of its own (test/data-check-deep.js [2] holds the two equal). sorted = canon's
+//   order: an object rebuilt with its keys sorted, then read in the engine's key order (index-like names first), as the
+//   replacer below does.
+const J0 = JSON.stringify;
+function jtext(v, sorted) {
+  if (v === null || typeof v !== 'object') return J0(v);
+  let s = '';
+  const st = [];
+  const open = (x) => {
+    if (Array.isArray(x)) { s += '['; st.push({ x, keys: null, i: 0 }); return; }
+    const o = sorted ? Object.keys(x).sort().reduce((m, y) => (m[y] = x[y], m), {}) : x;
+    s += '{'; st.push({ x: o, keys: Object.keys(o), i: 0, any: false });
+  };
+  open(v);
+  while (st.length) {
+    const f = st[st.length - 1];
+    const n = f.keys ? f.keys.length : f.x.length;
+    if (f.i >= n) { s += f.keys ? '}' : ']'; st.pop(); continue; }
+    const i = f.i++;
+    const y = f.keys ? f.x[f.keys[i]] : f.x[i];
+    if (f.keys) {
+      if (y === undefined || typeof y === 'function' || typeof y === 'symbol') continue;
+      s += (f.any ? ',' : '') + J0(f.keys[i]) + ':';
+      f.any = true;
+    } else if (i) s += ',';
+    if (y !== null && typeof y === 'object') open(y);
+    else { const t = J0(y); s += t === undefined ? 'null' : t; }
+  }
+  return s;
+}
+const J = (v) => { try { return J0(v); } catch (e) { if (e instanceof RangeError) return jtext(v, false); throw e; } };
+// a value in a message: long ones cut (a value nested deep is its own kilobytes of brackets)
+const jshow = (v) => { const t = J(v); return t !== undefined && t.length > 120 ? t.slice(0, 80) + '... (' + t.length + ' characters)' : t; };
 const FAR = 8.64e15;
 const DAY = 86400000, HOUR = 3600000;
 const short = (p) => String(p).slice(0, 8);
@@ -109,12 +145,17 @@ const OUT_NOTE = 'to stop taking a key, revoke it (revokedAt: from the run that 
 const NEVER_NOTE ='No trailer lets this through. If it must land, only the push gate\'s override with the user\'s yes; this check on main then alerts once and treats it as preexisting from then on.';
 
 // canonical JSON (keys sorted), for "did this part change"
-const canon = (v) => J(v, (k, x) => (isObj(x) ? Object.keys(x).sort().reduce((m, y) => (m[y] = x[y], m), {}) : x));
+const SORTED = (k, x) => (isObj(x) ? Object.keys(x).sort().reduce((m, y) => (m[y] = x[y], m), {}) : x);
+const canon = (v) => { try { return J0(v, SORTED); } catch (e) { if (e instanceof RangeError) return jtext(v, true); throw e; } };
 
 // ---------- the raw text: keys written twice ----------
-// JSON.parse keeps the last of two equal keys without a word: text that already parsed -> ['<path>/<key>', ...]
+// JSON.parse keeps the last of two equal keys without a word: text that already parsed -> ['<path>/<key>', ...], and .deep:
+//   [{ path, unit }] the places a list or an object sits deeper than DEEP -- the scan steps over such a value without
+//   reading it (no recursion past DEEP) and goes on after it; the job reads it (JSON.parse takes any depth), so it is a
+//   finding of the place it is in (unit: 'row:<R>', or 'top'), never "could not check"
+const DEEP = 200;
 function dupKeys(text) {
-  const s = String(text), out = [];
+  const s = String(text), out = [], deep = [];
   let i = 0;
   const ws = () => { while (i < s.length && (s[i] === ' ' || s[i] === '\n' || s[i] === '\r' || s[i] === '\t')) i++; };
   const str = () => {
@@ -124,9 +165,20 @@ function dupKeys(text) {
     i = j + 1;
     try { return JSON.parse(raw); } catch (e) { return raw; }
   };
-  const val = (p, depth) => {
+  // the list or object at i, to its end, without recursion (the text parsed: brackets pair up outside strings)
+  const skip = () => {
+    let d = 0;
+    while (i < s.length) {
+      const c = s[i];
+      if (c === '"') { let j = i + 1; while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1; i = j + 1; continue; }
+      i++;
+      if (c === '{' || c === '[') d++;
+      else if ((c === '}' || c === ']') && --d === 0) return;
+    }
+  };
+  const val = (p, depth, u) => {
     ws();
-    if (depth > 200) throw new Error('nested too deep');
+    if (depth > DEEP && (s[i] === '{' || s[i] === '[')) { deep.push({ path: p, unit: u }); skip(); return; }
     if (s[i] === '{') {
       i++; ws();
       if (s[i] === '}') { i++; return; }
@@ -136,7 +188,7 @@ function dupKeys(text) {
         const k = str();
         if (seen.has(k)) out.push(p + '/' + k); else seen.add(k);
         ws(); i++;   // ':'
-        val(p + '/' + k, depth + 1);
+        val(p + '/' + k, depth + 1, depth === 1 && p === '/keys' ? 'row:' + k : u);
         ws();
         if (s[i] === ',') { i++; continue; }
         i++; return;   // '}'
@@ -146,7 +198,7 @@ function dupKeys(text) {
       i++; ws();
       if (s[i] === ']') { i++; return; }
       for (let n = 0; ; n++) {
-        val(p + '[' + n + ']', depth + 1);
+        val(p + '[' + n + ']', depth + 1, u);
         ws();
         if (s[i] === ',') { i++; continue; }
         i++; return;   // ']'
@@ -156,7 +208,8 @@ function dupKeys(text) {
     while (i < s.length && ',]} \n\r\t'.indexOf(s[i]) < 0) i++;
   };
   if (s.charCodeAt(0) === 0xfeff) i = 1;
-  val('', 0);
+  val('', 0, 'top');
+  out.deep = deep;
   return out;
 }
 
@@ -168,7 +221,7 @@ function keysAbs(j, ctx) {
   const at = (R, msg, more) => out.push({ msg: 'attest-keys.json ' + R + ': ' + msg, units: ['row:' + R].concat((more || []).map((x) => 'row:' + x)) });
   if (!isObj(j)) { top('not an object'); return out; }
   for (const f of Object.keys(j)) if (f !== 'v' && f !== 'keys') top('unknown top-level field "' + f + '"');
-  if (j.v !== 1) top('v is ' + J(j.v) + ', not 1');
+  if (j.v !== 1) top('v is ' + jshow(j.v) + ', not 1');
   if (!isObj(j.keys)) { top('keys is not an object'); return out; }
   const K = j.keys, seen = {};
   const dev = K.dev;
@@ -181,7 +234,7 @@ function keysAbs(j, ctx) {
     for (const f of Object.keys(e)) if (ROW_FIELDS.indexOf(f) < 0) at(R, 'unknown field "' + f + '"');
     if (typeof e.sealed !== 'boolean') at(R, 'sealed must be true or false');
     if (R !== 'dev' && e.sealed !== true) at(R, 'a build row is sealed (only the dev row is not)');
-    if (e.at !== undefined && isoMs(e.at) === null) at(R, 'at is not a time written YYYY-MM-DDTHH:MM:SSZ: ' + J(e.at));
+    if (e.at !== undefined && isoMs(e.at) === null) at(R, 'at is not a time written YYYY-MM-DDTHH:MM:SSZ: ' + jshow(e.at));
     if (!Array.isArray(e.pubs) || !e.pubs.length) { at(R, 'pubs must be a non-empty list'); continue; }
     for (const p of e.pubs) {
       if (typeof p !== 'string' || !HEX64.test(p)) { at(R, 'a pub is not 64 lowercase hex: ' + J(p).slice(0, 80)); continue; }
@@ -197,7 +250,7 @@ function keysAbs(j, ctx) {
       const i = (info || {})[p], kp = 'key ' + short(p) + ': ';
       if (i !== undefined && !isObj(i)) { at(R, kp + 'pubInfo entry is not an object'); continue; }
       for (const f of Object.keys(i || {})) if (INFO_FIELDS.indexOf(f) < 0) at(R, kp + 'unknown field "' + f + '"');
-      for (const f of STAMPS) if (i && i[f] !== undefined && isoMs(i[f]) === null) at(R, kp + f + ' is not a time written YYYY-MM-DDTHH:MM:SSZ: ' + J(i[f]));
+      for (const f of STAMPS) if (i && i[f] !== undefined && isoMs(i[f]) === null) at(R, kp + f + ' is not a time written YYYY-MM-DDTHH:MM:SSZ: ' + jshow(i[f]));
       for (const f of ['ch', 'elp']) if (i && i[f] !== undefined && i[f] !== null && typeof i[f] === 'object') at(R, kp + f + ' is an object or a list');
       // (keepUntil is read only past a retire stamp: on its own it does nothing, and a later routine stamp would take it along)
       if (i && i.keepUntil !== undefined && i.retiredAt === undefined) at(R, kp + 'keepUntil without retiredAt (it only ever extends a retire stamp)');
@@ -207,15 +260,22 @@ function keysAbs(j, ctx) {
       if (!i || ctx.channels.indexOf(i.ch) < 0) { at(R, kp + 'a sealed key needs ch in ' + ctx.channels.join(' / ') + ' (unlabeled = accepted on every channel)'); continue; }
       if (i.elp === undefined) { if (i.ch === 'ea' && Number(R) >= ELP_FROM) at(R, kp + 'an ea key of build ' + ELP_FROM + ' or later needs elp (missing = its runs settle under endless rules version 6)'); }
       else if (i.ch !== 'ea') at(R, kp + 'elp on a ' + i.ch + ' key (only ea packages carry the endless rules version)');
-      else if (!Number.isInteger(i.elp) || i.elp < ELP_MIN) at(R, kp + 'elp ' + J(i.elp) + ' is not ' + ELP_MIN + '..' + ctx.elpMax);
+      else if (!Number.isInteger(i.elp) || i.elp < ELP_MIN) at(R, kp + 'elp ' + jshow(i.elp) + ' is not ' + ELP_MIN + '..' + ctx.elpMax);
       else if (i.elp > ctx.elpMax) at(R, kp + 'elp ' + i.elp + ' is newer than this tree reads (points-plan.js ELP.VER ' + ctx.elpMax + '): push the reader first');
     }
   }
   return out;
 }
-// keys written twice, as findings (a row's own, or the top of the table)
+// keys written twice, and the places nested past the scan's depth (one finding per row or the top, its first place named),
+//   as findings of the place they are in -- the base's are "preexisting" for a push that leaves the place as it was, its
+//   repair for one that changes it; the head's are refused
 function dupFindings(text) {
-  return dupKeys(text).map((p) => { const m = /^\/keys\/([^/]+)/.exec(p); return { msg: 'attest-keys.json: key written twice in the text (only the last one counts): ' + p, units: [m ? 'row:' + m[1] : 'top'] }; });
+  const d = dupKeys(text);
+  const out = d.map((p) => { const m = /^\/keys\/([^/]+)/.exec(p); return { msg: 'attest-keys.json: key written twice in the text (only the last one counts): ' + p, units: [m ? 'row:' + m[1] : 'top'] }; });
+  const by = new Map();
+  for (const x of d.deep) { if (!by.has(x.unit)) by.set(x.unit, []); by.get(x.unit).push(x.path); }
+  for (const [u, ps] of by) out.push({ msg: 'attest-keys.json: nested deeper than ' + DEEP + ' at ' + (ps[0].length > 80 ? ps[0].slice(0, 80) + '...' : ps[0]) + (ps.length > 1 ? ' (and ' + (ps.length - 1) + ' more)' : '') + ' -- the scan for keys written twice steps over it (the job reads it)', units: [u] });
+  return out;
 }
 // notes (never red): an ea key whose elp is below the highest elp of a smaller build number
 function keysNotes(j) {
@@ -322,23 +382,28 @@ function rawLines(file, ta, tb) {
   if (ta === tb) return [];
   const parse = (t) => { if (t == null) return { none: true }; try { return { v: JSON.parse(t) }; } catch (e) { return { bad: true }; } };
   const pa = parse(ta), pb = parse(tb);
-  const show = (p) => (p.none ? '(none)' : p.bad ? '(not JSON)' : canon(p.v));
+  // (a value of more than 2000 characters -- a value nested deep -- is shown cut, with its length and a hash of it)
+  const cut = (t) => (t.length > 2000 ? t.slice(0, 200) + '... (' + t.length + ' characters, sha256 ' + crypto.createHash('sha256').update(t).digest('hex').slice(0, 16) + ')' : t);
+  const cv = (v) => cut(canon(v));
+  const show = (p) => (p.none ? '(none)' : p.bad ? '(not JSON)' : cv(p.v));
   if (pa.none || pb.none || pa.bad || pb.bad) return [file + ': ' + show(pa) + ' -> ' + show(pb)];
   const out = [];
   const seg = (k) => (/^[0-9a-f]{64}$/.test(k) ? k.slice(0, 8) : k);
+  // (objects field by field to a depth of 64 -- the tables' own fields go 4 deep; deeper, the two values whole: no recursion
+  //   past it)
   const leaf = (p, x, y) => {
     if (canon(x) === canon(y)) return;
     const at = file + (p.length ? ' ' + p.join('.') : '');
-    if (isObj(x) && isObj(y)) { for (const k of [...new Set(Object.keys(x).concat(Object.keys(y)))].sort()) leaf(p.concat([seg(k)]), x[k], y[k]); return; }
+    if (isObj(x) && isObj(y) && p.length < 64) { for (const k of [...new Set(Object.keys(x).concat(Object.keys(y)))].sort()) leaf(p.concat([seg(k)]), x[k], y[k]); return; }
     if (Array.isArray(x) && Array.isArray(y)) {
       const rest = x.map(canon), plus = [];
       for (const v of y) { const i = rest.indexOf(canon(v)); if (i >= 0) rest.splice(i, 1); else plus.push(canon(v)); }
-      for (const v of plus) out.push(at + ': + ' + v);
-      for (const v of rest) out.push(at + ': - ' + v);
-      if (!plus.length && !rest.length) out.push(at + ': order ' + canon(x) + ' -> ' + canon(y));
+      for (const v of plus) out.push(at + ': + ' + cut(v));
+      for (const v of rest) out.push(at + ': - ' + cut(v));
+      if (!plus.length && !rest.length) out.push(at + ': order ' + cv(x) + ' -> ' + cv(y));
       return;
     }
-    out.push(at + ': ' + (x === undefined ? '(none)' : canon(x)) + ' -> ' + (y === undefined ? '(none)' : canon(y)));
+    out.push(at + ': ' + (x === undefined ? '(none)' : cv(x)) + ' -> ' + (y === undefined ? '(none)' : cv(y)));
   };
   leaf([], pa.v, pb.v);
   if (!out.length) out.push(file + ': (the same values, written another way)');
@@ -697,6 +762,11 @@ function run(ctx, root, opts, now) {
   const baseRowBad = new Map();
   for (const f of baseFind) for (const u of f.units) if (u.startsWith('row:') && !baseRowBad.has(u.slice(4))) baseRowBad.set(u.slice(4), f.msg);
   for (const R of changed) if (baseRowBad.has(R) && R in KA) repairs.push('repair: base row ' + R + ' fails the self-check (' + baseRowBad.get(R).replace(/^attest-keys\.json \S+: /, '') + ')' + (R in KB ? '' : ' -- taken out'));
+  // the top of a base that fails the self-check (a field the reader does not know, v, a value nested deep), changed by this
+  //   push: a repair too, named on the screen like a row's
+  const baseTopBad = baseFind.find((f) => f.units.indexOf('top') >= 0);
+  const topSame = isObj(ja) && isObj(jh) && canon(Object.assign({}, ja, { keys: null })) === canon(Object.assign({}, jh, { keys: null }));
+  if (baseTopBad && !topSame) repairs.push('repair: base attest-keys.json fails the self-check at the top (' + baseTopBad.msg.replace(/^attest-keys\.json: /, '') + ')');
   // ---- never: rows and keys only come in ----
   // A row of the base stays (dropped, its records wait unanswered past the chain wait, and a later row of that name would
   //   reject them), and a key of a base row stays in it. The repairs that take something out: a base row the reader cannot
@@ -986,7 +1056,7 @@ function cli(argv, io) {
   return r.errors.length ? 1 : 0;
 }
 
-module.exports = { dupKeys, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
+module.exports = { dupKeys, dupFindings, jtext, canon, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
   trailersOf, check, cli, routineShapes, effectLock, worseNow, ELP_FROM, ISO, FAR, TAG, OTHER, NEVER_NOTE };
 
 if (require.main === module) process.exit(cli(process.argv.slice(2)));
