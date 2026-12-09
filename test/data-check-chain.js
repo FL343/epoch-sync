@@ -42,7 +42,10 @@
 //       not in force moved later, a keepUntil) and one taken more than 30 days past its retire stamp and grace; every raw
 //       change is shown with its values (rawLines: the tool's raw lines include these).
 //   The tool never crashes on a table that parses, however deep it is nested (a crash is "could not check": the push gate
-//   refuses it); a step may also name what its screen must show (check).
+//   refuses it); a step may also name what its screen must show (check). A table is read as the job reads it
+//   (jobTable: attest.loadPubTable on the four readings at every instant its stamps name): one the job reads nothing from
+//   at one of them -- not JSON, no keys object, a reader that throws on a stamp or a key nested some thousands deep -- is
+//   no table (every record waits), and the invariants start from the last table in history the job reads.
 //   An injected push (landed without the tool) is not judged.
 // Chains: fixed ones (control, A, B, C, D, H, injections, and: readd, keep-stamp, rows that are not rows,
 //   one key in two rows, the dev key in a build row, move-to-dev, the stamp window and a revoke to the second, pushes of
@@ -305,11 +308,29 @@ const logLine = (x) => 'rev ' + x.rev + ' ' + J(x.vals) + (x.until ? ' until ' +
 
 // ---------- a state, its outcomes, and the lines between two states ----------
 function parseKeys(text) { try { return JSON.parse(text); } catch (e) { return null; } }
+// the table the job reads from a text (the parsed table), or null: attest.loadPubTable -- the job's own path -- on each of the
+//   four readings at each instant the table's stamps name; nothing at any of them = it reads no table (every record waits)
+const KFILE = path.join(TMP, 'attest-keys.json');
+const JOBT = new Map();
+function jobTable(text) {
+  if (text == null) return null;
+  if (JOBT.has(text)) return JOBT.get(text);
+  const t = parseKeys(text);
+  let ok = !!(t && isObj(t.keys));
+  if (ok) {
+    fs.writeFileSync(KFILE, text);
+    let at; try { at = thresholds([t]); } catch (e) { at = [-FAR, FAR]; }   // (a stamp nested deep: its String() throws)
+    for (const lane of LANES) { for (const c of at) { let r; try { r = A.loadPubTable(KFILE, { channel: lane, nowMs: c }); } catch (e) { r = null; } if (r === null) { ok = false; break; } } if (!ok) break; }
+  }
+  const out = ok ? t : null;
+  JOBT.set(text, out);
+  return out;
+}
 // H = homesOf(history up to the base) (absent: no history cells). A cell of a key's home row that neither side has it in is
 //   shown "(was in this row)".
 const homePairs = (H) => { const out = []; if (H) for (const [id, rs] of H) for (const R of rs) if (claimable(R) && PRIV.has(id)) out.push(R + '\u0000' + id); return out; };
 function linesBetween(a, b, rnd, H) {
-  const ta = parseKeys(a.keys), tb = parseKeys(b.keys);
+  const ta = jobTable(a.keys), tb = jobTable(b.keys);
   const pairs = [...new Set(pairsOf(ta).concat(pairsOf(tb)).concat(homePairs(H)))];
   const cands = thresholds([ta, tb]);
   const oa = outcomes(ta, pairs, cands, rnd), ob = outcomes(tb, pairs, cands, rnd);
@@ -497,7 +518,7 @@ function judge(chain, step, label, hist, a, b, now, p) {
   // the base the key invariants start from: the base, or (it is not readable: the job holds every record) the last readable
   //   table in history -- the design's repair compares with that one, and "held" is no state to keep
   let ta = L.ta;
-  if (!(ta && isObj(ta.keys))) { for (const h of hist) { const x = parseKeys(h.keys); if (x && isObj(x.keys)) ta = x; } }
+  if (!(ta && isObj(ta.keys))) { for (const h of hist) { const x = jobTable(h.keys); if (x && isObj(x.keys)) ta = x; } }
   const K = ta && isObj(ta.keys) ? ta.keys : {}, KB = tb && isObj(tb.keys) ? tb.keys : {};
   // [3] rows and keys only come in: a base row that has a key of its own stays (a row whose name is no build number may go:
   //   nothing can fix its name; a row whose every key may leave it -- copies -- has none of its own); a key of a base row
@@ -636,7 +657,8 @@ function judge(chain, step, label, hist, a, b, now, p) {
       if (far && !named(/past its retire stamp/)) bad(where + ': [6] ' + c.R + ' ' + c.id.slice(0, 8) + ' ' + c.lane + ' is taken ' + Math.round((e2 - rt - GRACE) / DAY) + ' days past its retire stamp and grace and no !! line says so');
     }
   }
-  if (p.landed && p.trailers.length && p.r && Array.isArray(p.r.rawPaths)) {
+  // (a base that parses and that the job reads nothing from: nested deep, its raw lines are the unit tests')
+  if (p.landed && p.trailers.length && p.r && Array.isArray(p.r.rawPaths) && !(L.ta === null && parseKeys(a.keys))) {
     const want = rawLines('attest-keys.json', a.keys, b.keys).concat(rawLines('rules-cfg.json', a.rules, b.rules));
     const miss = want.filter((l) => p.r.rawPaths.indexOf(l) < 0);
     if (miss.length) bad(where + ': [6] raw changes not shown with their values: ' + J(miss).slice(0, 500));
@@ -875,7 +897,7 @@ function runChain(name, start, steps) {
     RND.now = now;
     const t = parseKeys(state.keys);
     let m;
-    try { m = s.act(isObj(t) ? clone(t) : t, state.rules, now); } catch (e) { m = null; }   // (a step that does not fit this state: n/a)
+    try { m = s.act(s.raw ? state.keys : isObj(t) ? clone(t) : t, state.rules, now); } catch (e) { m = null; }   // (a step that does not fit this state: n/a; raw: the text)
     if (!m) { out.steps.push(s.name + ':n/a'); return; }
     const next = { keys: typeof m.keys === 'string' ? m.keys : txt(m.keys), rules: m.rules };
     if (s.inject) {
@@ -1279,6 +1301,38 @@ function fixed() {
     S('only the time inside moved to the past', (t, r, now) => { t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt = nest(DEEPN, iso(now - HOUR)); return { keys: t, rules: r }; }, 'never'),
     S('way out: the same revoke written as a time', (t, r) => { t.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt = '2999-01-01T00:00:00Z'; return { keys: t, rules: r }; }, 'digest'),
   ]);
+  // a table the job itself reads nothing from: a revoke or a key nested 100000 deep (attest's reader throws on it, loadPubTable
+  //   returns nothing, every record waits). Like a table that does not parse: compared with the last one the job reads (a
+  //   repair, its line on the screen); a head it reads nothing from never lands; a code-only push does not crash. The bypass
+  //   with a real change (a new row): back to the last table the job reads is a digest; the deep value off, the row
+  //   staying, is a digest that shows the row (new against the table the job read)
+  {
+    const UNREAD = 100000;
+    const nestText = (n, inner) => '['.repeat(n) + (inner === undefined ? '' : J(inner)) + ']'.repeat(n);
+    const UNREAD_REPAIR = /^repair: base attest-keys\.json unreadable \(the job reads no table from it/;
+    const putRow = (text, R, e) => { const KK = '"keys": {'; const i = text.indexOf(KK) + KK.length; return text.slice(0, i) + '\n    "' + R + '": ' + J(e) + ',' + text.slice(i); };
+    for (const where of ['revokedAt', 'pubs']) {
+      const deepText = (t, row) => { const x = clone(t); if (where === 'revokedAt') x.keys[LIVE].pubInfo[ids(LIVE)[1]].revokedAt = '__DEEP__'; else x.keys[LIVE].pubs.push('__DEEP__'); if (row) x.keys[row.R] = row.e; return txt(x).replace('"__DEEP__"', nestText(UNREAD, where === 'revokedAt' ? '2999-01-01T00:00:00Z' : undefined)); };
+      runChain('inject-unread-' + where, { keys: base }, [
+        S('inject: a ' + (where === 'pubs' ? 'key' : 'revoke') + ' nested ' + UNREAD + ' deep (the job reads no table)', (t, r) => ({ keys: deepText(t), rules: r }), undefined, { inject: true }),
+        S('code only (the data as it is: the head is still read as no table)', (text, r) => ({ keys: text, rules: r }), 'never', { raw: true }),
+        S('a new row on top (the head still read as no table)', (text, r, now) => ({ keys: putRow(text, nextBuild(), row([newKey(), newKey()], now - HOUR, 'ea', 8)), rules: r }), 'never', { raw: true }),
+        S('back to the last table the job reads', () => ({ keys: base, rules: null }), 'digest', { raw: true, check: repairLine(UNREAD_REPAIR) }),
+      ]);
+      const NR = nextBuild(), e = row([newKey(), newKey()], T0, 'ea', 8);
+      runChain('inject-unread-' + where + '-with-row-back', { keys: base }, [
+        S('inject: nested ' + UNREAD + ' deep and a new row, in one commit', (t, r) => ({ keys: deepText(t, { R: NR, e }), rules: r }), undefined, { inject: true }),
+        S('code only', (text, r) => ({ keys: text, rules: r }), 'never', { raw: true }),
+        S('back to the last table the job reads (the new row was never in a table it read)', () => ({ keys: base, rules: null }), 'digest', { raw: true, check: repairLine(UNREAD_REPAIR) }),
+      ]);
+      const NR2 = nextBuild(), e2 = row([newKey(), newKey()], T0, 'ea', 8);
+      runChain('inject-unread-' + where + '-with-row-off', { keys: base }, [
+        S('inject: nested ' + UNREAD + ' deep and a new row, in one commit', (t, r) => ({ keys: deepText(t, { R: NR2, e: e2 }), rules: r }), undefined, { inject: true }),
+        S('the deep value off, the new row staying', () => { const x = clone(base); x.keys[NR2] = e2; return { keys: x, rules: null }; }, 'digest',
+          { raw: true, check: (r) => repairLine(UNREAD_REPAIR)(r) || (Array.isArray(r.effects) && r.effects.some((l) => l.indexOf('key ' + NR2 + ' ') === 0) ? null : 'the new row ' + NR2 + ' is not on the screen: ' + J(r.effects || []).slice(0, 300)) }),
+      ]);
+    }
+  }
   // a row name no record can carry (past 32 bits, a leading 0): the self-check refuses it; one that came in past the check is
   //   no successor for a routine stamp, and it may go (a repair)
   const BIG = '9999999999';
