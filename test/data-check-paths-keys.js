@@ -1,6 +1,7 @@
 'use strict';
 // O1247 (2026-12-09, v7; coordinator 11:50 two-2 and two-3): the full-path scan of tools/data-check.js -- the key table: a
-//   pubInfo entry, a key's fields (ch, elp, retiredAt, keepUntil, revokedAt), the dev row (the row, its pubs, a pubs entry, sealed).
+//   pubInfo entry, a key's fields (ch, elp, retiredAt, keepUntil, revokedAt), the dev row (the row, its pubs, a pubs entry, sealed),
+//   and (review 7) a live key's revokedAt / retiredAt written as 7.
 //   The holds and the whitelists: test/lib/data-check-paths.js. Then mutations of the tool: each reader the "can the job use
 //   it" walk asks, and each catch of a job's function, taken out -> the matching path throws ("could not check": exit 2).
 const fs = require('fs'), path = require('path'), os = require('os');
@@ -18,7 +19,7 @@ console.log('-- the key table: a key\'s fields, the dev row --');
 const t0 = Date.now();
 const cases = S.scan(ROOT, DC, 'keys', TMPROOT);
 const j = S.judge('keys', cases);
-T('the key table, a key\'s fields and the dev row: ' + cases.length + ' cases x 5 pushes (' + ((Date.now() - t0) / 1000).toFixed(0) + ' s): no throw; the head never; back to the good file a digest or routine (whitelisted: ' + j.met.length + ')', cases.length === 10 * S.SHAPES.length && j.fails.length === 0, J(j.fails));
+T('the key table, a key\'s fields and the dev row: ' + cases.length + ' cases x 5 pushes (' + ((Date.now() - t0) / 1000).toFixed(0) + ' s): no throw; the head never; back to the good file a digest or routine (whitelisted: ' + j.met.length + ')', cases.length === 10 * S.SHAPES.length + 2 && j.fails.length === 0, J(j.fails));
 T('no whitelist entry stays for a case gone', j.stale.length === 0, J(j.stale));
 
 console.log('-- mutations: a reader of the walk, a catch, taken out --');

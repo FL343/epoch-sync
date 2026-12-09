@@ -9,7 +9,12 @@
 //   - the head is never (refused, or the self-check fails) -- unless the value is one the job and the real tools take as it
 //     is (a whitelist, each with its reason);
 //   - back to the good file is a digest or routine -- unless what the job took leaves that way (a whitelist, each with its
-//     reason and its way out, which is pushed too and must land: routine or a digest).
+//     reason and its way out, which is pushed too and must land: routine or a digest);
+//   - the three pushes beside the change have the tier the rule gives (review 7): a base the job cannot use at every point
+//     -> never; else routine, but the stamp of the previous row is a digest when the live row is no clean successor (the
+//     row, its pubs, sealed or pubInfo broken, or a key of it out of service); the remote numbers group -> routine (its
+//     finding a preexisting note).
+//   Two cells beyond the six shapes (review 7): a live key's revokedAt / retiredAt written as 7.
 //   The paths: every path the live table has had on main (all 96 versions, 12-09: the whole file, v, keys, a build row and
 //   its pubs / a pubs entry / sealed / at / pubInfo / a pubInfo entry / ch / elp / retiredAt / keepUntil / revokedAt, the
 //   dev row and its pubs / a pubs entry / sealed), and every path tools/rules-cfg.js writes (rev, vals, a number, log, a
@@ -48,7 +53,10 @@ function kit(ROOT) {
     rules: [['rev', ['rev']], ['vals', ['vals']], ['a number in vals', ['vals', K0]], ['log', ['log']], ['a log entry', ['log', 0]],
       ['a log entry\'s rev', ['log', 0, 'rev']], ['a log entry\'s vals', ['log', 0, 'vals']], ['a log entry\'s until', ['log', 0, 'until']]],
   };
-  return { PP, RC, V, table, rules, PATHS };
+  // cells beyond the six shapes: a live key's revoke / retire stamp written as 7 (the job reads 7 as a time: the live row
+  //   then has a key out of service, so it is no clean successor for the stamp of the previous row)
+  const EXTRA = { keys: [['a live key\'s revokedAt', ['keys', LIVE, 'pubInfo', hx('d'), 'revokedAt'], ['a number'], true], ['a live key\'s retiredAt', ['keys', LIVE, 'pubInfo', hx('d'), 'retiredAt'], ['a number'], true]] };
+  return { PP, RC, V, table, rules, PATHS, EXTRA };
 }
 const nest = (n, v) => '['.repeat(n) + J(v) + ']'.repeat(n);
 const SHAPES = [['250 deep', (v) => nest(250, v)], ['100000 deep', (v) => nest(100000, v)], ['a one-entry list', (v) => J([v])], ['a number', () => '7'], ['an object', (v) => J({ x: v })], ['null', () => 'null']];
@@ -56,7 +64,11 @@ const get = (o, ks) => ks.reduce((x, k) => x[k], o);
 const textWith = (obj, ks, shape) => { if (!ks.length) return shape(obj) + '\n'; const good = get(obj, ks); get(obj, ks.slice(0, -1))[ks[ks.length - 1]] = '__MARK__'; return (J(obj, null, 2) + '\n').replace('"__MARK__"', shape(good)); };
 const env = Object.assign({}, process.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' });
 // group: 'rows' | 'keys' | 'rules'; DC: the tool module; only: [[label, shape]] (a subset: the in-file mutations) ->
-//   [{ label, shape, out: { code, newRow, stamp, back, head } (each a tier, or 'THREW ...'), errors: { back, head } }]
+//   [{ label, shape, out: { code, newRow, stamp, back, head } (each a tier, or 'THREW ...'), errors: { back, head }, usable, liveBroken }]
+//   usable: the job can use the base at every point (tools/data-check.js jobReadFails is null) -- the remote numbers group:
+//   always (its key table is the good one); liveBroken: the live row is no sound row (the row itself, its pubs, sealed or
+//   pubInfo broken) -- the stamp of the previous row has no successor; one entry, its at or a key's field broken leaves it
+//   a successor (it keeps a key the job uses)
 function scan(ROOT, DC, group, tmp, only) {
   const K = kit(ROOT);
   const file = group === 'rules' ? 'rules' : 'keys';
@@ -64,7 +76,11 @@ function scan(ROOT, DC, group, tmp, only) {
   const run = (d, b, h) => { try { const r = DC.check({ root: d, code: ROOT, base: b, head: h, now: NOW }); return { tier: r.errors.length && !(r.tier === 'digest' && r.errors.length === 1 && r.needs.length) ? 'never' : r.tier, errors: r.errors }; } catch (e) { return { tier: 'THREW ' + String(e && e.message).split('\n')[0].slice(0, 60), errors: [] }; } };
   const newRowObj = { pubs: [hx('7'), hx('8')], sealed: true, at: iso(NOW - HOUR), pubInfo: { [hx('7')]: { ch: 'ea', elp: K.V }, [hx('8')]: { ch: 'ea', elp: K.V } } };
   const out = [];
-  for (const [label, ks] of K.PATHS[group]) for (const [sname, shape] of SHAPES) {
+  const A = require(path.join(ROOT, 'attest.js'));
+  const cells = [];
+  for (const [label, ks] of K.PATHS[group]) for (const [sname, shape] of SHAPES) cells.push([label, ks, sname, shape, false]);
+  for (const [label, ks, names, keyOut] of (K.EXTRA[group] || [])) for (const [sname, shape] of SHAPES.filter(([n]) => names.indexOf(n) >= 0)) cells.push([label, ks, sname, shape, keyOut]);
+  for (const [label, ks, sname, shape, keyOut] of cells) {
     if (only && !only.some(([l, s]) => l === label && s === sname)) continue;
     const d = fs.mkdtempSync(path.join(tmp, 'p-'));
     const git = (a) => cp.execFileSync('git', ['-C', d].concat(a), { env, encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -98,7 +114,8 @@ function scan(ROOT, DC, group, tmp, only) {
     // a whitelisted "back is never": its way out, pushed from the same base
     const wl = BACK_NEVER_OK[file + '/' + label + '/' + sname];
     if (wl) { git(['reset', '-q', '--hard', c1]); o.exit = run(d, c1, put(wl.exit(K), 'the way out')); }
-    out.push({ label, shape: sname, out: Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.tier])), errors: { back: o.back.errors || [], head: o.head.errors || [] } });
+    const usable = file === 'rules' || DC.jobReadFails({ A, code: ROOT, tmp: d }, badText, NOW) === null;
+    out.push({ label, shape: sname, out: Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.tier])), errors: { back: o.back.errors || [], head: o.head.errors || [] }, usable, liveBroken: keyOut || (file === 'keys' && ks[1] === LIVE && (ks.length === 2 || (ks.length === 3 && ['pubs', 'sealed', 'pubInfo'].indexOf(ks[2]) >= 0))) });
     fs.rmSync(d, { recursive: true, force: true });
   }
   return out;
@@ -109,8 +126,10 @@ const HEAD_OK = {
 };
 //   (each with its way out, pushed from the same base: it must be routine or a digest -- no dead end)
 const BACK_NEVER_OK = {
-  'keys/revokedAt/a number': { why: 'the job reads 7 as a time (attest isoMs: Date.parse(String(7)) -- midnight of 2001-07-01 in the machine\'s time zone, in force long ago): going back to the later revoke moves a revoke in force later -- a revoke in force only ever moves earlier. The way out writes a time no later than 7 read in any time zone (2001-06-30T00:00:00.000Z)',
+  'keys/revokedAt/a number': { why: 'the job reads 7 as a time (attest isoMs: Date.parse(String(7)) -- midnight of 2001-07-01 in UTC, the zone the job and the tool read in; in force long ago): going back to the later revoke moves a revoke in force later -- a revoke in force only ever moves earlier. The way out writes an earlier time (2001-06-30T00:00:00.000Z)',
     exit: (K) => { const t = K.table(); t.keys['2026100101'].pubInfo[hx('a')].revokedAt = '2001-06-30T00:00:00.000Z'; return { 'attest-keys.json': J(t, null, 2) + '\n' }; } },
+  'keys/a live key\'s revokedAt/a number': { why: 'as the revokedAt above, on a key of the live row: 7 is midnight of 2001-07-01 in UTC, a revoke in force; going back to no revoke takes it off -- a revoke in force only ever moves earlier. The way out writes an earlier time (2001-06-30T00:00:00.000Z)',
+    exit: (K) => { const t = K.table(); t.keys[LIVE].pubInfo[hx('d')].revokedAt = '2001-06-30T00:00:00.000Z'; return { 'attest-keys.json': J(t, null, 2) + '\n' }; } },
   'rules/rev/a number': { why: 'revision 7 is a revision the job takes: going back to revision 2 takes it down -- a revision only goes up (settled couch matches carry it). The way out is revision 8 with the good numbers and revision 7 in front of the log, as tools/rules-cfg.js writes a next revision (written by hand: its next writes nothing when no number changes)',
     exit: (K) => { const r = K.rules(); return { 'rules-cfg.json': K.RC.render({ rev: 8, vals: r.vals }, [{ rev: 7, vals: r.vals, until: iso(NOW - HOUR) }].concat(r.log)) }; } },
 };
@@ -123,6 +142,10 @@ function judge(group, cases) {
     for (const [k, t] of Object.entries(c.out)) if (/^THREW/.test(t)) fails.push(id + ': ' + k + ' ' + t);
     if (c.out.head === 'routine' || c.out.head === 'digest') { if (HEAD_OK[id]) met.add(id); else fails.push(id + ': as the head ' + c.out.head + ' (only "never" for a broken shape)'); }
     if (BACK_NEVER_OK[id] && c.out.exit !== 'routine' && c.out.exit !== 'digest') fails.push(id + ': its way out is ' + c.out.exit + ' (a dead end: a whitelisted "back is never" needs a way out that lands)');
+    // (the three pushes beside the change: a base the job cannot use at every point -> never; else routine, but a stamp whose
+    //   successor row is the broken one -> a digest; the remote numbers file broken -> routine, its finding a preexisting note)
+    const want = file === 'rules' ? { code: 'routine', newRow: 'routine', stamp: 'routine' } : !c.usable ? { code: 'never', newRow: 'never', stamp: 'never' } : { code: 'routine', newRow: 'routine', stamp: c.liveBroken ? 'digest' : 'routine' };
+    for (const k of ['code', 'newRow', 'stamp']) if (c.out[k] !== 'n/a' && c.out[k] !== want[k]) fails.push(id + ': ' + k + ' ' + c.out[k] + ', expected ' + want[k]);
     if (c.out.back === 'never') { if (BACK_NEVER_OK[id]) met.add(id); else fails.push(id + ': back to the good file never -- ' + c.errors.back.filter((e) => !/^No trailer/.test(e)).slice(0, 2).join(' | ').slice(0, 200)); }
   }
   const stale = Object.keys(HEAD_OK).concat(Object.keys(BACK_NEVER_OK)).filter((id) => id.startsWith(file + '/') && !met.has(id) && cases.some((c) => id === file + '/' + c.label + '/' + c.shape));

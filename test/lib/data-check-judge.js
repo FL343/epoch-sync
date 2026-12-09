@@ -1464,6 +1464,15 @@ function random() {
       return any ? cur : null;
     }, parts: midK ? [(t, r, now) => ((isObj(t) && isObj(t.keys) && ACT[midK](t, r, now)) || { keys: isObj(t) ? t : String(t), rules: r })] : undefined });
   }
+  // (at least one change past the check in every chain: some seeds draw none in 40 pushes -- seed 3 -- and the coverage check
+  //   below would be red for the seed, not for the tool; review 7. Drawn only when none was, so a seed that drew one keeps
+  //   its chain as it was)
+  if (N_RANDOM > 0 && !steps.some((s) => s.inject)) {
+    const k = RND.pick(NEVER.concat(['drop-row', 'unstamp']));
+    steps.splice(4 + RND.int(0, Math.max(0, steps.length - 4)), 0,
+      { name: 'inject ' + k + ' (none drawn: one put in)', act: (t, r, now) => (isObj(t) ? ACT[k](t, r, now) : null), inject: true },
+      { name: 'new-row after an injection', act: (t, r, now) => (isObj(t) && isObj(t.keys) ? ACT['new-row'](t, r, now, 'ea') : null), expect: 'routine' });
+  }
   const out = runChain('random', { keys: liveLike() }, steps);
   if (!out) return;
   console.log('  random chain: tiers ' + J(out.tiers) + ' · routine shapes ' + J(out.shapes));
