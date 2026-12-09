@@ -511,6 +511,11 @@ function rulesAbs(r) {
   const written = rawLog(r).map((x) => (isObj(x) ? x.rev : x));
   if (new Set(written).size !== written.length) out.push('rules-cfg.json: the log has a revision twice (' + written.filter((x, i) => written.indexOf(x) !== i).map((x) => J(x)).join(', ') + ')');
   if (isObj(r.raw) && r.raw.log !== undefined && !Array.isArray(r.raw.log)) out.push('rules-cfg.json: log is not a list');
+  // (a log entry's until is a string: tools/rules-cfg.js read() makes one of anything else -- String() of a list, a number,
+  //   an object; null it drops -- and its next set writes that back, so the entry would change under a routine set;
+  //   test/data-check-types.js holds every field of a log entry to "named, or left as it was by the real tool")
+  const untilOdd = rawLog(r).filter((x) => isObj(x) && x.until !== undefined && typeof x.until !== 'string');
+  if (untilOdd.length) out.push('rules-cfg.json: the log has ' + untilOdd.length + ' entr' + (untilOdd.length === 1 ? 'y' : 'ies') + ' whose until is not a string (tools/rules-cfg.js writes it back as one)');
   if (rawLog(r).length !== r.log.length) out.push('rules-cfg.json: the log has ' + (rawLog(r).length - r.log.length) + ' entr' + (rawLog(r).length - r.log.length === 1 ? 'y' : 'ies') + ' the reader cannot read (tools/rules-cfg.js read() drops them)');
   return out;
 }
