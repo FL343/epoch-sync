@@ -38,8 +38,8 @@
 //   [15] a key named by two lists run together (q413 + o1257 in one call): planned once (under the first list), reopened once,
 //       its flag taken once; two lists naming segments of one run: one run, each segment once; mutants: no closing once-filter
 //       in planKeys / the run walk not recognising a segment another list named -> red
-//   [16] Q425's late mark (run.lw, written when a later segment starts waiting) is not a chain move: neither in the run walk nor
-//       at a key's close; mutants -> red
+//   [16] Q425's late mark (run.lw, written when a later segment starts waiting) is not a chain move: neither in the run walk, nor
+//       at a key's close, nor when a later segment closes; mutants -> red
 // State isolation is structural (every *_FILE var redirected, cwd = temp dir), like test/couch-casual-settle.js (harness
 //   copied from it); every temp file is under os.tmpdir().
 const { spawnSync } = require('child_process');
@@ -1103,7 +1103,7 @@ function dupChecks(TT, tag) {
 //   change; its start entry names the owner) + commit 9: a solo key of another run refused in the same commit that marked that
 //   run's lw. Both runs reopen (the waiting segment joins its run, kind 'unblocked'); mutants: the run walk / the close check
 //   comparing the whole run object -> red
-const PD = 'dddddddddddddddd', SD = '105_603_7', W8 = '104_601_7', RKD = PD + '|0|603';
+const PD = 'dddddddddddddddd', SD = '105_603_7', W8 = '104_601_7', SL = '110_601_7', RKD = PD + '|0|603';
 function lwRepo(tag) {
   const H = histRepo('lw-' + tag);
   const rd = (f) => JSON.parse(fs.readFileSync(path.join(H.dir, f), 'utf8'));
@@ -1118,6 +1118,8 @@ function lwRepo(tag) {
   };
   commitAt(8, (s, p, st) => { s.runs[RKA].lw = 30; s.wait[W8] = { t0: T0 + 8 * 600000 }; st[W8] = { t0: T0 + 8 * 600000 - 1000, mt: 7, roster: { 0: PA }, settled: [] }; s.runs[RKD] = { max: 10, t: T0 }; });
   commitAt(9, (s, p) => { s.runs[RKD].lw = 5; p.push(SD); s.done[SD] = ['k1', 9, PD]; });
+  // 10: a later segment of S1's run closed (refused) in the commit that also raised its run's late mark
+  commitAt(10, (s, p) => { s.runs[RKA].lw = 35; p.push(SL); s.done[SL] = ['k1', 10, PA]; });
   return H;
 }
 function lwChecks(TT, tag) {
@@ -1125,7 +1127,8 @@ function lwChecks(TT, tag) {
   const plan = TT.planKeys(G, 'HEAD', ['s'], { lists: { s: { lane: 'solo', keys: { [S1]: null, [SD]: null } } } });
   const st = Object.fromEntries(plan.keys.map((k) => [k.m, k.status])), w8 = plan.keys.find((k) => k.m === W8), rA = plan.runs.find((r) => r.rk === RKA), rD = plan.runs.find((r) => r.rk === RKD);
   return { walk: st[S1] === 'ok' && st[S2] === 'ok' && !!w8 && w8.kind === 'unblocked' && w8.status === 'ok' && !!rA && rA.status === 'ok',
-    close: st[SD] === 'ok' && !!rD && rD.status === 'ok', detail: JSON.stringify({ keys: plan.keys.map((k) => [k.m, k.status, k.kind || '', k.why || '']), runs: plan.runs }) };
+    close: st[SD] === 'ok' && !!rD && rD.status === 'ok', later: st[SL] === 'ok' && !!rA && rA.keys.includes(SL),
+    detail: JSON.stringify({ keys: plan.keys.map((k) => [k.m, k.status, k.kind || '', k.why || '']), runs: plan.runs }) };
 }
 {
   const L16 = lwChecks(R, 'fix');
@@ -1135,6 +1138,9 @@ function lwChecks(TT, tag) {
   if (M16a) { const m = lwChecks(M16a, 'm-lw-walk'); T('[16] mutant: the run walk compares the whole run object -> [16] goes red (the run held on the late mark)', !m.walk && m.close, m.detail); }
   const M16b = mutantTool('lw-close', "      if (!sameChain((st0.runs || {})[rk], (st.runs || {})[rk])) {", "      if (!same((st0.runs || {})[rk], (st.runs || {})[rk])) {");
   if (M16b) { const m = lwChecks(M16b, 'm-lw-close'); T('[16] mutant: the close check compares the whole run object -> [16] goes red (the key held as a settle)', m.walk && !m.close, m.detail); }
+  T('[16] a later segment closed in the commit that also raised its run\'s late mark: found with its run', L16.later, L16.detail);
+  const M16c = mutantTool('lw-later', "            if (!rC[g.rk] || !sameChain(rP[g.rk], rC[g.rk])) continue;", "            if (!rC[g.rk] || !same(rP[g.rk], rC[g.rk])) continue;");
+  if (M16c) { const m = lwChecks(M16c, 'm-lw-later'); T('[16] mutant: the later-segment check compares the whole run object -> [16] goes red (that segment left closed, a hole in the run)', !m.later, m.detail); }
 }
 
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {}

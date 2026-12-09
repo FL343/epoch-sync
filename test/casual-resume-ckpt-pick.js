@@ -23,6 +23,8 @@
 //   [5] main(): a resume two picks short -> still perk REJECT (perk_chain: prefix) + flagged
 //   [1] / [2] also: the 12-09 contract-slot case (signed couch casual run, S 3, a 6 before the checkpoint): the checkpoint pick missing
 //       settles; another signing record or a changed earlier pick stays rejected; mutation: a signed run never freed -> red
+//   [7] main(): the resume below the old line's head (12-09): the resumed line's segment ending at the head is refused chain-back
+//       (nothing paid, nobody flagged), the one starting at the head settles
 //   [6] mutations (each must turn this file red): the exception not called / the free pick moved one further back / the draw-level
 //       check dropped / the signing rule dropped (= compared at the cut one short) / the casual-only gate dropped (competitive let in)
 // Usage: node test/casual-resume-ckpt-pick.js [<epoch-sync root>] [--no-mut]   (root defaults to this checkout; --no-mut = the mutation
@@ -393,6 +395,30 @@ function scenarios(tree, only) {
     if (!brk(rs, 2, '[5]')) {
       T('[5] a resume at 20 with only the first 2 of the run\'s 4 picks -> perk REJECT (perk_chain: prefix), not settled', /perk REJECT \(perk_chain: prefix\)/.test(linesOf(rs[1], m)) && !/solo settle /.test(linesOf(rs[1], m)), linesOf(rs[1], m));
       T('[5] ... and flagged as before', flaggedOf(rs[1], S) === 1 && trustFl(rs[1], S) === 1, 'f=' + flaggedOf(rs[1], S) + ' fl=' + trustFl(rs[1], S));
+    }
+  }
+  // ---- [7] the resume is below the old line's head (43613f39's shape, 12-09): the old line went to 25, the resume at 15 settles, the
+  //   resumed line's 20 -> 25 ends at the head -> chain-back (a replay: nothing paid, nobody flagged, processed), its 25 -> 30 settles.
+  //   The head never comes down (soloAdvance only raises run.max) -- what the reconcile does after any casual resume; the one-shot
+  //   re-settlement's dry run sees the same, so its apply must not hold such a run for the chain-back (tools/resettle-once.js [17])
+  if (!only || only === 7) {
+    const S = SID(12577), RS = 125770, SEA = 0;
+    const dead = grow([], 5, SEA, RS, 1, CAS, [1, 2, 3]);   // the old line: cards at 5, 10, 15, 20, 25, FINAL at 25
+    const pd = packed(dead), pr = packed(dead.slice(0, 2));
+    const key = v.soloRunKey(v.pid(S), SEA, RS);
+    const seed = { SOLO_FILE: { runs: { [key]: { max: 25, ms: 0, saves: {}, t: Date.now(), seg0: 1, final: 1, k: 1, pk: { lo: pd.lo, hi: pd.hi } } }, wait: {}, ms: {} } };
+    const segR = soloRec(S, 'o1257-below-r0', RS, { sd: 15, ed: 20, flags: CAS | RES, build: replayBuild(dead.slice(0, 2), SEA, RS, 1, CAS, 20), lo: pr.lo, hi: pr.hi, tag: 0x125a, score: 3000 });
+    const segB = soloRec(S, 'o1257-below-r1', RS, { sd: 20, ed: 25, flags: CAS, build: replayBuild(dead.slice(0, 2), SEA, RS, 1, CAS, 25), lo: pr.lo, hi: pr.hi, score: 3500 });
+    const segN = soloRec(S, 'o1257-below-r2', RS, { sd: 25, ed: 30, flags: CAS | FIN, build: replayBuild(dead.slice(0, 2), SEA, RS, 1, CAS, 30), lo: pr.lo, hi: pr.hi, score: 4000 });
+    const mR = keyOf(segR), mB = keyOf(segB), mN = keyOf(segN);
+    const stR = { sid: S, d: start7(segR[3], S, RS) }, stB = { sid: S, d: start7(segB[3], S, RS), shard: 3 }, stN = { sid: S, d: start7(segN[3], S, RS), shard: 5 };
+    const r0 = [stR], r1 = [stR, { sid: S, d: segR, shard: 1 }, stB], r2 = r1.concat([{ sid: S, d: segB, shard: 4 }, stN]), r3 = r2.concat([{ sid: S, d: segN, shard: 6 }]);
+    const rs = timeline(tree, [[0, r0], [2 * HOUR, r1], [2 * HOUR, r2], [2 * HOUR, r3]], seed);
+    if (!brk(rs, 4, '[7]')) {
+      T('[7] the casual resume at 15 below the old head 25 settles (revived)', /solo settle .* casual depth 15->20 .*revived by a casual token resume/.test(rs[1].out) && procHas(rs[1], mR), linesOf(rs[1], mR));
+      T('[7] the resumed line\'s 20 -> 25 (ends at the head) is refused chain-back and processed', /chain REJECT \(chain-back\) depth 20->25/.test(linesOf(rs[2], mB)) && procHas(rs[2], mB), linesOf(rs[2], mB));
+      T('[7] its 25 -> 30 (starts at the head) settles', /solo settle .* casual depth 25->30/.test(rs[3].out) && procHas(rs[3], mN) && !/REJECT/.test(linesOf(rs[3], mN)), linesOf(rs[3], mN));
+      T('[7] nobody flagged (the chain-back is a replay, not a forgery)', flaggedOf(rs[3], S) === 0 && trustFl(rs[3], S) === 0, 'f=' + flaggedOf(rs[3], S) + ' fl=' + trustFl(rs[3], S));
     }
   }
 }
