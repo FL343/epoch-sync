@@ -54,9 +54,12 @@
 //     The repairs (never routine; their cells are not "a new rejection"): a row the base's reader cannot use as a row (not
 //     an object, no list of keys, no key it can read) or whose name no edit can fix goes; a key leaves a row that is not its
 //     home (a copy, or a row it was moved to past the check) while the head has it in a home -- a row of such copies goes;
-//     the dev key or an all-0 / all-f key leaves a build row; a base the reader cannot read is compared with the last one
-//     it can. A base the job reads, however deep it is nested, is compared as it is (the job settles by it): a top that
-//     fails the self-check and changes gets its repair line, as a row does.
+//     the dev key or an all-0 / all-f key leaves a build row; a base the job reads no table from (not JSON, no keys
+//     object, or attest.loadPubTable -- the job's own path -- giving nothing on one of the four readings at one of the
+//     table's instants: a stamp or a key nested some thousands deep makes its reader throw) is compared with the last
+//     version in history the job reads; a head it reads no table from is refused. A base the job reads, however deep it is
+//     nested, is compared as it is (the job settles by it): a top that fails the self-check and changes gets its repair
+//     line, as a row does.
 //   routine (no trailer) -- every changed row has exactly ONE of these shapes (the same shape on several of its keys is
 //     fine), the remote numbers file is the base's byte for byte, nothing outside the rows changed, AND the outcomes of each
 //     changed row are EXACTLY those of the base with only that change (the second lock: the reference built from the
@@ -91,7 +94,8 @@
 // Exit: 0 good · 1 the data is not pushed / not kept as is · 2 could not check (usage, an unknown rev, a shallow clone, a
 //   blob of the history that cannot be read, a reader that crashed). Never 0 for "could not check". A file that parses,
 //   however deep it is nested, is checked (no recursion past a depth: the scan steps over, JSON text falls back to a
-//   stack of its own, rawLines stops at 64) -- test/data-check-deep.js holds it at 250 and 100000 levels.
+//   stack of its own, rawLines stops at 64; one the job's reader throws on is read as no table) -- test/data-check-deep.js
+//   holds it at 250 and 100000 levels.
 // ============================================================
 const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process'), crypto = require('crypto');
 
@@ -262,6 +266,7 @@ function keysAbs(j, ctx) {
     if (info !== undefined && !isObj(info)) { at(R, 'pubInfo is not an object'); continue; }
     for (const p of Object.keys(info || {})) if (e.pubs.indexOf(p) < 0) at(R, 'pubInfo for a key not in pubs: ' + short(p));
     for (const p of e.pubs) {
+      if (typeof p !== 'string') continue;   // (named above; a list nested deep throws as a property name)
       const i = (info || {})[p], kp = 'key ' + short(p) + ': ';
       if (i !== undefined && !isObj(i)) { at(R, kp + 'pubInfo entry is not an object'); continue; }
       for (const f of Object.keys(i || {})) if (INFO_FIELDS.indexOf(f) < 0) at(R, kp + 'unknown field "' + f + '"');
@@ -299,7 +304,7 @@ function keysNotes(j) {
   for (const R of Object.keys(K).filter(buildName).sort()) {
     const e = K[R];
     if (!isObj(e) || !e.sealed || !Array.isArray(e.pubs)) continue;
-    const vers = e.pubs.map((p) => ((e.pubInfo || {})[p] || {})).filter((i) => i.ch === 'ea').map((i) => (Number.isInteger(i.elp) ? i.elp : 6));
+    const vers = e.pubs.filter((p) => typeof p === 'string').map((p) => ((e.pubInfo || {})[p] || {})).filter((i) => i.ch === 'ea').map((i) => (Number.isInteger(i.elp) ? i.elp : 6));
     if (!vers.length) continue;
     const lo = Math.min(...vers);
     if (lo < best) out.push('attest-keys.json ' + R + ': elp ' + lo + ' is below elp ' + best + ' of the smaller build ' + bestRow + ' (fine for a hotfix cut from an older release line; otherwise check the label)');
@@ -321,7 +326,7 @@ function identOf(raw) {
   return id;
 }
 // a pubInfo entry (none: {})
-const infOf = (e, p) => (isObj(e) && isObj(e.pubInfo) && isObj(e.pubInfo[p]) ? e.pubInfo[p] : {});
+const infOf = (e, p) => (typeof p === 'string' && isObj(e) && isObj(e.pubInfo) && isObj(e.pubInfo[p]) ? e.pubInfo[p] : {});
 // the highest elp of a sealed build row's ea key (null: none)
 function elpHigh(K) {
   let hi = null;
@@ -365,6 +370,35 @@ function rowThresholds(A, ents) {
   return [...out].filter((x) => x >= -FAR && x <= FAR).sort((a, b) => a - b);
 }
 const identsOf = (e) => (isObj(e) && Array.isArray(e.pubs) ? e.pubs.map(identOf).filter(Boolean) : []);
+// does the job read this key table? attest.loadPubTable -- the job's own path: JSON.parse, the keys object, applyKeyPolicy,
+//   null on anything that throws -- with the reader of the tree pushed, on each of the four readings at each instant the
+//   table's stamps name and at the push. Nothing at one of them (not JSON, no keys object, a reader that throws: a stamp or a
+//   key nested some thousands deep, whose String() overflows the stack) = the job reads no table there, every record waits.
+//   -> null (it reads it) | why
+const JOB_READS = new Map();   // (reader, push instant, text) -> null | why
+function jobReadFails(ctx, text, now) {
+  const ck = ctx.code + '\u0000' + now + '\u0000' + text;
+  if (JOB_READS.has(ck)) return JOB_READS.get(ck);
+  let why = null, j = null;
+  try { j = JSON.parse(text); } catch (e) { why = 'not JSON'; }
+  if (!why && !(isObj(j) && isObj(j.keys))) why = 'no keys object';
+  if (!why) {
+    if (!ctx.tmp) ctx.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-'));
+    const file = path.join(ctx.tmp, KEYS_FILE);
+    fs.writeFileSync(file, text);
+    const at = [...new Set(rowThresholds(ctx.A, Object.values(j.keys)).concat([now]))].sort((x, y) => x - y);
+    for (const lane of LANES) {
+      for (const t of at) {
+        let r;
+        try { r = ctx.A.loadPubTable(file, { channel: lane, nowMs: t }); } catch (e) { r = null; }
+        if (r === null || r === undefined) { why = 'the job reads no table from it: loadPubTable gives nothing on the ' + laneName(lane) + ' reading' + (Math.abs(t) >= FAR ? '' : ' at ' + new Date(t).toISOString()); break; }
+      }
+      if (why) break;
+    }
+  }
+  JOB_READS.set(ck, why);
+  return why;
+}
 // row R: base entry a, head entry b (undefined = no row), hist = the identities whose home is R (memory: a row dropped and
 //   registered again under its name must not reject the records of the keys it had) -> [{ R, id, lane, before: segs,
 //   after: segs, was }] for every key of either side, of the row's history (was: in neither side) and the row's other keys
@@ -587,7 +621,7 @@ function loadReaders(code) {
 //      another of its homes was a copy taken out, and stops being one) }
 // (--full-history: a merge's side is history too, git's default simplification could drop it; --topo-order: a commit comes
 //   after its children whatever its date, so "first appears" is read in the order the history was made)
-function memory(root, base, ctx, bs) {
+function memory(root, base, ctx, bs, now) {
   const mem = { stamped: new Map(), ids: new Set(), rows: new Set(), revLast: new Map(), lastGood: {}, versions: 0, homes: new Map() };
   const git = gitIn(root);
   if (String(git(['rev-parse', '--is-shallow-repository'])).trim() === 'true') throw new Error('a shallow clone: the history (the memory) is not all there');
@@ -631,7 +665,7 @@ function memory(root, base, ctx, bs) {
       let j = null;
       try { j = JSON.parse(text); } catch (e) { j = null; }
       if (!isObj(j) || !isObj(j.keys)) continue;
-      if (!mem.lastGood[KEYS_FILE]) mem.lastGood[KEYS_FILE] = { text, blob: v.blob };
+      if (!mem.lastGood[KEYS_FILE] && jobReadFails(ctx, text, Number.isFinite(now) ? now : Date.now()) === null) mem.lastGood[KEYS_FILE] = { text, blob: v.blob };
       for (const R of Object.keys(j.keys)) {
         mem.rows.add(R);
         const e = j.keys[R];
@@ -721,6 +755,8 @@ function run(ctx, root, opts, now) {
   let jh = null, parsed = false;   // (parsed, not jh: a table written as null / false / 0 parses and is checked)
   if (kh == null) never('attest-keys.json: missing');
   else { try { jh = JSON.parse(kh); parsed = true; } catch (e) { never('attest-keys.json: not JSON (' + e.message + ') -- every signed record would wait'); } }
+  const headWhy = parsed && isObj(jh) && isObj(jh.keys) ? jobReadFails(ctx, kh, now) : null;
+  if (headWhy) never('attest-keys.json: ' + headWhy + ' -- every signed record would wait');
   const headFind = parsed ? dupFindings(kh).concat(keysAbs(jh, ctx)) : [];
   if (parsed) notes.push(...keysNotes(jh));
   const rb = rulesEff(rh, ctx);
@@ -732,7 +768,7 @@ function run(ctx, root, opts, now) {
     res.tier = errors.length ? 'never' : 'self-check';
     return res;
   }
-  const mem = memory(root, base, ctx, B);
+  const mem = memory(root, base, ctx, B, now);
   // the keys whose home is a row (memory): the row's cells include them, in neither side as they may be
   const rowHomes = new Map();
   for (const [id, rs] of mem.homes) for (const R of rs) { if (!rowHomes.has(R)) rowHomes.set(R, []); rowHomes.get(R).push(id); }
@@ -742,9 +778,9 @@ function run(ctx, root, opts, now) {
   let ja = null;
   if (kbText == null) { ja = { v: 1, keys: {} }; notes.push('attest-keys.json: not in the base -- every row is new'); }
   else {
-    let j = null, why = null;
-    try { j = JSON.parse(kbText); } catch (e) { why = 'not JSON'; }
-    if (!why && !(isObj(j) && isObj(j.keys))) why = 'no keys object';
+    let j = null;
+    const why = jobReadFails(ctx, kbText, now);   // (not JSON / no keys object / the job reads no table from it)
+    if (!why) j = JSON.parse(kbText);
     if (why) {
       const g = mem.lastGood[KEYS_FILE];
       ja = g ? JSON.parse(g.text) : { v: 1, keys: {} };
@@ -857,7 +893,7 @@ function run(ctx, root, opts, now) {
   }
   // ---- outcomes of the changed rows ----
   const cells = [];
-  for (const R of changed) if (claimable(R)) cells.push(...rowCells(A, R, KA[R], KB[R], rowHomes.get(R)));
+  if (!headWhy) for (const R of changed) if (claimable(R)) cells.push(...rowCells(A, R, KA[R], KB[R], rowHomes.get(R)));
   const kLines = keyLines(cells);
   // ---- never: no new rejection ----
   // (a record signed by the dev key is never a player's: on the production board it is rejected by design, dev-key-on-prod;
@@ -1134,7 +1170,7 @@ function cli(argv, io) {
   return r.errors.length ? 1 : 0;
 }
 
-module.exports = { dupKeys, dupFindings, jtext, canon, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
+module.exports = { dupKeys, dupFindings, jtext, canon, jobReadFails, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
   trailersOf, check, cli, routineShapes, effectLock, worseNow, ELP_FROM, ISO, FAR, TAG, OTHER, NEVER_NOTE };
 
 if (require.main === module) process.exit(cli(process.argv.slice(2)));

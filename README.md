@@ -396,7 +396,9 @@ is not the previous one's as written, a commit of the push carrying a version of
 previous one nor the pushed one (push such commits one by one, or squash them; with a merge, squash or rebase).
 After something came in past the check, its way out lands with an approval: the table as it was, a row that is
 not a row (or whose name no record can carry) taken out, a copy of a key taken out of the row that is not its
-own. A file that parses is always checked, however deep it is nested (the job's `JSON.parse` reads any depth).
+own. A file that parses is always checked, however deep it is nested (the job's `JSON.parse` reads any depth); a
+key table the job itself reads nothing from (its reader throws on a stamp or a key nested some thousands deep) is
+read as no table, like one that does not parse: compared with the last version the job reads, never pushed.
 On main, `data-check.yml` also runs the tool as it was before the push, so a push that weakens the tool still
 alerts; both runs read the data with the readers of the pushed tree -- a push that weakens the readers and
 changes the data together is the one the push gate refuses. Proving a code version inside the 10-minute
