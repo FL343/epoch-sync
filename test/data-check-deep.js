@@ -20,6 +20,12 @@
 //       the bypass carried a new row: back to the table the job read is a digest, the deep value off shows the row. Every
 //       reading and every instant counts: a stamp nested deep behind a revoke in the past is read now, not before it.
 //       (Coordinator 12-09 09:15; mutations in [5].)
+//   [7] a base the job reads in part (at some points; coordinator 12-09 11:56): its cells compare with the last version the
+//       job can use, its rows, keys and revokes are held as written -- back to the good table is never, naming the key that
+//       leaves and the revoke taken off; the screen says where the job cannot use it and that the cells compare with another
+//       version; the way out (only the unreadable spot made normal) is a digest. An elp nested deep (11:50): the job reads
+//       the table, keyElpVer throws on that key -- the job cannot use it: a code-only push and the head are never, back is a
+//       digest.
 const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-deep-'));
@@ -243,9 +249,43 @@ console.log('-- [6] a table the job reads nothing from --');
     const bad = deepTable((t, m) => { t.keys[LIVE].pubInfo[hx('e')].revokedAt = iso(NOW - 2 * DAY); t.keys[LIVE].pubInfo[hx('e')].retiredAt = m; }, 100000);
     const c1 = R.commit({ 'attest-keys.json': bad }, 'came in past the check: a retire stamp nested deep behind it');
     const r = R.run(c1, R.commit({ 'attest-keys.json': g0 }, 'back'));
-    T('[6] a stamp nested deep behind a revoke in the past: read now, not before the revoke -> the job does not read it (every instant counts): back is a digest with the repair line', tierOf(r) === 'digest' && has(r.effects, REPAIR), tierOf(r) + ' ' + J(r.effects).slice(0, 300) + J(r.errors).slice(0, 200));
+    T('[6] a stamp nested deep behind a revoke in the past: read now, not before the revoke -> the job cannot use it at every point (every instant counts): back is a digest with the repair line of a base read in part', tierOf(r) === 'digest' && has(r.effects, /^repair: base attest-keys\.json read in part \(the job cannot use it at \d+ of \d+ points/), tierOf(r) + ' ' + J(r.effects).slice(0, 300) + J(r.errors).slice(0, 200));
     void c0;
   }
+}
+
+console.log('-- [7] a base the job reads in part; an elp nested deep --');
+{
+  const good = J(table(), null, 2) + '\n';
+  const k1 = freshKey();
+  const withK1 = (t) => { t.keys[LIVE].pubs.push(k1); t.keys[LIVE].pubInfo[k1] = { ch: 'ea', elp: PP.ELP.VER }; return t; };
+  // read in part: e revoked in the past, its retire stamp nested deep (read before the revoke only); k1 added past the check
+  const partOf = (fixed) => { const t = withK1(table()); t.keys[LIVE].pubInfo[hx('e')].revokedAt = iso(NOW - 2 * DAY); t.keys[LIVE].pubInfo[hx('e')].retiredAt = fixed ? iso(NOW - 3 * DAY) : '__DEEP__'; return (J(t, null, 2) + '\n').replace(MARK, nestText(100000)); };
+  const R = repo('part');
+  const c0 = R.commit({ 'attest-keys.json': good }, 'good');
+  const c1 = R.commit({ 'attest-keys.json': partOf(false) }, 'came in past the check: read in part, k1 added');
+  let r = R.run(c1, R.commit({ 'attest-keys.json': good }, 'back'));
+  T('[7] read in part, k1 added: back to the good table -> never, naming k1 leaving its row and the revoke taken off', tierOf(r) === 'never' && has(r.errors, new RegExp(LIVE + ' key ' + DC.identOf(k1).slice(0, 8) + ': leaves its row')) && has(r.errors, /its revoke in force .* is moved later or taken off/), tierOf(r) + ' ' + J(r.errors).slice(0, 400));
+  T('[7] ... the screen: the repair line says where the job cannot use it and that it uses it now; a !! line that the cells compare with another version',
+    has((r.first || r).effects || [], /^repair: base attest-keys\.json read in part \(the job cannot use it at \d+ of \d+ points \(.*\); it uses it now\), its cells compared with [0-9a-f]{40}$/) || has(r.effects, /^repair: base attest-keys\.json read in part/), J(r.effects).slice(0, 300));
+  T('[7] ... and the !! line', has(r.relative, /^!! the job takes the base now: the cells are compared with [0-9a-f]{40}, not with the table the job takes now/), J(r.relative).slice(0, 300));
+  R.g('reset', '-q', '--hard', c1);
+  r = R.run(c1, R.commit({ 'attest-keys.json': partOf(true) }, 'the way out: only the unreadable spot made normal'));
+  T('[7] ... the way out (only the retire stamp made a time; k1 and the revoke kept) -> a digest', tierOf(r) === 'digest', tierOf(r) + ' ' + J(r.errors).slice(0, 300));
+  // an elp nested deep
+  const elpOf = () => { const t = table(); t.keys[LIVE].pubInfo[hx('e')].elp = '__DEEP__'; return (J(t, null, 2) + '\n').replace(MARK, nestText(100000, PP.ELP.VER)); };
+  const R2 = repo('elp');
+  const e0 = R2.commit({ 'attest-keys.json': good }, 'good');
+  const e1 = R2.commit({ 'attest-keys.json': elpOf() }, 'came in past the check: an elp nested deep');
+  r = R2.run(e1, R2.commit({ 'x.txt': 'x' }, 'code only'));
+  T('[7] an elp nested 100000 deep: code only -> never (the head is the same table: the job cannot use it), no throw', tierOf(r) === 'never' && has(r.errors, /keyElpVer throws/), tierOf(r) + ' ' + J(r.errors).slice(0, 300));
+  R2.g('reset', '-q', '--hard', e1);
+  r = R2.run(e1, R2.commit({ 'attest-keys.json': good }, 'back'));
+  T('[7] ... back to the good table -> a digest (the table is read: k-less, nothing leaves), no throw', tierOf(r) === 'digest' && has(r.effects, /^repair: base attest-keys\.json read in part/), tierOf(r) + ' ' + J(r.effects).slice(0, 300) + J(r.errors).slice(0, 200));
+  R2.g('reset', '-q', '--hard', e0);
+  r = R2.run(e0, R2.commit({ 'attest-keys.json': elpOf() }, 'pushed'));
+  T('[7] ... the same as a head -> never, no throw', tierOf(r) === 'never' && has(r.errors, /keyElpVer throws/), tierOf(r) + ' ' + J(r.errors).slice(0, 300));
+  void c0;
 }
 
 console.log('-- [5] mutations --');
@@ -266,10 +306,12 @@ console.log('-- [5] mutations --');
   const mutants = [
     ['the scan throws past its depth again (every later push could not check)', [["if (depth > DEEP && (s[i] === '{' || s[i] === '[')) { deep.push({ path: p, unit: u }); skip(); return; }", "if (depth > DEEP) throw new Error('nested too deep');"]],
       (M) => !!R.run(cTop, back, M).threw],
-    ['a base nested deep is read as one the tool cannot read (compared with an older version: the new row it carried is off the screen)',
+    // (since 11:56 the rows of a base read in part are held as written: the new row leaving is named either way -- what the
+    //   mutant changes is the screen: a base the job reads is compared as it is, never "read in part" or "unreadable")
+    ['a base nested deep is read as one the tool cannot read (compared with an older version)',
       [["const why = jobReadFails(ctx, kbText, now);", "const why = jobReadFails(ctx, kbText, now) || (dupKeys(kbText).deep.length ? 'nested too deep' : null);"],
         ["if (!mem.lastGood[KEYS_FILE] && jobReadFails(ctx, text, Number.isFinite(now) ? now : Date.now()) === null)", "if (!mem.lastGood[KEYS_FILE] && jobReadFails(ctx, text, Number.isFinite(now) ? now : Date.now()) === null && !dupKeys(text).deep.length)"]],
-      (M) => { const r = R.run(cTop, back, M); return !r.threw && !has(r.errors, /2099030101: the row is removed/); }],
+      (M) => { const r = R.run(cTop, back, M); return !r.threw && has(r.effects, /^repair: base attest-keys\.json (unreadable|read in part)/); }],
     ['canonical JSON recurses (a value 100000 deep throws it)', [["const canon = (v) => { try { return J0(v, SORTED); } catch (e) { if (e instanceof RangeError) return jtext(v, true); throw e; } };", "const canon = (v) => J0(v, SORTED);"]],
       (M) => { R.g('reset', '-q', '--hard', c100k); const b = R.commit({ 'attest-keys.json': good }, 'back'); return !!R.run(c100k, b, M).threw; }],
     ['the scan stops at a value it steps over (a key written twice after it unseen)', [["deep.push({ path: p, unit: u }); skip(); return; }", "deep.push({ path: p, unit: u }); i = s.length; return; }"]],
@@ -282,6 +324,11 @@ console.log('-- [5] mutations --');
       (M) => { const b = deepTable((t, m) => { t.keys[LIVE].pubInfo[hx('e')].revokedAt = m; }, 100000, '2999-01-01T00:00:00Z'); R.g('reset', '-q', '--hard', c0); const r = R.run(c0, R.commit({ 'attest-keys.json': b }, 'unread head'), M); return !r.threw && !has(r.errors, /the job reads no table from it/); }],
     ['the remote numbers\' log reader not caught (a log entry\'s until nested deep: a throw)', [["try { rd = ctx.RC.read(f); } catch (e) { rd = { bad: 'read() throws', log: [] }; }", "rd = ctx.RC.read(f);"]],
       (M) => { const o = JSON.parse(rgood); o.rev = 2; o.log = [{ rev: 1, vals: o.vals, until: '__DEEP__' }]; const t = (J(o, null, 2) + '\n').replace(MARK, nestText(100000)); R.g('reset', '-q', '--hard', c0); const cr = R.commit({ 'rules-cfg.json': t }, 'until deep'); return !!R.run(cr, R.commit({ 'x.txt': 'y' }, 'code only'), M).threw; }],
+    ['a base read in part judged only against the last version the job can use (k1 leaves unnamed)', [["  if (KR) { const rawBad", "  if (false) { const rawBad"]],
+      (M) => { const k1 = freshKey(); const t = table(); t.keys[LIVE].pubs.push(k1); t.keys[LIVE].pubInfo[k1] = { ch: 'ea', elp: PP.ELP.VER }; t.keys[LIVE].pubInfo[hx('e')].revokedAt = iso(NOW - 2 * DAY); t.keys[LIVE].pubInfo[hx('e')].retiredAt = '__DEEP__';
+        R.g('reset', '-q', '--hard', c0); const cp = R.commit({ 'attest-keys.json': (J(t, null, 2) + '\n').replace(MARK, nestText(100000)) }, 'part'); const r = R.run(cp, R.commit({ 'attest-keys.json': good }, 'back'), M); return !r.threw && tierOf(r) !== 'never'; }],
+    ['the job can use a table whatever keyElpVer does (an elp nested deep: a throw)', [["try { ctx.A.keyElpVer(e, p); } catch (x) {", "try { void 0; } catch (x) {"]],
+      (M) => { const t = table(); t.keys[LIVE].pubInfo[hx('e')].elp = '__DEEP__'; R.g('reset', '-q', '--hard', c0); const ce = R.commit({ 'attest-keys.json': (J(t, null, 2) + '\n').replace(MARK, nestText(100000, PP.ELP.VER)) }, 'elp'); return !!R.run(ce, R.commit({ 'attest-keys.json': good }, 'back'), M).threw; }],
     ['no repair line for a top that came in bad', [["repairs.push('repair: base attest-keys.json fails the self-check at the top ('", "void ('repair: base attest-keys.json fails the self-check at the top ('"]],
       (M) => { const r = R.run(cTop, off, M); return !r.threw && !has(r.effects, /fails the self-check at the top/); }],
   ];

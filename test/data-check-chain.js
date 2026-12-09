@@ -132,8 +132,9 @@ const claimable = (R) => R === 'dev' || (/^[1-9][0-9]{0,9}$/.test(R) && Number(R
 // ---------- the outcome of one record (the job's functions) ----------
 function outcomeOf(pol, R, id, lane, cache) {
   const ent = pol ? pol[R] : undefined;
-  const ck = laneName(lane) + '|' + R + '|' + id + '|' + J(ent === undefined ? null : ent);
-  if (cache.has(ck)) return cache.get(ck);
+  // (an entry nested too deep for JSON.stringify -- an elp nested some thousands deep -- is not cached)
+  let ck = null; try { ck = laneName(lane) + '|' + R + '|' + id + '|' + J(ent === undefined ? null : ent); } catch (e) { ck = null; }
+  if (ck !== null && cache.has(ck)) return cache.get(ck);
   const v = A.verifySoloRecord(rec(R, id), pol);
   const prod = A.soloSettleGate(v, {}), test = A.soloSettleGate(v, { allowDevKey: true });
   let o;
@@ -142,7 +143,7 @@ function outcomeOf(pol, R, id, lane, cache) {
     else if (test.settle && prod.reason === 'dev-key-on-prod') o = 'accept(unsealed,elp' + v.elp + ')';
     else o = 'odd(' + prod.reason + '/' + test.reason + ')';
   } else o = (v.pending ? 'pending(' : 'reject(') + v.reason + ')';
-  cache.set(ck, o);
+  if (ck !== null) cache.set(ck, o);
   return o;
 }
 const prodOf = (o) => (/^accept\(sealed/.test(o) ? 'settle' : /^accept\(unsealed/.test(o) ? 'reject' : /^pending/.test(o) ? 'pending' : 'reject');
@@ -227,9 +228,12 @@ function outcomeNow(t, R, id, lane, at, cache) {
 //   was a copy taken out (one key in two rows, the repair), and stops being a home. A key's home rows are judged on it even
 //   when neither side of a push has it in that row (a row dropped and re-registered under its name with other keys must not
 //   reject the records of the keys it had). hist: the states up to and including the base, oldest first.
+// (a state the job read no table from at any point -- not JSON among them -- was never taken: it leaves no home, as memory
+//   leaves it out; coordinator 12-09 11:40)
 function homesOf(hist) {
   const H = new Map();
   for (const h of hist) {
+    if (!jobTakes(h.keys)) continue;
     const t = parseKeys(h.keys);
     const K = t && isObj(t.keys) ? t.keys : {};
     const where = new Map();
@@ -311,7 +315,21 @@ function parseKeys(text) { try { return JSON.parse(text); } catch (e) { return n
 // the table the job reads from a text (the parsed table), or null: attest.loadPubTable -- the job's own path -- on each of the
 //   four readings at each instant the table's stamps name; nothing at any of them = it reads no table (every record waits)
 const KFILE = path.join(TMP, 'attest-keys.json');
-const JOBT = new Map();
+const JOBT = new Map(), TAKES = new Map();
+// did the job ever take this text: loadPubTable gives a table at one point at least (the four readings, the stamps' instants)
+function jobTakes(text) {
+  if (text == null) return false;
+  if (TAKES.has(text)) return TAKES.get(text);
+  const t = parseKeys(text);
+  let any = false;
+  if (t && isObj(t.keys)) {
+    fs.writeFileSync(KFILE, text);
+    let at; try { at = thresholds([t]); } catch (e) { at = [-FAR, FAR]; }
+    for (const lane of LANES) { for (const c of at) { let r; try { r = A.loadPubTable(KFILE, { channel: lane, nowMs: c }); } catch (e) { r = null; } if (r) { any = true; break; } } if (any) break; }
+  }
+  TAKES.set(text, any);
+  return any;
+}
 function jobTable(text) {
   if (text == null) return null;
   if (JOBT.has(text)) return JOBT.get(text);
@@ -659,7 +677,8 @@ function judge(chain, step, label, hist, a, b, now, p) {
   }
   // (a base that parses and that the job reads nothing from: nested deep, its raw lines are the unit tests')
   if (p.landed && p.trailers.length && p.r && Array.isArray(p.r.rawPaths) && !(L.ta === null && parseKeys(a.keys))) {
-    const want = rawLines('attest-keys.json', a.keys, b.keys).concat(rawLines('rules-cfg.json', a.rules, b.rules));
+    let want = [];   // (a value nested too deep for JSON.stringify: its raw lines are the unit tests')
+    try { want = rawLines('attest-keys.json', a.keys, b.keys).concat(rawLines('rules-cfg.json', a.rules, b.rules)); } catch (e) { want = []; }
     const miss = want.filter((l) => p.r.rawPaths.indexOf(l) < 0);
     if (miss.length) bad(where + ': [6] raw changes not shown with their values: ' + J(miss).slice(0, 500));
   }
@@ -1331,6 +1350,43 @@ function fixed() {
         S('the deep value off, the new row staying', () => { const x = clone(base); x.keys[NR2] = e2; return { keys: x, rules: null }; }, 'digest',
           { raw: true, check: (r) => repairLine(UNREAD_REPAIR)(r) || (Array.isArray(r.effects) && r.effects.some((l) => l.indexOf('key ' + NR2 + ' ') === 0) ? null : 'the new row ' + NR2 + ' is not on the screen: ' + J(r.effects || []).slice(0, 300)) }),
       ]);
+    }
+  }
+  // what memory keeps of a version the job could not use (coordinator 12-09 11:40 / 11:56): a version the job read at no
+  //   point left nothing (the bypass's row or key never existed for the job); one it read at some points is held as written
+  //   -- its rows, keys and revokes stay (the cells compare with the last version it could use); an elp nested deep (the
+  //   job reads the table, a record of that key it takes for a bad one) likewise
+  {
+    const DEEP_TEXT = 100000;
+    const nestT = (n, inner) => '['.repeat(n) + (inner === undefined ? '' : J(inner)) + ']'.repeat(n);
+    const MARK = '"__DEEP__"';
+    const X = () => ids(LIVE)[0];
+    // the unreadable spot: 'none' = a revoke nested deep (read at no point); 'part' = a revoke in the past and a retire stamp
+    //   nested deep behind it (read now, not before the revoke); 'elp' = an elp nested deep. fixed = that spot made normal
+    const spot = (how, t, now, fixed) => {
+      const i = t.keys[LIVE].pubInfo[X()];
+      if (how === 'none') i.revokedAt = fixed ? '2999-01-01T00:00:00Z' : '__DEEP__';
+      else if (how === 'part') { i.revokedAt = iso(T0 - 2 * DAY); i.retiredAt = fixed ? iso(T0 - 3 * DAY) : '__DEEP__'; }
+      else i.elp = fixed ? 8 : '__DEEP__';
+      return t;
+    };
+    const text = (t, how) => txt(t).replace(MARK, nestT(DEEP_TEXT, how === 'none' ? '2999-01-01T00:00:00Z' : how === 'elp' ? 8 : undefined));
+    const k1 = newKey(), NRm = nextBuild(), eNR = row([k1, newKey()], T0, 'ea', 8);
+    const addTo = (t, what) => { if (what === 'row') t.keys[NRm] = clone(eNR); else { t.keys[LIVE].pubs.push(k1); t.keys[LIVE].pubInfo[k1] = info('ea', 8); } return t; };
+    const named = (re) => (r) => (Array.isArray(r.errors) && r.errors.some((e) => re.test(e)) ? null : 'not named ' + re + ': ' + J(r.errors || []).slice(0, 300));
+    for (const what of ['row', 'key']) for (const how of ['none', 'part', 'elp']) {
+      if (how === 'elp' && what === 'row') continue;
+      const leaving = what === 'row' ? new RegExp(' ' + NRm + ': the row is removed') : new RegExp(LIVE + ' key ' + k1.slice(0, 8) + ': leaves its row');
+      const steps = [S('inject: ' + (what === 'row' ? 'a new row' : 'a key added to the live row') + ', the job ' + (how === 'none' ? 'reading it at no point' : how === 'part' ? 'reading it at some points' : 'taking an elp nested deep'), (t, r, now) => ({ keys: text(addTo(spot(how, t, now, false), what), how), rules: r }), undefined, { inject: true })];
+      if (how === 'none') {
+        steps.push(S('back to the last good table', () => ({ keys: base, rules: null }), 'digest', { raw: true }));
+        steps.push(what === 'row' ? S('the real package registers the row (two keys never seen)', (t, r) => { t.keys[NRm] = row([newKey(), newKey()], T0, 'ea', 8); return { keys: t, rules: r }; }, 'routine')
+          : S('a routine change afterwards (a new row)', act('new-row', 'ea'), 'routine'));
+      } else {
+        steps.push(S('back to the last good table: what the job took leaves', () => ({ keys: base, rules: null }), 'never', { raw: true, check: named(leaving) }));
+        steps.push(S('the way out: only the unreadable spot made normal, the rest kept', () => ({ keys: addTo(spot(how, clone(base), T0, true), what), rules: null }), 'digest', { raw: true }));
+      }
+      runChain('memory-' + what + '-' + how, { keys: base }, steps);
     }
   }
   // a row name no record can carry (past 32 bits, a leading 0): the self-check refuses it; one that came in past the check is
