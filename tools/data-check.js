@@ -244,7 +244,7 @@ function keysAbs(j, ctx) {
   const devPubs = isObj(dev) && Array.isArray(dev.pubs) ? dev.pubs : [];
   for (const R of Object.keys(K)) {
     const e = K[R];
-    if (R !== 'dev' && !buildName(R)) at(R, 'a row name is a build number: 10 digits, no leading 0, at most 4294967295 (a record carries it as 32 bits) -- or "dev"');
+    if (R !== 'dev' && !buildName(R)) at(R, 'a row name is a 10-digit build number a record can carry (no leading 0, at most 4294967295: a record holds it as 32 bits) or "dev"');
     if (!isObj(e)) { at(R, 'not an object'); continue; }
     for (const f of Object.keys(e)) if (ROW_FIELDS.indexOf(f) < 0) at(R, 'unknown field "' + f + '"');
     if (typeof e.sealed !== 'boolean') at(R, 'sealed must be true or false');

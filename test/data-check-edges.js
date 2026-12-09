@@ -94,13 +94,13 @@ console.log('-- [2] row names --');
   const msgs = (t) => DC.keysAbs(t, ctx).map((f) => f.msg);
   for (const [R, bad] of [['9999999999', true], ['4294967296', true], ['0026120801', true], ['4294967295', false], ['1000000000', false]]) {
     const t = tbl((x) => { x.keys[R] = row([hx('7'), hx('8')], 'ea', V8); });
-    T('[2] the self-check: row name ' + R + (bad ? ' is no build number a record can carry' : ' is one'), has(msgs(t), new RegExp('^attest-keys\\.json ' + R + ': a row name is a build number')) === bad, J(msgs(t)));
+    T('[2] the self-check: row name ' + R + (bad ? ' is no build number a record can carry' : ' is one'), has(msgs(t), new RegExp('^attest-keys\\.json ' + R + ': a row name is a 10-digit build number a record can carry')) === bad, J(msgs(t)));
   }
   let r = pushOf(R0, table(), tbl((t) => { t.keys['9999999999'] = row([hx('7'), hx('8')], 'ea', V8); }));
-  T('[2] a new row named 9999999999 -> never', tierOf(r) === 'never' && has(r.errors, /9999999999: a row name is a build number/), tierOf(r) + ' ' + J(r.errors));
+  T('[2] a new row named 9999999999 -> never', tierOf(r) === 'never' && has(r.errors, /9999999999: a row name is a 10-digit build number a record can carry/), tierOf(r) + ' ' + J(r.errors));
   const big = tbl((t) => { t.keys['9999999999'] = row([hx('7'), hx('8')], 'ea', V8); });
   r = pushOf(R0, big, table());
-  T('[2] the same row, come in past the check, taken out -> a digest with its repair line', tierOf(r) === 'digest' && has(r.effects, /^repair: base row 9999999999 fails the self-check \(a row name is a build number/), tierOf(r) + ' ' + J(r.effects) + J(r.errors));
+  T('[2] the same row, come in past the check, taken out -> a digest with its repair line', tierOf(r) === 'digest' && has(r.effects, /^repair: base row 9999999999 fails the self-check \(a row name is a 10-digit build number a record can carry/), tierOf(r) + ' ' + J(r.effects) + J(r.errors));
   const st = clone(big); stampRow(st, LIVE, iso(NOW - HOUR));
   r = pushOf(R0, big, st);
   T('[2] it is no successor: the stamp of the live row, that row its only larger one -> not routine (a digest)', tierOf(r) === 'digest' && has(r.notes, /no successor of channel ea/), tierOf(r) + ' ' + J(r.notes));
