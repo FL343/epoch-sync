@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // ============================================================
-// tools/data-check.js -- the check of the data files that are out of the code fingerprint (O1247, 2026-12-08, v5)
+// tools/data-check.js -- the check of the data files that are out of the code fingerprint (O1247, 2026-12-08, v5; v7 12-09)
 // ============================================================
 // Why: tools/code-hash.js leaves the key table (attest-keys.json) and the remote numbers (rules-cfg.json) out of the
 //   fingerprint (DATA_JSON), so a push of one no longer makes the reconcile prove the whole suite again. The suite never
@@ -42,9 +42,11 @@
 //     front, until an ISO time not after the push + 1 h, then the base's log, 126 entries at most) · a name the head's
 //     reader does not know and the base does not have · a commit of the push carries a version of a data file that is
 //     neither the base's nor the pushed one (the history would remember a version no one checked: push one by one, or
-//     squash) · the self-check (the format -- keepUntil only beside retiredAt; no ch / elp / stamp on a row that is not
-//     sealed, where the reader takes none of them --; the numbers usable; no logged revision at or above the current one,
-//     none twice, none the reader drops). A row or a key never leaves: the way to stop taking a key is to revoke it; the one
+//     squash; a push with a merge: squash, or rebase -- the message gives the way, not the gate's override) · the
+//     self-check (the format -- keepUntil only beside retiredAt; no ch / elp / stamp on a row that is not sealed, where the
+//     reader takes none of them; a row name a record can carry: 10 digits, no leading 0, at most 4294967295; nothing nested
+//     deeper than 200, which the scan for keys written twice steps over --; the numbers usable; no logged revision at or
+//     above the current one, none twice, none the reader drops). A row or a key never leaves: the way to stop taking a key is to revoke it; the one
 //     case for taking something out (a thing that must never be public written into the table) is the gate's override.
 //     preexisting: a self-check finding of a row (or the top of the table, or the remote numbers file) this push leaves
 //     as it was is a note, not a finding -- something that came in past the check must not block every later push. If one
@@ -53,33 +55,43 @@
 //     an object, no list of keys, no key it can read) or whose name no edit can fix goes; a key leaves a row that is not its
 //     home (a copy, or a row it was moved to past the check) while the head has it in a home -- a row of such copies goes;
 //     the dev key or an all-0 / all-f key leaves a build row; a base the reader cannot read is compared with the last one
-//     it can.
+//     it can. A base the job reads, however deep it is nested, is compared as it is (the job settles by it): a top that
+//     fails the self-check and changes gets its repair line, as a row does.
 //   routine (no trailer) -- every changed row has exactly ONE of these shapes (the same shape on several of its keys is
 //     fine), the remote numbers file is the base's byte for byte, nothing outside the rows changed, AND the outcomes of each
 //     changed row are EXACTLY those of the base with only that change (the second lock: the reference built from the
 //     shape's own parameters, every cell, every threshold; a shape is not trusted on its own). A passive key -- one the
 //     shape does not add or stamp -- carries ch / elp only:
-//     new row (name and keys never seen, no stamp, sealed, ea keys with elp): its keys pending / rejected -> accepted or
+//     new row (name and keys never seen, no stamp, sealed, ea keys with elp, none below the highest elp registered -- a
+//       hotfix of an older release line is a digest, its screen says under which rules its endless runs settle; one key:
+//       a note, the build's records signed by any other key are rejected until that key comes): its keys pending /
+//       rejected -> accepted or
 //       pending; its other keys pending -> rejected · key added (not the dev row; no key of the base row carries a stamp; the
 //       key never seen, no stamp, the row's ch and elp; the row's at may change with it -- the only shape that may take
 //       the at along): rejected -> accepted or pending · retire stamp (only retiredAt
 //       added; the key never stamped in this row before; push - 24 h <= stamp <= push + 1 h; the head has a successor of
-//       the key's channel: a sealed row with a larger build number, a key of that channel, no key stamped or revoked):
+//       the key's channel: a sealed row with a larger build number -- a row name a record can carry --, a key of that
+//       channel, no key stamped or revoked):
 //       accepted exactly until stamp + grace, then pending(key-retired), on its own channel, from push + 6 days at the
 //       earliest · at changed: no outcome changes. (A stamp put on with its keepUntil in one push is no routine stamp: a
 //       digest, its lines say until when the key is taken -- a rollback or a second branch, someone looks.)
 //   digest (the person approves the effect lines; a commit of the push carries Data-check-allow: dc5-<16 hex> in its
 //     trailer block, as git parses it) -- the rest. The digest is sha256 over the blob ids of both files on both sides and
 //     the sorted effect lines; a digest no change uses, or a trailer not in that form, is red. The screen also shows (not in
-//     the digest): "!! ... right now" for a cell accepted before and not now (or under another elp, or unsealed), what
-//     starts later, and the raw changes of both files with their values (rawLines).
+//     the digest): "!! ... right now" for a cell accepted before and not now (or under another elp, or unsealed); "!! ...
+//     taken longer" for a cell accepted until later than before (a stamp taken off or moved later, a revoke not in force
+//     moved later, a keepUntil) and "... past its retire stamp and grace" for one accepted more than 30 days past them --
+//     each says until when; a stamp that makes a keepUntil of a base row take effect; a new row below the highest elp;
+//     what starts later, and the raw changes of both files with their values (rawLines; a value past 2000 characters cut).
 // Usage: node tools/data-check.js --base <rev|0{40}> [--head <rev>] [--json] [--root <dir>]
 //        node tools/data-check.js --self-only [--head <rev>] [--json] [--root <dir>]
 //   --head absent = the files on disk, read with the code on disk; --base 40 (or 64) zeros = a new branch: the self-check
 //   only (the last line says "self-check only, nothing compared"); --root absent = the checkout this file is in (not the
 //   current directory). No --now: the push instant is the clock (the module's check({ now }) is for tests).
 // Exit: 0 good · 1 the data is not pushed / not kept as is · 2 could not check (usage, an unknown rev, a shallow clone, a
-//   blob of the history that cannot be read, a reader that crashed). Never 0 for "could not check".
+//   blob of the history that cannot be read, a reader that crashed). Never 0 for "could not check". A file that parses,
+//   however deep it is nested, is checked (no recursion past a depth: the scan steps over, JSON text falls back to a
+//   stack of its own, rawLines stops at 64) -- test/data-check-deep.js holds it at 250 and 100000 levels.
 // ============================================================
 const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process'), crypto = require('crypto');
 
@@ -92,6 +104,9 @@ const INFO_FIELDS = ['ch', 'elp', 'retiredAt', 'keepUntil', 'revokedAt'];
 const STAMPS = ['retiredAt', 'keepUntil', 'revokedAt'];
 const HEX64 = /^[0-9a-f]{64}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+// a row name for a build: 10 digits a record can carry -- it holds its build number as 32 bits (verifySoloRecord: String(keyId
+//   >>> 0)), so no leading 0 and at most 4294967295; a row of another name is never claimed, never a successor, and may go
+const buildName = (R) => /^[1-9][0-9]{9}$/.test(R) && Number(R) <= 4294967295;
 const isoMs = (v) => { if (typeof v !== 'string' || !ISO.test(v)) return null; const t = Date.parse(v); return Number.isFinite(t) ? t : null; };
 // attest.js isoMs; a value nested some thousands deep makes its String() throw: attest.js then throws too (loadPubTable reads
 //   no table at all, see run()), here it is no time (a threshold less: the reader that does not throw never reads it)
@@ -229,7 +244,7 @@ function keysAbs(j, ctx) {
   const devPubs = isObj(dev) && Array.isArray(dev.pubs) ? dev.pubs : [];
   for (const R of Object.keys(K)) {
     const e = K[R];
-    if (R !== 'dev' && !/^[0-9]{10}$/.test(R)) at(R, 'a row name is a 10-digit build number or "dev"');
+    if (R !== 'dev' && !buildName(R)) at(R, 'a row name is a build number: 10 digits, no leading 0, at most 4294967295 (a record carries it as 32 bits) -- or "dev"');
     if (!isObj(e)) { at(R, 'not an object'); continue; }
     for (const f of Object.keys(e)) if (ROW_FIELDS.indexOf(f) < 0) at(R, 'unknown field "' + f + '"');
     if (typeof e.sealed !== 'boolean') at(R, 'sealed must be true or false');
@@ -281,7 +296,7 @@ function dupFindings(text) {
 function keysNotes(j) {
   const out = [], K = (j && isObj(j.keys)) ? j.keys : {};
   let best = 0, bestRow = null;
-  for (const R of Object.keys(K).filter((r) => /^[0-9]{10}$/.test(r)).sort()) {
+  for (const R of Object.keys(K).filter(buildName).sort()) {
     const e = K[R];
     if (!isObj(e) || !e.sealed || !Array.isArray(e.pubs)) continue;
     const vers = e.pubs.map((p) => ((e.pubInfo || {})[p] || {})).filter((i) => i.ch === 'ea').map((i) => (Number.isInteger(i.elp) ? i.elp : 6));
@@ -305,6 +320,21 @@ function identOf(raw) {
   identCache.set(k, id);
   return id;
 }
+// a pubInfo entry (none: {})
+const infOf = (e, p) => (isObj(e) && isObj(e.pubInfo) && isObj(e.pubInfo[p]) ? e.pubInfo[p] : {});
+// the highest elp of a sealed build row's ea key (null: none)
+function elpHigh(K) {
+  let hi = null;
+  for (const R of Object.keys(K || {}).filter(buildName)) {
+    const e = K[R];
+    if (!isObj(e) || e.sealed !== true || !Array.isArray(e.pubs)) continue;
+    for (const p of e.pubs) { const i = infOf(e, p); if (i.ch === 'ea' && Number.isInteger(i.elp) && (hi === null || i.elp > hi)) hi = i.elp; }
+  }
+  return hi;
+}
+// the instant a cell's last acceptance ends (Infinity: it never ends; null: never accepted)
+const acceptEnd = (segs) => { let i = -1; segs.forEach(([, o], n) => { if (/^accept/.test(o)) i = n; }); return i < 0 ? null : i === segs.length - 1 ? Infinity : segs[i + 1][0]; };
+const oneKeyNote = (R) => 'new row ' + R + ' has one key: from now on a record of build ' + R + ' signed by any other key is rejected, not left waiting, until that key is added -- add the key of another platform\'s package before that package goes live';
 // a row name a record can claim (verifySoloRecord: keyName = 'dev' or String(keyId >>> 0))
 const claimable = (R) => R === 'dev' || (/^[1-9][0-9]{0,9}$/.test(R) && Number(R) <= 4294967295);
 // the outcome of a record signed by identity id claiming row R, the row's raw entry ent, read on lane at instant t
@@ -743,9 +773,12 @@ function run(ctx, root, opts, now) {
   // every version of a data file a commit of this push carries is the base's or the pushed one: the history remembers every
   //   version (a key's home, a row name, the numbers a revision had), and a version between them is one no one checked -- a
   //   push whose net change is nothing could leave a key under a row name a later package needs, or numbers under a revision
+  const between = new Set();   // (their message gives the way: the general note on the gate's override is not added for them)
   if (opts.head) {
     const seen = new Set();
     let c = '';
+    // (a push with a merge cannot go one commit at a time: squash it, or rebase it onto the base)
+    const merges = String(gitIn(root)(['rev-list', '--min-parents=2', base + '..' + opts.head])).trim() !== '';
     for (const l of String(gitIn(root)(['log', '-m', '--full-history', '--raw', '--no-abbrev', '--format=C %H', base + '..' + opts.head, '--', KEYS_FILE, RULES_FILE])).split('\n')) {
       if (l.startsWith('C ')) { c = l.slice(2).trim(); continue; }
       const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\t(.+)$/.exec(l);
@@ -753,7 +786,9 @@ function run(ctx, root, opts, now) {
       const blob = /^0+$/.test(m[1]) ? '-' : m[1];
       if (blob === B.blob(m[2], m[2] === KEYS_FILE ? kbText : rbText) || blob === H.blob(m[2], m[2] === KEYS_FILE ? kh : rh) || seen.has(m[2] + c)) continue;
       seen.add(m[2] + c);
-      never(m[2] + ': commit ' + c.slice(0, 9) + ' of this push carries a version that is neither the base\'s nor the pushed one -- the history remembers every version (a key\'s home, a row name, a revision\'s numbers) and no one checked this one; push the commits one by one, or squash them');
+      const msg = m[2] + ': commit ' + c.slice(0, 9) + ' of this push carries a version that is neither the base\'s nor the pushed one -- the history remembers every version (a key\'s home, a row name, a revision\'s numbers) and no one checked this one; ' + (merges ? 'squash the push into one commit, or rebase it onto the base (a merge cannot be pushed one commit at a time)' : 'push the commits one by one, or squash them');
+      between.add(msg);
+      never(msg);
     }
   }
   // a key that went live is not in its row in the base (it came in past the check)
@@ -776,12 +811,16 @@ function run(ctx, root, opts, now) {
   //   it up); the dev key, or an all-0 / all-f key, leaves a build row. Those cells are left out of "a new rejection" below.
   const devA = new Set(identsOf(KA.dev).filter((id) => (mem.homes.get(id) || new Set()).has('dev')));   // (the dev key by home)
   const rowsWith = (id) => Object.keys(KA).filter((S) => identsOf(KA[S]).indexOf(id) >= 0);
-  const mayGo = (R) => !isObj(KA[R]) || !Array.isArray(KA[R].pubs) || !identsOf(KA[R]).length || (R !== 'dev' && !/^[0-9]{10}$/.test(R));
+  const mayGo = (R) => !isObj(KA[R]) || !Array.isArray(KA[R].pubs) || !identsOf(KA[R]).length || (R !== 'dev' && !buildName(R));
   const mayLeave = (R, id) => {
     if (R !== 'dev' && (devA.has(id) || KA[R].pubs.some((p) => typeof p === 'string' && identOf(p) === id && (/^0+$/.test(p) || /^f+$/i.test(p))))) return 'not a package key';
     const hs = mem.homes.get(id) || new Set();
     const homeInHead = [...hs].filter((S) => identsOf(KB[S]).indexOf(id) >= 0);
-    if (!hs.has(R)) return homeInHead.length ? 'a copy: the key is ' + homeInHead.join(', ') + '\'s, and stays there' : null;
+    if (!hs.has(R)) {
+      // (a copy only while a home of the key still has it in the head -- else the key leaves the table: never)
+      if (!homeInHead.length) return null;
+      return 'a copy: the key is ' + homeInHead.join(', ') + '\'s, and stays there';
+    }
     const rs = rowsWith(id);
     return rs.length >= 2 && rs.every((S) => hs.has(S)) && homeInHead.some((S) => S !== R) ? 'one key in rows ' + rs.join(', ') + ' since it first came in' : null;
   };
@@ -880,6 +919,39 @@ function run(ctx, root, opts, now) {
     nowWorse.get(k).push(c.lane);
   }
   for (const [k, lanes] of nowWorse) { const [who, d] = k.split('\u0000'); relative.push('!! key ' + who + ' ' + lanes.join(',') + ': ' + d + ' right now'); }
+  // !! = taken longer: the instant a cell stops being accepted comes later than before (a stamp taken off or moved later, a
+  //   revoke not in force moved later, a keepUntil); or taken far: accepted more than 30 days past its retire stamp and grace.
+  //   The screen says until when -- a rollback or a second branch has its reasons, a slip of a date does not
+  const endStr = (e) => (e === Infinity ? 'no end' : new Date(e).toISOString());
+  const longer = new Map();
+  for (const c of cells) {
+    if (c.id === OTHER || segStr(c.before) === segStr(c.after)) continue;
+    const e1 = acceptEnd(c.before), e2 = acceptEnd(c.after);
+    const p = isObj(KB[c.R]) && Array.isArray(KB[c.R].pubs) ? KB[c.R].pubs.find((q) => identOf(q) === c.id) : undefined;
+    const rt = p === undefined ? null : readerMs(infOf(KB[c.R], p).retiredAt);
+    const isLonger = e1 !== null && e2 !== null && e2 > e1, far = e2 !== null && rt !== null && e2 > rt + A.KEY_RETIRE_GRACE_MS + 30 * DAY + 1;
+    if (!isLonger && !far) continue;
+    const d = (isLonger ? 'taken longer -- accepted until ' + endStr(e2) + ' (before: until ' + endStr(e1) + ')' : 'taken until ' + endStr(e2))
+      + (far ? ', ' + (e2 === Infinity ? 'with no end' : Math.round((e2 - 1 - rt - A.KEY_RETIRE_GRACE_MS) / DAY) + ' days') + ' past its retire stamp and grace' : '');
+    const k = c.R + ' ' + short(c.id) + (c.was ? ' (was in this row)' : '') + '\u0000' + d;
+    if (!longer.has(k)) longer.set(k, []);
+    longer.get(k).push(c.lane);
+  }
+  for (const [k, lanes] of longer) { const [who, d] = k.split('\u0000'); relative.push('!! key ' + who + ' ' + lanes.join(',') + ': ' + d); }
+  // a base row that came in with a keepUntil and no retire stamp (the reader skips it; the self-check refuses it): the stamp
+  //   this push puts on makes it take effect
+  for (const R of changed) {
+    const a = KA[R], b = KB[R];
+    if (!isObj(a) || !isObj(b) || !Array.isArray(b.pubs)) continue;
+    for (const p of b.pubs) { const x = infOf(a, p), y = infOf(b, p); if (x.keepUntil !== undefined && x.retiredAt === undefined && y.retiredAt !== undefined && canon(x.keepUntil) === canon(y.keepUntil)) relative.push('!! repair of row ' + R + ': this push makes the base\'s keepUntil of key ' + short(p) + ' (' + jshow(y.keepUntil) + ') take effect'); }
+  }
+  // a new ea row below the highest elp registered: under which rules its endless runs settle
+  const hi = elpHigh(KA);
+  for (const R of changed) {
+    if (R in KA || !isObj(KB[R]) || !Array.isArray(KB[R].pubs) || hi === null) continue;
+    const lo = Math.min(...KB[R].pubs.map((p) => infOf(KB[R], p)).filter((i) => i.ch === 'ea' && Number.isInteger(i.elp)).map((i) => i.elp));
+    if (lo < hi) relative.push('!! new row ' + R + ': its endless runs settle under rules version ' + lo + ', the highest registered is ' + hi + ' (a hotfix of an older release line; otherwise its label is wrong)');
+  }
   for (const c of cells) {
     if (segStr(c.before) === segStr(c.after)) continue;
     for (const [s, o] of c.after.slice(1)) {
@@ -888,9 +960,11 @@ function run(ctx, root, opts, now) {
       relative.push((fresh ? '!! ' : '   ') + 'key ' + c.R + ' ' + short(c.id) + ' ' + c.lane + ': ' + o + (d <= 0 ? ' already since ' + new Date(s).toISOString() : ' starts in ' + (d < HOUR ? Math.ceil(d / 60000) + ' min' : d < 2 * DAY ? (d / HOUR).toFixed(1) + ' h' : (d / DAY).toFixed(1) + ' days')));
     }
   }
+  // a new row with one key: the build's records signed by any other key are rejected from now on (no row: they wait)
+  for (const R of changed) if (R !== 'dev' && !(R in KA) && isObj(KB[R]) && Array.isArray(KB[R].pubs) && new Set(identsOf(KB[R])).size === 1) notes.push(oneKeyNote(R));
   const dedupe = (xs) => [...new Set(xs)];
   res.relative = dedupe(relative);
-  if (errors.length) { res.tier = 'never'; errors.push(NEVER_NOTE); return finishTrailers(res, root, base, opts, null); }
+  if (errors.length) { res.tier = 'never'; if (errors.some((e) => !between.has(e))) errors.push(NEVER_NOTE); return finishTrailers(res, root, base, opts, null); }
   // routine: one shape per changed row, the remote numbers untouched, nothing else changed, and the outcomes exactly those
   //   of the base with only that change
   const shapes = routineShapes(ctx, KA, KB, changed, mem, now, rh === rbText && !repairs.length && (!parsed || canon(Object.assign({}, ja, { keys: null })) === canon(Object.assign({}, jh, { keys: null }))));
@@ -927,6 +1001,7 @@ function routineShapes(ctx, KA, KB, changed, mem, now, restSame) {
   // a passive key (one the shape does not add or stamp) carries ch / elp only: a field with no effect of its own (keepUntil
   //   with no stamp, a revokedAt the reader does not reach) must not ride along into an outcome a routine push makes
   const passive = (i) => Object.keys(i).every((f) => f === 'ch' || f === 'elp');
+  const hi = elpHigh(KA);
   for (const R of changed) {
     const a = KA[R], b = KB[R];
     const fail = (why) => ({ ok: false, why: R + ': ' + why });
@@ -940,6 +1015,9 @@ function routineShapes(ctx, KA, KB, changed, mem, now, restSame) {
         if (!id || mem.ids.has(id)) return fail('key ' + short(p) + ' seen before');
         if (!noStamp(i)) return fail('key ' + short(p) + ' carries a stamp');
         if (i.ch === 'ea' && i.elp === undefined) return fail('ea key ' + short(p) + ' without elp');
+        // (an elp below the highest registered: its endless runs settle under the older rules -- a hotfix of an older release
+        //   line does that on purpose, a slip of the label by mistake: someone looks)
+        if (i.ch === 'ea' && Number.isInteger(i.elp) && hi !== null && i.elp < hi) return fail('key ' + short(p) + ': elp ' + i.elp + ' is below the highest registered elp ' + hi + ' (its endless runs settle under the older rules)');
       }
       of.set(R, { shape: 'new row', keys: b.pubs.map(identOf), ref: { pubs: b.pubs.slice(), sealed: true, pubInfo: b.pubs.reduce((m, p) => (m[p] = Object.assign({ ch: inf(b, p).ch }, inf(b, p).elp === undefined ? {} : { elp: inf(b, p).elp }), m), {}) } });
       list.push('new row ' + R);
@@ -984,7 +1062,7 @@ function routineShapes(ctx, KA, KB, changed, mem, now, restSame) {
         if (!id || (mem.stamped.get(id) || new Set()).has(R)) return fail('key ' + short(p) + ' was stamped in this row before');
         const rt = isoMs(y.retiredAt);
         if (rt === null || rt < now - DAY || rt > now + HOUR) return fail('key ' + short(p) + ': the stamp is not within push - 24 h .. push + 1 h');
-        const succ = Object.keys(KB).some((S) => S !== R && /^[0-9]{10}$/.test(S) && Number(S) > Number(R) && isObj(KB[S]) && KB[S].sealed === true && Array.isArray(KB[S].pubs)
+        const succ = Object.keys(KB).some((S) => S !== R && buildName(S) && Number(S) > Number(R) && isObj(KB[S]) && KB[S].sealed === true && Array.isArray(KB[S].pubs)
           && KB[S].pubs.some((q) => inf(KB[S], q).ch === y.ch) && KB[S].pubs.every((q) => inf(KB[S], q).retiredAt === undefined && inf(KB[S], q).revokedAt === undefined));
         if (!succ) return fail('key ' + short(p) + ': no successor of channel ' + y.ch + ' in the head (a larger build, sealed, no key stamped or revoked)');
         ref.pubInfo[p] = Object.assign({ ch: x.ch }, x.elp === undefined ? {} : { elp: x.elp }, { retiredAt: y.retiredAt });
