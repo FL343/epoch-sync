@@ -100,6 +100,10 @@ console.log('=== Q413 / O920 / O922 one-shot re-settlement ===');
   T('[1] o1257 holds the 12-08T15:54Z refusal (605677808_2095866646_7) and the 12-08 couch one (-2089242955_1284301837_7)', '605677808_2095866646_7' in R.SETS.o1257.keys && '-2089242955_1284301837_7' in R.SETS.o1257.keys);
   T('[1] o1257 holds neither old-timeline tail of the other class nor any team competitive key', !('-392993582_1205538230_7' in R.SETS.o1257.keys) && !('1121240767_1245931316_7' in R.SETS.o1257.keys)
     && Object.keys(R.SETS.o1257.keys).every((m) => !m.endsWith('_1606489221_7')) && R.SETS.o1257.lane === 'solo');
+  // o1263 (12-09): flags only -- the two old-timeline tails of the other class; no reopen list, no key shared with another flag list
+  eq('[1] o1263: flags only, the two old-timeline tails', R.FLAG_SETS.o1263, ['-392993582_1205538230_7', '1121240767_1245931316_7']);
+  T('[1] o1263 is no reopen list and shares no key with another flag list', !R.SETS.o1263
+    && R.FLAG_SETS.o1263.every((m) => !Object.keys(R.FLAG_SETS).some((s) => s !== 'o1263' && R.FLAG_SETS[s].includes(m))));
 }
 
 // ---- [2] loadResettleFree ----
@@ -583,6 +587,23 @@ T('[7] a second pass finds nothing (idempotent)', F7.twice);
   const o1 = cli(['dry-run', '--snap', noSnap, '--set', 'o920']);
   const o2 = cli(['dry-run', '--snap', noSnap, '--set', 'o920', '--env-stdin'], JSON.stringify({ env: { APPID: '4999999', STATE_SALT: 'x', STEAM_PUBLISHER_KEY: 'never' } }));
   T('[9] dry-run --env-stdin takes the job\'s secrets from stdin (without it: refused before reading anything)', /APPID is not set/.test(o1) && /no manifest\.json for appid 4999999/.test(o2) && !/never/.test(o2), o1.slice(0, 300) + '\n' + o2.slice(0, 300));
+  // o1263: a flags-only list -- ready without a fix (its keys are never judged again), unknown to plan / apply, and `flags --keys
+  //   o1263` takes exactly its two flags (dry first: nothing written)
+  T('[9] codeReady: o1263 (flags only) is ready without a fix', R.codeReady(ROOT, 'o1263').fix === true);
+  const o3 = cli(['plan', '--set', 'o1263']);
+  T('[9] o1263 is not a reopen list: plan --set o1263 is refused (unknown list)', /unknown list o1263/.test(o3), o3.slice(0, 300));
+  const fd = fs.mkdtempSync(path.join(TMP, 'flags-o1263-'));
+  const [F1, F2] = R.FLAG_SETS.o1263;
+  fs.writeFileSync(path.join(fd, 'signals.json'), JSON.stringify({ players: { [PA]: { f: 1, fm: { [F1]: 1, '7_7_7': 2 } }, [PB]: { f: 1, fm: { [F2]: 1 } } }, flagged: {} }));
+  fs.writeFileSync(path.join(fd, 'trust.json'), JSON.stringify({ acct: { [PA]: { fp: 0, ev: [{ s: 'fl', m: F1, t: 1 }] }, [PB]: { fp: 0, ev: [{ s: 'fl', m: F2, t: 2 }] } } }));
+  const before = fs.readFileSync(path.join(fd, 'signals.json'), 'utf8') + fs.readFileSync(path.join(fd, 'trust.json'), 'utf8');
+  const f1 = cli(['flags', '--keys', 'o1263', '--repo', fd]);
+  const mid = fs.readFileSync(path.join(fd, 'signals.json'), 'utf8') + fs.readFileSync(path.join(fd, 'trust.json'), 'utf8');
+  const f2 = cli(['flags', '--keys', 'o1263', '--repo', fd, '--yes']);
+  const sg = JSON.parse(fs.readFileSync(path.join(fd, 'signals.json'), 'utf8')), tr = JSON.parse(fs.readFileSync(path.join(fd, 'trust.json'), 'utf8'));
+  T('[9] flags --keys o1263: dry writes nothing; --yes takes both flags (fm cells, fl events fp review), other keys kept',
+    mid === before && /2 flag\(s\) on 2 key\(s\)/.test(f1) && !(F1 in sg.players[PA].fm) && ('7_7_7' in sg.players[PA].fm) && !(F2 in sg.players[PB].fm)
+    && tr.acct[PA].ev[0].fp === 'review' && tr.acct[PB].ev[0].fp === 'review' && tr.acct[PA].fp === 1 && tr.acct[PB].fp === 1, f1.slice(0, 400) + '\n' + f2.slice(0, 400));
 }
 
 // ---- [10] dry run end to end on a synthetic snapshot ----

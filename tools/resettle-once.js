@@ -52,7 +52,7 @@
 //   undo    [--yes]                                                  re-close every listed key the reconcile has not taken again
 //   finish  [--yes]                                                  delete resettle.json once every key is closed again / expired
 //   status                                                           where each listed key is now
-//   flags   --keys q413,q407,o1257 [--yes]                           take back the "suspected forgery" flags of these keys (Q407 form)
+//   flags   --keys q413,q407,o1257,o1263 [--yes]                     take back the "suspected forgery" flags of these keys (Q407 form)
 //   dry-run --snap <dir> [--set ...] [--code <dir>] [--ticks 12] [--work <dir>] [--env-stdin]
 //           a board + state snapshot (the vault snapshot layout: manifest.json, boards/<appid>/*.jsonl.gz, cron/*.json) run
 //           through the real validate.js twice, offline (tools/resettle-steam.js): as is, and with the keys reopened; reports
@@ -131,8 +131,15 @@ const SETS = {
 };
 // the flags `flags` takes back: q413 = the 35 segments above (their writers were flagged when the segment was refused);
 //   q407 = the two friends' rooms of six (cloud audit Q407; only once its fix is on main, else the old rule flags again);
-//   o1257 = its 17 segments (each writer flagged when the segment was refused)
-const FLAG_SETS = { q413: Object.keys(SETS.q413.keys), q407: ['1436293812_1720557369_10', '333666603_1234671714_10'], o1257: Object.keys(SETS.o1257.keys) };
+//   o1257 = its 17 segments (each writer flagged when the segment was refused);
+//   o1263 = flags only, nothing reopened (O1263, 12-09): two old-timeline tails of casual runs, each refused `perk REJECT (perk_chain:
+//     prefix)` and flagged because a resume from an earlier checkpoint of its run was judged first in the same run and settled (the
+//     shallower start first), moving the chain to the resumed line -- -392993582_1205538230_7 (11-23, the resume at 35 settled in the
+//     same run) and 1121240767_1245931316_7 (11-24, the resume at 20). Both timelines were played; reopened, the tail would be refused
+//     again (the chain follows the resumed line; the first would now meet chain-back). Not in any reopen list (`plan` / `apply` do not
+//     know the name); the reader fix for the class is not decided (O1263)
+const FLAG_SETS = { q413: Object.keys(SETS.q413.keys), q407: ['1436293812_1720557369_10', '333666603_1234671714_10'], o1257: Object.keys(SETS.o1257.keys),
+  o1263: ['-392993582_1205538230_7', '1121240767_1245931316_7'] };
 const STATE = { processed: 'processed.json', solo: 'endless-solo.json', starts: 'starts.json', signals: 'signals.json', trust: 'trust.json' };
 const RESETTLE = 'resettle.json';
 const KEY_RE = /^-?\d+_-?\d+_7$/;
@@ -147,6 +154,7 @@ function codeReady(dir, set) {
     o922: /function coopResumePerkLoose\(pv, startDepth\) \{/.test(v),   // review 1's form: no backing asked for
     q413: /function chainCutOf\(/.test(pk),
     o1257: /function ckptPickFree\(/.test(pk),
+    o1263: true,   // flags only: its keys stay closed and are never judged again, so no rule can flag them anew -- no fix to wait for
     q407: /const rd = roomDispute\(g, vecOf\);/.test(v),
     q450: /function seatOnlyDispute\(/.test(v) && /run\.so = \(Array\.isArray\(run\.so\) \? run\.so : \[\]\)\.concat\(\[m\]\)/.test(v),   // Q418's pass
   };
@@ -985,7 +993,7 @@ function main(argv) {
   }
   if (cmd === 'flags') {
     const sets = setList(a.keys, FLAG_SETS);
-    if (!sets.length) { console.error('--keys q413 / q407 / o1257'); return 2; }
+    if (!sets.length) { console.error('--keys q413 / q407 / o1257 / o1263'); return 2; }
     const dirty = cleanState(G, [STATE.signals, STATE.trust]);
     if (dirty && a.yes) { console.error('signals.json / trust.json have local changes:\n' + dirty); return 1; }
     const bad = sets.filter((s) => !codeReady(repo, s).fix);
