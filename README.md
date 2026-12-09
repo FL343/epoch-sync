@@ -402,7 +402,9 @@ deep) is never pushed; as the previous version its cells are compared with the l
 when the job took it at some point its rows, keys and revokes are still held as written (going back to the good
 table must not take out what the job took; the way out makes only the unreadable spot normal). The history the
 check remembers (row names, keys, their home rows, stamps) leaves out only a version the job took at no point; it
-judges past versions with the readers of the tree checked now, not the ones live at the time.
+judges past versions with the readers of the tree checked now, not the ones live at the time. It reads every time
+in UTC, the zone the job settles in, whatever the zone of the machine it runs on (a time written without a zone,
+which only a file that came in past the check can carry, is read there as the job reads it).
 On main, `data-check.yml` also runs the tool as it was before the push, so a push that weakens the tool still
 alerts; both runs read the data with the readers of the pushed tree -- a push that weakens the readers and
 changes the data together is the one the push gate refuses. Proving a code version inside the 10-minute

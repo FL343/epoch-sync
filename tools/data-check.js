@@ -1197,7 +1197,7 @@ function effectLock(A, cells, of, KA, KB, now, rowHomes) {
   return out;
 }
 
-function cli(argv, io) {
+function cliRun(argv, io) {
   const out = io || { log: (s) => console.log(s), err: (s) => console.error(s) };
   const val = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
   for (let i = 0; i < argv.length; i++) {
@@ -1224,7 +1224,45 @@ function cli(argv, io) {
   return r.errors.length ? 1 : 0;
 }
 
+// Every reading in UTC, whatever the machine's zone (O1247, coordinator 12-09 14:48): the job settles on GitHub, the
+//   GitLab fallback and Cloud Run, all in UTC with no TZ set, and its readers read a time written without a zone in the
+//   process's zone (attest isoMs: Date.parse(String(v)) -- a bare 7 is midnight of 2001-07-01 there). Only a file that
+//   came in past the check carries such a time (the self-check takes YYYY-MM-DDTHH:MM:SSZ alone; main's 96 versions:
+//   none), but then the same push gave another effect line and digest on a UTC+8 machine than on the job's. So the
+//   command and each exported function run in UTC: TZ=UTC set in this process for the call (node applies a TZ set at run
+//   time, Windows and Linux, tried 12-09), and the caller's zone put back after it -- on Windows deleting TZ leaves the
+//   process in the last zone set, so the zone it had (Intl's name for it) is written back when deleting does not bring it
+//   back. If setting TZ changes nothing the call throws: could not check (exit 2), never an answer in another zone.
+//   Not chosen: a UTC child process per call (the tests make thousands of calls) and refusing when the process is not in
+//   UTC (every caller would have to remember TZ=UTC -- the gate, data-check.yml, the push tool's dry run, the tests).
+//   "In UTC already" is TZ=UTC itself (a call inside a call; the job's runners set no TZ, so they switch too), never a
+//   reading that happens to match: a zone at +0 on one day is not UTC on another (Atlantic/Azores is +0 in July and -1
+//   in January). The readings checked after setting TZ, and compared to put the caller's zone back, are a January and a
+//   July instant. test/data-check-zone.js holds both entries in five zones, in summer and in winter.
+const UTC_PROBES = [['2001-01-01T00:00:00', Date.UTC(2001, 0, 1)], ['2001-07-01T00:00:00', Date.UTC(2001, 6, 1)]];
+const readsUtc = () => UTC_PROBES.every(([s, ms]) => Date.parse(s) === ms);
+const readings = () => UTC_PROBES.map(([s]) => Date.parse(s)).join();
+function utc(fn) {
+  return function utcCall(...args) {
+    if (process.env.TZ === 'UTC' && readsUtc()) return fn.apply(this, args);   // in UTC already (or inside a call)
+    const had = Object.prototype.hasOwnProperty.call(process.env, 'TZ'), was = process.env.TZ, before = readings();
+    let zone; try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { zone = undefined; }
+    const putBack = () => {
+      if (had) process.env.TZ = was; else delete process.env.TZ;
+      if (readings() !== before && zone) process.env.TZ = zone;
+    };
+    process.env.TZ = 'UTC';
+    if (!readsUtc()) { putBack(); throw new Error('could not read times in UTC: TZ=UTC set in this process changed nothing (node ' + process.version + ') -- run it with TZ=UTC'); }
+    try { return fn.apply(this, args); } finally { putBack(); }
+  };
+}
+function cli(argv, io) {
+  const out = io || { log: (s) => console.log(s), err: (s) => console.error(s) };
+  try { return utc(cliRun)(argv, out); } catch (e) { out.err('data-check: could not check -- ' + (e && e.message ? e.message.split('\n')[0] : e)); return 2; }
+}
+
 module.exports = { dupKeys, dupFindings, jtext, canon, jobReadFails, jobReadsSomewhere, jobReadPart, keysAbs, keysNotes, identOf, outcomeAt, rowCells, keyLines, rulesEff, rulesLines, rulesAbs, rawLines, unknownNames, memory, side, codeOfCommit,
   trailersOf, check, cli, routineShapes, effectLock, worseNow, ELP_FROM, ISO, FAR, TAG, OTHER, NEVER_NOTE };
+for (const k of Object.keys(module.exports)) if (typeof module.exports[k] === 'function' && k !== 'cli') module.exports[k] = utc(module.exports[k]);
 
 if (require.main === module) process.exit(cli(process.argv.slice(2)));
