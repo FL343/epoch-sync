@@ -1382,13 +1382,40 @@ function fixed() {
       const steps = [S('inject: ' + (what === 'row' ? 'a new row' : 'a key added to the live row') + ', the job ' + (how === 'none' ? 'reading it at no point' : how === 'part' ? 'reading it at some points' : 'taking an elp nested deep'), (t, r, now) => ({ keys: text(addTo(spot(how, t, now, false), what), how), rules: r }), undefined, { inject: true })];
       if (how === 'none') {
         steps.push(S('back to the last good table', () => ({ keys: base, rules: null }), 'digest', { raw: true }));
-        steps.push(what === 'row' ? S('the real package registers the row (two keys never seen)', (t, r) => { t.keys[NRm] = row([newKey(), newKey()], T0, 'ea', 8); return { keys: t, rules: r }; }, 'routine')
+        // (12-09 18:42: what memory left out is kept apart -- the row name came in with the version the job read nothing from,
+        //   so its registration is no routine: a digest whose screen names it)
+        steps.push(what === 'row' ? S('the real package registers the row (two keys never seen): a digest naming the row left out', (t, r) => { t.keys[NRm] = row([newKey(), newKey()], T0, 'ea', 8); return { keys: t, rules: r }; }, 'digest',
+          { check: (r) => (Array.isArray(r.effects) && r.effects.some((l) => l.indexOf('memory: row ' + NRm + ' came in') === 0) && Array.isArray(r.relative) && r.relative.some((l) => l.indexOf('!! memory: row ' + NRm) === 0) ? null : 'no memory line names ' + NRm + ': ' + J(r.effects || []).slice(0, 300)) })
           : S('a routine change afterwards (a new row)', act('new-row', 'ea'), 'routine'));
       } else {
         steps.push(S('back to the last good table: what the job took leaves', () => ({ keys: base, rules: null }), 'never', { raw: true, check: named(leaving) }));
         steps.push(S('the way out: only the unreadable spot made normal, the rest kept', () => ({ keys: addTo(spot(how, clone(base), T0, true), what), rules: null }), 'digest', { raw: true }));
       }
       runChain('memory-' + what + '-' + how, { keys: base }, steps);
+    }
+  }
+  // a base read in part whose change past the check also took a key out of its row, or moved it (coordinator 12-09 18:42
+  //   three): only the unreadable spot made normal is refused -- the key leaves its row against the last table the job
+  //   could use -- and the refusal says the way that lands; adding it back with a revoke stamp / moving it back lands
+  {
+    const DEEP_P = 100000;
+    const L1 = () => ids(LIVE)[0], O2 = () => ids(OLD)[0];
+    const partOld = (t) => { const i = t.keys[OLD].pubInfo[O2()]; i.revokedAt = iso(T0 - 2 * DAY); i.retiredAt = '__DEEP__'; return t; };
+    const fixOld = (t) => { const i = t.keys[OLD].pubInfo[O2()]; i.revokedAt = iso(T0 - 2 * DAY); i.retiredAt = iso(T0 - 3 * DAY); return t; };
+    const outOf = (t, R, id) => { t.keys[R].pubs = t.keys[R].pubs.filter((x) => x !== id); delete t.keys[R].pubInfo[id]; return t; };
+    const into = (t, R, id, more) => { t.keys[R].pubs.push(id); t.keys[R].pubInfo[id] = info('ea', 8, more); return t; };
+    const deepTxt = (t) => txt(t).replace('"__DEEP__"', '['.repeat(DEEP_P) + ']'.repeat(DEEP_P));
+    const said = (s) => (r) => (Array.isArray(r.errors) && r.errors.some((e) => e.indexOf(LIVE + ' key ' + L1().slice(0, 8) + ': leaves its row') >= 0 && e.indexOf(s) >= 0) ? null : 'the refusal does not say "' + s + '": ' + J(r.errors || []).slice(0, 400));
+    for (const how of ['out', 'moved']) {
+      const take = (t) => { outOf(t, LIVE, L1()); if (how === 'moved') into(t, OLD, L1()); return t; };
+      runChain('partial-key-' + how, { keys: base }, [
+        S('inject: ' + L1().slice(0, 8) + (how === 'out' ? ' taken out of ' + LIVE : ' moved from ' + LIVE + ' to ' + OLD) + ', and ' + OLD + ' read in part', (t, r) => ({ keys: deepTxt(take(partOld(t))), rules: r }), undefined, { inject: true }),
+        S('the way out that only makes the unreadable spot normal', () => ({ keys: take(fixOld(clone(base))), rules: null }), 'never',
+          { raw: true, check: said(how === 'out' ? 'add it back into row ' + LIVE + ' with a revoke stamp' : 'move it back into row ' + LIVE + ', out of row ' + OLD) }),
+        how === 'out'
+          ? S('the spot normal, and the key back into its row with a revoke stamp', (t, r, now) => { const u = fixOld(clone(base)); u.keys[LIVE].pubInfo[L1()].revokedAt = iso(now - HOUR); return { keys: u, rules: null }; }, 'digest', { raw: true })
+          : S('the spot normal, and the key moved back into its row', () => ({ keys: fixOld(clone(base)), rules: null }), 'digest', { raw: true }),
+      ]);
     }
   }
   // a row name no record can carry (past 32 bits, a leading 0): the self-check refuses it; one that came in past the check is
