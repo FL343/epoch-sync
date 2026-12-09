@@ -13,7 +13,7 @@ if (!/\nif \(require\.main === module\) process\.exit\(cli\(process\.argv\.slice
 const TMPROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-test-'));
 if (!process.env.RULES_CFG_FILE) process.env.RULES_CFG_FILE = path.join(TMPROOT, 'no-rules-cfg.json');   // never the live numbers (test/no-live-cfg.js)
 const DC = require(path.join(ROOT, 'tools', 'data-check.js'));
-const { once, judged } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
+const { once, judged, caught, taken, trueOrThrow } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
 const CH = require(path.join(ROOT, 'tools', 'code-hash.js'));
 const PP = require(path.join(ROOT, 'points-plan.js'));
 const V = require(path.join(ROOT, 'validate.js'));
@@ -104,9 +104,9 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
   const w0 = W.commit({ 'attest-keys.json': table() }, 'base');
   const wt = (f) => { const t = table(); f(t); return t; };
   // each probe: the bad case of its kind, under the mutant -> true when it slips through (lands, or with no finding)
-  const lands = (M, base, files, now) => { W.g('reset', '-q', '--hard', base); const c = W.commit(files, 'x'); let r; try { r = M.check({ root: W.dir, code: ROOT, base, head: c, now: now === undefined ? NOW : now }); } catch (e) { return false; }
-    if (!r.errors.length) return true; if (!r.needs.length) return false; W.g('reset', '-q', '--soft', base); const c2 = W.commit(files, 'x\n\nData-check-allow: ' + r.needs[0]); try { return M.check({ root: W.dir, code: ROOT, base, head: c2, now: now === undefined ? NOW : now }).errors.length === 0; } catch (e) { return false; } };
-  const routine = (M, base, files, now) => { W.g('reset', '-q', '--hard', base); const c = W.commit(files, 'x'); try { const r = M.check({ root: W.dir, code: ROOT, base, head: c, now: now === undefined ? NOW : now }); return r.errors.length === 0 && r.tier === 'routine'; } catch (e) { return false; } };
+  const lands = (M, base, files, now) => { W.g('reset', '-q', '--hard', base); const c = W.commit(files, 'x'); let r; try { r = M.check({ root: W.dir, code: ROOT, base, head: c, now: now === undefined ? NOW : now }); } catch (e) { return caught(e, false); }
+    if (!r.errors.length) return true; if (!r.needs.length) return false; W.g('reset', '-q', '--soft', base); const c2 = W.commit(files, 'x\n\nData-check-allow: ' + r.needs[0]); try { return M.check({ root: W.dir, code: ROOT, base, head: c2, now: now === undefined ? NOW : now }).errors.length === 0; } catch (e) { return caught(e, false); } };
+  const routine = (M, base, files, now) => { W.g('reset', '-q', '--hard', base); const c = W.commit(files, 'x'); try { const r = M.check({ root: W.dir, code: ROOT, base, head: c, now: now === undefined ? NOW : now }); return r.errors.length === 0 && r.tier === 'routine'; } catch (e) { return caught(e, false); } };
   const wRev = (() => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2099010101'].pubInfo[hx('e')].revokedAt = iso(NOW - DAY); return W.commit({ 'attest-keys.json': t }, 'revoked'); })();
   const wR2 = (() => { W.g('reset', '-q', '--hard', w0); const f = path.join(W.dir, 'rules-cfg.json'); let r = RC.read(f); let nx = RC.next(r.cfg, r.log, { [PP.CFG_KEYS[0]]: 0.5 }, iso(NOW - MIN)); fs.writeFileSync(f, RC.render(nx.cfg, nx.log)); W.commit({}, 'r1'); r = RC.read(f); nx = RC.next(r.cfg, r.log, { [PP.CFG_KEYS[0]]: 0.4 }, iso(NOW - MIN)); fs.writeFileSync(f, RC.render(nx.cfg, nx.log)); return W.commit({}, 'r2'); })();
   const r2 = JSON.parse(W.g('show', wR2 + ':rules-cfg.json'));
@@ -121,7 +121,7 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
       (M) => lands(M, w0, { 'attest-keys.json': wt((t) => delete t.keys['2026111801']) })],
     ['a version between base and head left unchecked (a push of net nothing leaves a key under a later row name)', [["base + '..' + opts.head", "opts.head + '..' + opts.head"]],
       (M) => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2099121501'] = { pubs: [hx('7')], sealed: true, pubInfo: { [hx('7')]: { ch: 'ea', elp: PP.ELP.VER } } }; W.commit({ 'attest-keys.json': t }, 'a row'); const c = W.commit({ 'attest-keys.json': table() }, 'back');
-        try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
+        try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).errors.length === 0; } catch (e) { return caught(e, false); } }],
     ['a key\'s home never shrinks (a row that gave up its copy stays a home: the key moved there past the check cannot go back)', [["if ([...hs].some((r) => rs.has(r))) for (const r of [...hs]) if (!rs.has(r)) hs.delete(r);", ""]],
       (M) => { const K = crypto.createPublicKey(crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), crypto.createHash('sha256').update('dc-test-home-shrinks').digest()]), format: 'der', type: 'pkcs8' })).export({ type: 'spki', format: 'der' }).slice(-32).toString('hex');
         const put = (rows) => { const t = table(); for (const R of rows) { t.keys[R].pubs.push(K); t.keys[R].pubInfo[K] = { ch: 'ea', elp: R === '2026112201' ? 7 : PP.ELP.VER }; } return t; };
@@ -171,9 +171,9 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
       (M) => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2099030101'] = { sealed: true }; W.commit({ 'attest-keys.json': t }, 'no pubs'); const c = W.commit({ 'attest-keys.json': table() }, 'taken out');
         return routine(M, c, { 'attest-keys.json': wt((x) => { x.keys['2099030101'] = { pubs: [hx('5')], sealed: true, pubInfo: { [hx('5')]: { ch: 'ea', elp: PP.ELP.VER } } }; }) }); }],
     ['any dc5 approves', [["if (digest && t.value === digest) { found = true; continue; }", "if (digest) { found = true; continue; }"]],
-      (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => { t.keys['2026111801'].pubInfo[hx('b')].keepUntil = iso(NOW + 9 * DAY); }) }, 'x\n\nData-check-allow: dc5-0123456789abcdef'); try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
+      (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => { t.keys['2026111801'].pubInfo[hx('b')].keepUntil = iso(NOW + 9 * DAY); }) }, 'x\n\nData-check-allow: dc5-0123456789abcdef'); try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).errors.length === 0; } catch (e) { return caught(e, false); } }],
     ['a trailer anywhere in the body (the body grepped, not git\'s trailer block)', [["'--format=%H%x00%(trailers:key=Data-check-allow,valueonly)%x1e'", "'--format=%H%x00%B%x1e'"], ["for (const v of t.split('\\n').map((x) => x.trim()).filter(Boolean))", "for (const v of t.split('\\n').map((x) => (/^Data-check-allow:\\s*(.*)$/i.exec(x.trim()) || [])[1]).filter(Boolean))"]],
-      (M) => { W.g('reset', '-q', '--hard', w0); const files = { 'attest-keys.json': wt((t) => { t.keys['2026111801'].pubInfo[hx('b')].keepUntil = iso(NOW + 9 * DAY); }) }; const c = W.commit(files, 'x'); const d = M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).digest; W.g('reset', '-q', '--soft', w0); const c2 = W.commit(files, 'x\n\nData-check-allow: ' + d + '\nmore\n\nlast'); try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c2, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
+      (M) => { W.g('reset', '-q', '--hard', w0); const files = { 'attest-keys.json': wt((t) => { t.keys['2026111801'].pubInfo[hx('b')].keepUntil = iso(NOW + 9 * DAY); }) }; const c = W.commit(files, 'x'); const d = M.check({ root: W.dir, code: ROOT, base: w0, head: c, now: NOW }).digest; W.g('reset', '-q', '--soft', w0); const c2 = W.commit(files, 'x\n\nData-check-allow: ' + d + '\nmore\n\nlast'); try { return M.check({ root: W.dir, code: ROOT, base: w0, head: c2, now: NOW }).errors.length === 0; } catch (e) { return caught(e, false); } }],
     ['the log need not be the base\'s (a logged revision\'s numbers changed)', [["if (rb.rev === ra.rev && !logOk(rawLog(rb), forms)) red(", "if (false) red("]],
       (M) => lands(M, wR2, { 'rules-cfg.json': J(Object.assign(clone(r2), { log: [Object.assign({}, r2.log[0], { vals: Object.assign({}, r2.log[0].vals, { [PP.CFG_KEYS[1]]: 0.2 }) })].concat(r2.log.slice(1)) })) })],
     ['a revision may skip', [["else if (rb.rev > ra.rev + 1) red(", "else if (false) red("]],
@@ -190,14 +190,14 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
     ['preexisting for a row the push touches', [["if (f.units.every(unitSame) && baseMsgs.has(f.msg)) pre.push(", "if (baseMsgs.has(f.msg)) pre.push("]],
       (M) => { W.g('reset', '-q', '--hard', w0); const t = table(); t.keys['2026112201'].sealed = 'true'; const c = W.commit({ 'attest-keys.json': t }, 'past the check'); const t2 = clone(t); t2.keys['2026112201'].at = iso(NOW); return lands(M, c, { 'attest-keys.json': t2 }); }],
     ['the base read with the head\'s readers', [["keysAbs(ja, ctx.base || ctx)", "keysAbs(ja, ctx)"]],
-      (M) => { try { return M.check({ root: CODEREPO.Rc.dir, base: CODEREPO.k0, head: CODEREPO.k1, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
+      (M) => { try { return M.check({ root: CODEREPO.Rc.dir, base: CODEREPO.k0, head: CODEREPO.k1, now: NOW }).errors.length === 0; } catch (e) { return caught(e, false); } }],
     ['--base not required', [["if (!opts.selfOnly && (opts.base === undefined || opts.base === null)) throw new Error(", "if (false) throw new Error("]],
-      (M) => { try { M.check({ root: W.dir, code: ROOT, head: w0, now: NOW }); return true; } catch (e) { return false; } }],
+      (M) => { try { M.check({ root: W.dir, code: ROOT, head: w0, now: NOW }); return true; } catch (e) { return caught(e, false); } }],
     ['--base 0 means "no base" (the comparison skipped)', [["const ZERO = /^(0{40}|0{64})$/;", "const ZERO = /^0+$/;"]],
-      (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => delete t.keys['2026111801']) }, 'x'); try { return M.check({ root: W.dir, code: ROOT, base: '0', head: c, now: NOW }).errors.length === 0; } catch (e) { return false; } }],
+      (M) => { W.g('reset', '-q', '--hard', w0); const c = W.commit({ 'attest-keys.json': wt((t) => delete t.keys['2026111801']) }, 'x'); try { return M.check({ root: W.dir, code: ROOT, base: '0', head: c, now: NOW }).errors.length === 0; } catch (e) { return caught(e, false); } }],
     ['a shallow clone accepted', [["=== 'true') throw new Error('a shallow clone", "=== 'never') throw new Error('a shallow clone"]],
       (M) => { const sh = path.join(TMPROOT, 'mutsh'); if (!fs.existsSync(sh)) { W.g('reset', '-q', '--hard', w0); W.commit({ 'x.txt': '1' }, 'one more'); cp.execFileSync('git', ['clone', '-q', '--depth', '1', 'file://' + W.dir.replace(/\\/g, '/'), sh], { stdio: 'ignore' }); }
-        try { M.check({ root: sh, code: ROOT, base: 'HEAD', head: 'HEAD', now: NOW }); return true; } catch (e) { return false; } }],
+        try { M.check({ root: sh, code: ROOT, base: 'HEAD', head: 'HEAD', now: NOW }); return true; } catch (e) { return caught(e, false); } }],
   ];
   try {
     mutants.forEach(([name, pairs, slips], n) => {
@@ -208,11 +208,13 @@ if (!process.env.DATA_CHECK_SKIP_SELFMUT) {
       fs.mkdirSync(path.dirname(f), { recursive: true });
       fs.writeFileSync(f, ms);
       const M = require(f);
-      const a = once('[10] "' + name + '", the mutant', () => slips(M) === true);
-      // the same probe on the original must not slip (else the probe proves nothing)
-      const b = once('[10] "' + name + '", the tool', () => slips(DC) === true);
-      const ok = a.value === true, orig = b.value === true;
-      T('[10] mutation "' + name + '" -> the case slips through the mutant, not through the tool', !missing.length && !a.threw && !b.threw && ok && !orig, 'not found ' + J(missing) + ', mutant ' + ok + ', original ' + orig + (judged(a, b) ? ' -- ' + judged(a, b) : ''));
+      // (the mutant's side should come out true: false over an exception a probe caught is run once more, its text printed)
+      const a = once('[10] "' + name + '", the mutant', () => trueOrThrow(() => slips(M) === true));
+      // the same probe on the original must not slip (else the probe proves nothing); a throw there is the probe's answer
+      //   (--base missing, a shallow clone ...: thrown -> it does not slip), its text kept for the detail
+      const b = once('[10] "' + name + '", the tool', () => { taken(); const v = slips(DC) === true; return { v, sw: taken() }; });
+      const ok = a.value === true, orig = !!b.value && b.value.v === true;
+      T('[10] mutation "' + name + '" -> the case slips through the mutant, not through the tool', !missing.length && !a.threw && !b.threw && ok && !orig, 'not found ' + J(missing) + ', mutant ' + ok + ', original ' + orig + (b.value && b.value.sw.length ? ' -- the tool\'s side caught: ' + b.value.sw.join(' || ') : '') + (judged(a, b) ? ' -- ' + judged(a, b) : ''));
     });
 
   } finally { fs.rmSync(mdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }

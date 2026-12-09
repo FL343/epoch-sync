@@ -15,6 +15,7 @@
 // node test/data-check-verifiers.js
 // ============================================================
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const { caught, taken } = require(path.join(__dirname, 'lib', 'once.js'));   // (a gate that throws answers true here; its text is kept)
 const ROOT = path.join(__dirname, '..');
 const A = require(path.join(ROOT, 'attest.js'));
 const C = require(path.join(ROOT, 'campaign.js'));
@@ -138,13 +139,15 @@ for (const [label, keys, want] of CASES) {
   const t = A.applyKeyPolicy({ [R]: { pubs: [K.pub], sealed: false } }, { channel: 'ea', nowMs: NOW });
   const g = Object.keys(GATE).map((n) => n + ' ' + GATE[n](VERIFY[n](recs[n], t), recs[n], t));
   T('[1] an unsealed row: each production gate says dev-key-on-prod', g.every((x) => / dev-key-on-prod$/.test(x)), g.join(' | '));
+  taken();
   const gs = { solo: A.soloSettleGate(VERIFY.solo(recs.solo, t), { allowDevKey: true }).settle, couch: A.couchSettleGate(VERIFY.couch(recs.couch, t), { allowDevKey: true }).settle,
     matchSig: A.matchSigGate(A.verifyMatchSig(recs.matchSig, t), { allowDevKey: true }).reason !== 'dev-key-on-prod',
     campaign: C.campaignGrantPlan(VERIFY.campaign(recs.campaign, t), { allowDevKey: true }).reason !== 'dev-key-on-prod',
-    campaignEndless: (() => { try { return CE.settlePlan(VERIFY.campaignEndless(recs.campaignEndless, t), { allowDevKey: true }).reason !== 'dev-key-on-prod'; } catch (e) { return true; } })(),
-    campaignStory: (() => { try { return CS.storySettlePlan(VERIFY.campaignStory(recs.campaignStory, t), { allowDevKey: true }).reason !== 'dev-key-on-prod'; } catch (e) { return true; } })(),
-    rfduo: (() => { try { return RF.settlePlan(VERIFY.rfduo(recs.rfduo, t), { allowDevKey: true }).reason !== 'dev-key-on-prod'; } catch (e) { return true; } })() };
-  T('[1] an unsealed row on the test board (allowDevKey): no gate says dev-key-on-prod', Object.values(gs).every(Boolean), J(gs));
+    campaignEndless: (() => { try { return CE.settlePlan(VERIFY.campaignEndless(recs.campaignEndless, t), { allowDevKey: true }).reason !== 'dev-key-on-prod'; } catch (e) { return caught(e, true); } })(),
+    campaignStory: (() => { try { return CS.storySettlePlan(VERIFY.campaignStory(recs.campaignStory, t), { allowDevKey: true }).reason !== 'dev-key-on-prod'; } catch (e) { return caught(e, true); } })(),
+    rfduo: (() => { try { return RF.settlePlan(VERIFY.rfduo(recs.rfduo, t), { allowDevKey: true }).reason !== 'dev-key-on-prod'; } catch (e) { return caught(e, true); } })() };
+  const sw = taken();
+  T('[1] an unsealed row on the test board (allowDevKey): no gate says dev-key-on-prod', Object.values(gs).every(Boolean), J(gs) + (sw.length ? ' -- caught: ' + sw.join(' || ') : ''));
 }
 // a check that the matrix has teeth: a signature broken after signing is bad-sig in every verifier
 {

@@ -26,6 +26,7 @@
 //       goes through the readers the tool loads (attest.loadPubTable / validate.js loadRulesCfg)
 //   [10] mutations of tools/data-check.js: test/data-check-mutants.js
 const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process'), crypto = require('crypto');
+const { once, judged, caught, trueOrThrow } = require(path.join(__dirname, 'lib', 'once.js'));   // (a throw is run once more, never a verdict)
 const ROOT = path.join(__dirname, '..');
 // before anything requires the tool: a tool that ran its command when required would end this file right here with the
 //   command's exit code (0 on good data) -- every case below silently not run ([6] checks the behaviour on a real process)
@@ -629,7 +630,8 @@ const CODEREPO = (() => {
     T('[6] --base all zeros (40): a new branch -> the self-check only, and the last line says so (not "routine")', z.status === 0 && /new branch/.test(z.out) && /^data-check: ok \(self-check only, nothing compared\)$/m.test(z.out) && !/routine/.test(z.out), z.out); }
   T('[6] --base 0 / 000 is no commit name (only 40 or 64 zeros mean "no base") -> exit 2', run(['--base', '0', '--head', c0]).status === 2 && run(['--base', '000', '--head', c0]).status === 2);
   T('[6] --self-only: the last line says self-check only', /^data-check: ok \(self-check only, nothing compared\)$/m.test(run(['--self-only', '--head', c0]).out));
-  T('[6] --json', (() => { const r = run(['--base', c0, '--head', c0, '--json']); try { const j = JSON.parse(r.out); return r.status === 0 && j.tier === 'routine'; } catch (e) { return false; } })());
+  { const x = once('[6] --json', () => trueOrThrow(() => { const r = run(['--base', c0, '--head', c0, '--json']); try { const j = JSON.parse(r.out); return r.status === 0 && j.tier === 'routine'; } catch (e) { return caught(e, false); } }));
+    T('[6] --json', !x.threw && x.value === true, judged(x)); }
   { const rd = fs.mkdtempSync(path.join(TMPROOT, 'unreadable-')); fs.mkdirSync(path.join(rd, 'attest-keys.json')); cp.execFileSync('git', ['-C', rd, 'init', '-q']);
     const o = io(); const st = DC.cli(['--root', rd, '--self-only'], o.io);
     T('[6] a data file on disk that cannot be read -> exit 2 (not "missing")', st === 2 && /could not check/.test(o.err.join(' ')), st + o.out.join(' ') + o.err.join(' ')); }
