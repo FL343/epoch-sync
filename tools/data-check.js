@@ -518,7 +518,10 @@ function retried(fn) { for (let i = 0; ; i++) { try { return fn(); } catch (e) {
 function rulesEff(text, ctx) {
   if (!ctx.tmp) ctx.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'data-check-'));   // (one per check; check() removes it)
   const f = path.join(ctx.tmp, RULES_FILE);
-  try { fs.unlinkSync(f); } catch (e) { /* none yet */ }
+  // (the file of the read before goes first: a side with no file reads the defaults only when it is gone. None there yet
+  //   is fine; another failure is retried, and one that stays is "could not check" -- never the read before taken for
+  //   this side; review 9 S3, coordinator 12-10 04:22)
+  retried(() => { try { fs.unlinkSync(f); } catch (e) { if (!(e && e.code === 'ENOENT')) throw e; } });
   if (text != null) retried(() => fs.writeFileSync(f, text));
   let cur;
   try { cur = ctx.V.loadRulesCfg(f); } catch (e) { const vals = {}; for (const k of ctx.PP.CFG_KEYS) vals[k] = ctx.PP.DEFAULTS[k]; cur = { rev: 0, vals, bad: 'the job\'s reader throws' }; }   // (the job's function: caught)
