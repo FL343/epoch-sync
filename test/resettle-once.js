@@ -101,7 +101,8 @@ console.log('=== Q413 / O920 / O922 one-shot re-settlement ===');
   // o1257 (O1257, 12-09): 16 resumed segments of the checkpoint-pick shape (two with their records gone, one of a signed run) + 4 later segments the same refusals stuck; its flag
   //   list = its keys; none shared with q413 (the ops lane runs --set q413,o1257 in one call); not the two old-timeline tails of
   //   another class, nor the team competitive run
-  eq('[1] o1257 20 keys, its flag list = its keys', [n('o1257'), JSON.stringify(R.FLAG_SETS.o1257) === JSON.stringify(Object.keys(R.SETS.o1257.keys))], [20, true]);
+  eq('[1] o1257 23 keys, its flag list = its keys', [n('o1257'), JSON.stringify(R.FLAG_SETS.o1257) === JSON.stringify(Object.keys(R.SETS.o1257.keys))], [23, true]);
+  T('[1] o1257 holds the 12-10 list-only additions (two resumes past / at the old head + one chain segment)', ['-252933846_789026872_7', '229224724_955008464_7', '2122401328_2116196939_7'].every((k) => k in R.SETS.o1257.keys));
   T('[1] o1257 holds the 12-09 contract-slot case (951527319_2116196939_7)', '951527319_2116196939_7' in R.SETS.o1257.keys);
   T('[1] o1257 holds the flag sweep\'s two (12-09; records gone)', '-633985638_2141751586_7' in R.SETS.o1257.keys && '-1891631547_1025936202_7' in R.SETS.o1257.keys);
   T('[1] o1257 and q413 share no key', Object.keys(R.SETS.o1257.keys).every((m) => !(m in R.SETS.q413.keys)));
