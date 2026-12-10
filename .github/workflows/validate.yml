@@ -205,6 +205,11 @@ jobs:
           # all boards are provisioned: a board missing from the listing is a config
           # regression -- fail loudly (e-mail) instead of silently skipping authority
           STRICT_BOARDS: '1'
+          # full board reads go up to PAGE_CAP pages of 5000 rows (validate.js readBoardAll; default 10 = 50k): raised to 20
+          #   (100k) on 2026-12-10 before the first board reached the old cap -- record shard 3 held 36,080 rows on
+          #   2026-12-08 (about +700 a day, 50k near the end of December), the XP board 33,286; a cut shard read has no single-player
+          #   fallback and holds every absent seat. readBoardAll warns once a run per board at 80% of the cap.
+          PAGE_CAP: '20'
           # campaign endless (Gold Rush) mass-anomaly mail (same inbox as the seedcap alert; unset = warning only)
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           FB_DIGEST_TO: ${{ secrets.FB_DIGEST_TO }}
