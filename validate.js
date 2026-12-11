@@ -8361,8 +8361,48 @@ const ABSENT_GRACE = {
   N: Math.max(0, Number(process.env.ABSENT_GRACE_N || 0) | 0),
   MS: Math.max(0, Number(process.env.ABSENT_GRACE_WINDOW_MS || 7 * 86400000)),
 };
-// the graces an account has listed inside the window; nothing is written
+// ---- O1276 (companion ROADMAP; the user's call of 2026-12-11 through the coordinator FU6: the switch first, this cap right
+//   after): a ranked player who came back into a 2V2 / 3V3 that turned into a brawl while he was gone (O1094) settles by his
+//   own place the first TEAM_BACK.N times in 7 days only ----
+// What it is about: with TD on, a seat gone at a round's end turns the match into a brawl; if he comes back and finishes (his
+//   own finished record, no leave), he settles by his own place (+30 / -10 bounds), not on his team's row.
+// The rule (the user's call through FU6): the first TEAM_BACK.N come-backs of an account inside TEAM_BACK.MS settle by place as
+//   ever and are listed (leavers[pid].rb = [[epoch seconds, match hash], ...], window-pruned when written); from the next one on he
+//   settles on his team's loss -- the team plan this settle already makes for the match (rsPlan: the team nobody of which had dropped
+//   recorded as the winner, the Q8 call), so the relegation series applies as it would have. His teammates who stayed and the
+//   other team settle as before (the brawl plan, its bounds, the team-win floor). Nothing else of his moves: XP, the win
+//   records and the rating (a turned match writes none) read the brawl as before.
+//   Who came back (the reader's own reading; rules-season counts its baseline the same way): a seat of the match's majority
+//   mask (teamDropOf: gone when the host judged the turn) whose own record on the shards is a finished one (disp 0 / 10).
+//   A seat back on someone else's word only (Q185 agreed-back, Q263 stand-ins) is not a come-back of his own.
+// The quota shares Q447's (ABSENT_GRACE): TEAM_BACK.SHARE 'one' (the default: FU6 12-11 15:00, the user having left it to the
+//   coordinator): a Q447 grace inside the window spends his come-back (he settles on his team's loss), but a come-back does
+//   not spend the grace (no new case of a fined leave: architecture decision 10). 'two': each spends the other.
+// Two options (TEAM_BACK_N, a literal of the run step too; FU6 2026-12-12, the user picks before the switch): '2' = the third inside
+//   the window is the first on his team's loss, '1' = the second is. Anything else reads as 2, the lenient one: an
+//   honest player on a bad line can come back twice in a week.
+// Off unless TEAM_BACK_CAP is '1' (validate.yml run step, a literal): off = nothing read, nothing listed, the settle byte for
+//   byte the one before O1276 (test/team-drop.js [14]). A leaver state that does not load reads as {} (loadLeavers, O1274):
+//   nobody has come back yet, the lenient side. The cap audit (seedcap.js) reads records only, never this state: untouched.
+const TEAM_BACK = {
+  ON: process.env.TEAM_BACK_CAP === '1',
+  N: process.env.TEAM_BACK_N === '1' ? 1 : 2,
+  MS: Math.max(0, Number(process.env.TEAM_BACK_WINDOW_MS || 7 * 86400000)),
+  SHARE: process.env.TEAM_BACK_SHARE === 'two' ? 'two' : 'one',
+};
+// the entries of one of the account's lists ('ag' / 'rb') inside a window, a match's own entry left out (a settle read again)
+function stateListIn(leavers, p, key, now, ms, m) {
+  const e = leavers && leavers[p];
+  if (!e || !Array.isArray(e[key])) return 0;
+  const from = Math.floor((now - ms) / 1000), mh = m == null ? null : mhOfKey(m);
+  return e[key].filter((x) => Array.isArray(x) && Number(x[0]) > from && (mh === null || (x[1] | 0) !== mh)).length;
+}
+// the graces an account has listed inside the window; nothing is written (O1276 'two': his come-backs listed count too)
 function absentGraceUsed(leavers, p, now) {
+  return absentGraceOwn(leavers, p, now) + ((TEAM_BACK.ON && TEAM_BACK.SHARE === 'two') ? stateListIn(leavers, p, 'rb', now, TEAM_BACK.MS) : 0);
+}
+// ... his graces alone (the count before O1276)
+function absentGraceOwn(leavers, p, now) {
   const e = leavers && leavers[p];
   if (!e || !Array.isArray(e.ag)) return 0;
   const from = Math.floor((now - ABSENT_GRACE.MS) / 1000);
@@ -8402,6 +8442,34 @@ function returnAbsentGrace(leavers, p, m) {
   if (!e.ag.length) delete e.ag;
   return (e.ag ? e.ag.length : 0) < n;
 }
+// O1276 (see TEAM_BACK): the seats of a turned match that came back: in the majority mask, with a finished record of their own
+//   (disp 0 = finished, 10 = finished without the host's summary) -> [{ seat, steamID }]
+function teamBackSeats(g, turned) {
+  if (!turned || !turned.mask) return [];
+  const out = [];
+  for (const r of g) {
+    const seat = r.d[5] | 0, dc = r.dispCode | 0;
+    if (!((turned.mask >> seat) & 1) || (dc !== 0 && dc !== DISP_NOSUMMARY)) continue;
+    if (!out.some((x) => x.seat === seat)) out.push({ seat, steamID: String(r.steamID) });
+  }
+  return out.sort((a, b) => a.seat - b.seat);
+}
+// his come-backs (and, as the quota is shared, his Q447 graces) inside the window, this match's own entries left out: its listing
+//   (a settle read again) and its grace (convicted absent first, his finished record landed after, the grace not yet returned)
+function teamBackUsed(leavers, p, now, m) {
+  return stateListIn(leavers, p, 'rb', now, TEAM_BACK.MS, m) + stateListIn(leavers, p, 'ag', now, TEAM_BACK.MS, m);
+}
+// a come-back settled by place: listed (window-pruned), keyed by the match (a settle read again lists it once)
+function noteTeamBack(leavers, p, now, m) {
+  const e = leavers[p] = leavers[p] || { leaves: 0, lastMatch: '' };
+  const from = Math.floor((now - TEAM_BACK.MS) / 1000), mh = mhOfKey(m);
+  const kept = Array.isArray(e.rb) ? e.rb.filter((x) => Array.isArray(x) && Number(x[0]) > from && (x[1] | 0) !== mh) : [];
+  e.rb = kept.concat([[Math.floor(now / 1000), mh]]);
+  return e;
+}
+// the row "his team lost" of a turned match: the team plan of the same settle (the team nobody of which had dropped as the
+//   winner). O1276 settles a second come-back on it; O1273 (option B, not built) would floor the stayers on the same row.
+function teamLossRowOf(rsPlan, sid) { return (rsPlan && rsPlan[sid]) || null; }
 // per-record point gain, mirroring the client per-game formula + credit rules. rank0 = 0-based; factor = repeat-leaver discount.
 //   valid = full (rank + money + ranked x + daily-first); innocent = base only; abandoner = 0.
 //   boostMult = permanent level boost, applied as the LAST step inside the per-game formula
@@ -19575,6 +19643,28 @@ async function main() {
         : (absSeats.length
           ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat).concat(absSeats), winTeam: t2Win, absent: absentIn, finished: finishedIn }, RUSH_RUN)
           : rsPlan);
+      // O1276 (see TEAM_BACK): who came back into this turned match, and the row each settles on -- by place (rsPlanT) the
+      //   window's first TEAM_BACK.N times, his team's loss (teamLossRowOf(rsPlan)) after them. Off: the line only; nothing read, nothing listed.
+      //   Decided here (nothing written); a come-back by place is listed in the points loop below, where his points line is written
+      //   (a settle that writes him no points spends nothing).
+      const backLoss = new Set(), backFirst = new Set();
+      if (turned) {
+        for (const b of teamBackSeats(g, turned)) {
+          const sid = b.steamID, ranked = !!(lpId && seatLp(sid));
+          const mine = turnedOpp >= 0 && teamOfSeat(b.seat, teamSizeOfMt(matchType)) === 1 - turnedOpp;
+          let how;
+          if (!TEAM_BACK.ON) how = 'by place as before (O1276 off)';
+          else if (!ranked) how = 'by place: a quick seat (no points), not counted';
+          else if (noRating) how = 'no points at this settle, not counted';
+          else if (!mine) how = 'by place: no team recorded as the winner, not counted';
+          else {
+            const used = teamBackUsed(leavers, pid(sid), nowMs, c.m);
+            if (used >= TEAM_BACK.N) { backLoss.add(sid); how = 'settled as his team\'s loss: ' + used + ' come-back(s) / grace(s) inside the window (quota ' + TEAM_BACK.N + ', shared ' + TEAM_BACK.SHARE + '-way)'; }
+            else { backFirst.add(sid); how = 'by place: ' + (used + 1) + ' of ' + TEAM_BACK.N + ' inside the window, listed'; }
+          }
+          console.log('  team-drop-back ' + c.m + ': seat ' + b.seat + ' = ' + plog(sid) + ' came back (his own finished record), place ' + rankOf[sid] + ' -- ' + how + ' (O1276)');
+        }
+      }
       // Q264: the points plan of a player who settles as before Q227: the players rated here at their places there
       const ownRows = stoodOwn.size ? planIn.filter((q) => !stoodIds.has(String(q.steamID))).map((q) => Object.assign({}, q, { rank: rankNo[q.steamID] })) : null;
       const rsPlanOwn = ownRows ? reducedStakesPlan(ownRows, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType), RUSH_RUN) : null;
@@ -19585,7 +19675,7 @@ async function main() {
           const T = turned
             ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat), absent: absentIn, finished: finishedIn, conv: { mask: turned.mask, floor: turnedFloor } }, RUSH_SHADOW_X)
             : (absSeats.length ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat).concat(absSeats), winTeam: t2Win, absent: absentIn, finished: finishedIn }, RUSH_SHADOW_X) : base);
-          return { T, own: ownRows ? reducedStakesPlan(ownRows, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType), RUSH_SHADOW_X) : null };
+          return { T, base, own: ownRows ? reducedStakesPlan(ownRows, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType), RUSH_SHADOW_X) : null };   // O1276: base = the row of a come-back past the quota
         } catch (eR) { rushShRun.fails++; ghWarn('rush-shadow ' + c.m + ': ' + String((eR && eR.message) || eR).slice(0, 120) + ' -- the match settled as ever (O1152)'); return null; }
       })() : null;
       // O1122 shadow (gap-shadow.js, see GAP_SHADOW_ON): the table's spread and its diamond-and-up lines, logged -- the plan
@@ -19644,7 +19734,9 @@ async function main() {
         if (lpId && seatLp(r.id)) {   // quick = MMR only; visible LP ladder is ranked-only (O716: by the seat's own entry, D3)
           const cur = lp[r.id] == null ? 0 : lp[r.id];
           const own = stoodOwn.has(String(r.id)), nP = (own ? live.length : parts.length) + guests.length;   // Q264: as before Q227 for him (O989: a guest counts)
-          const rs = own ? (rsPlanOwn && rsPlanOwn[r.id]) : (rsPlanT && rsPlanT[r.id]);
+          const backL = backLoss.has(String(r.id));   // O1276: a come-back past the quota settles on his team's loss
+          if (backFirst.has(String(r.id))) noteTeamBack(leavers, pid(r.id), nowMs, c.m);   // O1276: inside the quota, listed with the line it settles
+          const rs = own ? (rsPlanOwn && rsPlanOwn[r.id]) : (backL ? teamLossRowOf(rsPlan, r.id) : (rsPlanT && rsPlanT[r.id]));
           // the plan's delta (or the plain lpDelta at his own place), then the promotion/relegation series clamp: decisive line
           //   crossing for the boundary-zone match (won: plan-supplied -- unit average rank / team outcome -- else top-half at his
           //   own rank). PROTECTED (flag 2) keeps its compressed natural loss; a seed settle (first ranked) skips the clamp too;
@@ -19655,7 +19747,7 @@ async function main() {
           let rushShTag = '';
           if (rushSh) {
             try {
-              const rs2 = own ? (rushSh.own && rushSh.own[r.id]) : (rushSh.T && rushSh.T[r.id]);
+              const rs2 = own ? (rushSh.own && rushSh.own[r.id]) : (backL ? teamLossRowOf(rushSh.base, r.id) : (rushSh.T && rushSh.T[r.id]));   // O1276: the row his line settles on
               const sl2 = settleLine(cur, rs2, rankX[r.id], nP, Object.assign(lineMode(r.id), { rush: RUSH_SHADOW_X }));
               const held2 = !!(rs2 && (rs2.why || []).indexOf('rush_held') >= 0);
               const q2 = planIn.find((x) => String(x.steamID) === String(r.id)), mm2 = planIn.map((x) => x.mmr | 0), mean2 = mm2.reduce((x, y) => x + y, 0) / (mm2.length || 1);
@@ -19705,7 +19797,7 @@ async function main() {
           if (rsR && rsR.flag) reveal[r.id] = { matchHash: g[0].d[3] | 0, seed: g[0].d[4] | 0, flag: rsR.flag, adjDelta: d, normalDelta: rsR.normalDelta };
           lpLine = ' | pts ' + cur + (d >= 0 ? '+' : '') + d + '->' + nv + (rsR && rsR.flag ? (' [' + (rsR.flag === 1 ? 'UPSET' : 'PROTECTED') + ' normal ' + rsR.normalDelta + ']') : '')
             + (caught > 0 ? (' [CATCH-UP +' + caught + ' toward ' + (cuOf(skill[pid(r.id)])) + ']') : '')
-            + (turned ? (' [BRAWL' + (sl.floor ? ', team-win floor' : ((rs && (rs.why || []).indexOf('conv_cap') >= 0) ? ', held at ' + (d0 < 0 ? pointsPlan.CONV_MIN : pointsPlan.CONV_MAX) : '')) + ']') : '')
+            + (turned ? (' [BRAWL' + (backL ? ', came back again: his team\'s loss (O1276)' : '') + (sl.floor ? ', team-win floor' : ((rs && (rs.why || []).indexOf('conv_cap') >= 0) ? ', held at ' + (d0 < 0 ? pointsPlan.CONV_MIN : pointsPlan.CONV_MAX) : '')) + ']') : '')
             + (series ? (' [SERIES ' + (wonLike ? 'PROMOTED' : 'RELEGATED') + ' from ' + d0 + ']') : '')
             + (sl.held ? ' [HELD at the top tier\'s line: a protected loss]' : '')
             + (placingNow.has(r.id) ? (' [PLACEMENT ' + ((placedN[r.id] | 0) + 1) + '/' + PLACEMENT_TARGET + (sl.capped ? ', held under master' : '') + ']') : '')
@@ -20705,6 +20797,7 @@ Object.assign(module.exports, { resultRecOf, keptKeys, keptSeal, keptOpen, keptK
 Object.assign(module.exports, { leaverXpRecordOnlyUntil, LEAVER_XP_RECORD_ONLY, LEAVER_XP_RECORD_ONLY_MAX_MS });   // M194 / W57 demo Next Fest: leaves recorded, XP not discounted
 Object.assign(module.exports, { leaverSwitchUntil, LEAVER_XP_RECORD_ONLY_CHANNELS, leaverLpFineOf, LEAVER_LP_EASY_ON, LEAVER_LP_FINE });   // O777 launch week: + the main channel, window leaves marked, ranked leave fine
 Object.assign(module.exports, { ABSENT_GRACE, absentGraceUsed, absentGraceFine, absentGraceSaves, absentGraceFree, absentGraceBack, noteAbsentGrace, returnAbsentGrace });   // cloud audit Q447 the week's first ranked absence is not fined (test/absent-fine-grace.js)
+Object.assign(module.exports, { TEAM_BACK, stateListIn, teamBackSeats, teamBackUsed, noteTeamBack, teamLossRowOf });   // O1276 a come-back past the quota into a turned match settles as his team's loss (test/team-drop.js [14])
 Object.assign(module.exports, { leaverEntry, noteLeave, unnoteLeave, leaverWindowOf, leaverFactorOf, noteFinish });   // O717 N2: the leave window
 Object.assign(module.exports, { LEAVER_EASE_ON, LEAVER_XP_EASE, LEAVE_LADDER, ladderStep, ladderLevelOf, ladderFine, ladderTidy, ladderAdd, ladderDrop });   // O778 the leaves eased (test/leave-ladder.js)
 Object.assign(module.exports, { NL_OPP_CAP, NL_REPEAT });   // cloud audit Q161 named-only losing seats counted on the account

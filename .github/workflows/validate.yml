@@ -231,6 +231,17 @@ jobs:
           # counted. 0 / unset = every conviction fined (the status quo). Main channel only (the only one with a points board).
           # test/absent-fine-grace.js pins this line.
           ABSENT_GRACE_N: '1'
+          # O1276 (companion ROADMAP; the user 2026-12-11 "push it first, the cap after" through FU6): a ranked player who came
+          #   back into a 2V2 / 3V3 that turned into a brawl while he was gone settles by his own place the first TEAM_BACK_N times
+          #   in 7 days; after them on his team's loss (the relegation series in the band; validate.js TEAM_BACK). '0' = off:
+          #   nothing read or listed, the settle byte for byte as before; '1' = on. TEAM_BACK_N: '2' = the third inside the window is
+          #   the first on the loss (FU6's pick 2026-12-12: lenient first), '1' = the second is. TEAM_BACK_SHARE: how it shares the quota with
+          #   Q447 above -- 'one' (FU6 2026-12-11 15:00, the user's answer: "you decide"): a Q447 grace spends the come-back, a
+          #   come-back does not spend the grace (no new fined leave); 'two': each spends the other. Literal lines: the recovery
+          #   layers replay this step's env. test/team-drop.js [14] pins them (main channel only).
+          TEAM_BACK_CAP: '0'
+          TEAM_BACK_N: '2'
+          TEAM_BACK_SHARE: 'one'
           # O778 (companion KNIFE_O778_LEAVER_EASE_PLAN; the user 2026-11-29 "push it, check it, then switch it on", and his nod
           #   for this line in the rules-073 session): the leaves eased -- the XP table (from 30 events: <= 10% no discount, 10-20%
           #   x0.75, more x0.5; the old one from 20: <= 5% none, 5-15% x0.5, more x0.3) and the ranked leave ladder (the 1st leave = his tier's last place + 10,

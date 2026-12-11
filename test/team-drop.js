@@ -25,6 +25,10 @@
 //   [12] a team-gamble refusal (rank 0) inside a turned 3V3: a refusal as ever -- the refuser struck (a first strike:
 //        free), the match unsettled, nobody else flagged; units: the accusation pass and the lanes' rank copies under the
 //        verdict (what they read a turned match as)
+//   [14] O1276 (TEAM_BACK_CAP; the user 12-11 through FU6): a player who came back into a turned match (in the majority
+//        mask, a finished record of his own) settles by place the window's first TEAM_BACK_N times (1 or 2) and is listed (leavers
+//        rb); the next inside the window settles on his team's loss (the series in the band); a Q447 grace spends it (one-way, the
+//        default; 'two' = each spends the other); off = every write and the list byte for byte as before; mutants m1-m7
 //   [10] mutants: each rule taken out turns a check above red
 // State isolation is structural (every *_FILE var scanned and redirected, cwd = temp dir), like test/strict-gate.js.
 const { spawnSync } = require('child_process');
@@ -84,7 +88,7 @@ function runCron(boards, files, env, script) {
     const sumPath = path.join(dir, 'summary.md'); fs.writeFileSync(sumPath, '');
     const stateEnv = {};
     for (const k of FILE_VARS) stateEnv[k] = path.join(dir, k.toLowerCase() + '.json');
-    for (const k of Object.keys(files || {})) fs.writeFileSync(stateEnv[k], JSON.stringify(files[k]));
+    for (const k of Object.keys(files || {})) fs.writeFileSync(stateEnv[k], (files[k] && files[k].RAW != null) ? String(files[k].RAW) : JSON.stringify(files[k]));   // { RAW: text }: a file that does not parse ([14])
     const base = Object.assign({}, process.env);
     for (const k of SCRUB) delete base[k];
     const e = Object.assign(base, {
@@ -527,6 +531,146 @@ try {
     T('[12] seat 5 refuses: a refusal as ever -- he is struck (a first strike: free), the match stays unsettled', ref.allOk && /team2 lone dissent [^\n]*seat 5 = [^\n]*-> strike, verdict free/.test(all) && strikesOf(ref.r3, F) === 1 && !processedOf(ref.r3).has(keyOf(9, H12 + 1)),
       all.split('\n').filter((l) => /dissent|sanity|brawl/.test(l)).slice(0, 4).join(' | ').slice(0, 500));
     T('[12] ... and only he is flagged', (sigOf(ref.r3, F).f | 0) >= 1 && [A, B, C, D].every((s) => !(sigOf(ref.r3, s).f | 0) && strikesOf(ref.r3, s) === 0), J([A, B, C, D, F].map((s) => sigOf(ref.r3, s).f | 0)));
+  }
+
+  // ---- [14] O1276: the second come-back of an account inside the window settles as his team's loss ----
+  {
+    const mhOfK = (k) => { const L = {}; v.noteTeamBack(L, 'p', Date.now(), k); return L.p.rb[0][1]; };   // the match hash the lists carry (validate.js mhOfKey)
+    const H13 = 0x9480, SC13 = [9000, 800, 7000, 5000];   // places: A 1, C 2, D 3, B 4 (B came back)
+    const OTH = () => CHARS(4).concat(TD(3, 2, { abs: { 1: [3, 4] } })), OWN = () => CHARS(4).concat(TD(3, 2));   // B's own block: he restarted, his own absences 0
+    const back = (h, o) => {
+      o = o || {};
+      const mt = o.mt || 6;
+      return [settle(mt, h, 0, ROS, { rank: 1, win: 1, scores: SC13, tail: OTH() }), settle(mt, h, 1, ROS, { rank: 4, scores: SC13, tail: OWN(), disp: o.dispB | 0 }),
+        settle(mt, h, 2, ROS, { rank: 2, win: 1, scores: SC13, tail: OTH() }), settle(mt, h, 3, ROS, { rank: 3, win: 1, scores: SC13, tail: OTH() })]
+        .concat([0, 1, 2, 3].map((s) => startRec(mt, h, s, ROS)));
+    };
+    const two13 = (recs, o) => {
+      o = o || {};
+      const r1 = runCron(boardsWith(recs, o.pts), o.files, o.env, o.script);
+      const r2 = runCron(boardsWith(recs, o.pts), advance(r1.state, FLOOR + 1000), o.env, o.script);
+      return { r1, r2, ok: r1.code === 0 && r2.code === 0, out: r1.out + r2.out };
+    };
+    const T0 = Math.floor(Date.now() / 1000), ago = (days) => T0 - Math.round(days * 86400);
+    const lv = (list) => ({ LEAVERS_FILE: { [v.pid(B)]: Object.assign({ leaves: 0, lastMatch: '' }, list) } });
+    const rbOf = (x) => ((((x.r2.state.LEAVERS_FILE || {})[v.pid(B)]) || {}).rb) || null;
+    const ON = { TEAM_BACK_CAP: '1', TEAM_BACK_N: '1' }, ON2 = { TEAM_BACK_CAP: '1', TEAM_BACK_N: '2' };
+    const pts4 = (x) => [A, B, C, D].map((s) => ptsOf(x.r2, s));
+    const line13 = (x) => (x.out.match(/team-drop-back[^\n]*/) || [''])[0];
+    const BACKLINE = /team-drop-back [^\n]*: seat 1 = [0-9a-f]+ came back \(his own finished record\), place 4 -- /;
+    const ctl = two13(back(H13));
+    T('[14] control (switch off, nothing listed): B came back placed last of four: by place -10; A +30, C / D their team win +21', ctl.ok && processedOf(ctl.r2).has(keyOf(6, H13))
+      && J(pts4(ctl)) === J([2530, 2490, 2521, 2521]) && BACKLINE.test(ctl.out) && /by place as before \(O1276 off\)/.test(ctl.out) && leavesOf(ctl.r2, B) === 0, J(pts4(ctl)) + ' ' + line13(ctl));
+    T('[14] switch off: the control writes no rb list at all', !rbOf(ctl), J(rbOf(ctl)));
+    const offL = two13(back(H13), { files: lv({ rb: [[ago(1), 1]] }) });
+    T('[14] switch off with a come-back listed a day ago: every write byte for byte the control\'s, the list as it was (nothing read, nothing listed)',
+      offL.ok && [5, 6, 7, 8].every((id) => [A, B, C, D].every((s) => J(writesFor(offL.r2, id, s)) === J(writesFor(ctl.r2, id, s)))) && J(rbOf(offL)) === J([[ago(1), 1]]),
+      J(pts4(offL)) + ' rb ' + J(rbOf(offL)));
+    const first = two13(back(H13 + 1), { env: ON });
+    T('[14] switch on, his first come-back: by place as the control, listed once', first.ok && J(pts4(first)) === J([2530, 2490, 2521, 2521]) && (rbOf(first) || []).length === 1
+      && /by place: 1 of 1 inside the window, listed \(O1276\)/.test(first.out), J(pts4(first)) + ' rb ' + J(rbOf(first)) + ' ' + line13(first));
+    const second = two13(back(H13 + 2), { env: ON, files: lv({ rb: [[ago(2), 7]] }) });
+    T('[14] switch on, the second inside the window: B on his team\'s loss -7; the stayer and the other team as the control', second.ok && J(pts4(second)) === J([2530, 2493, 2521, 2521])
+      && /settled as his team's loss: 1 come-back\(s\) \/ grace\(s\) inside the window \(quota 1, shared one-way\) \(O1276\)/.test(second.out)
+      && /pts 2500-7->2493 \[BRAWL, came back again: his team's loss \(O1276\)\]/.test(second.out), J(pts4(second)) + ' ' + line13(second));
+    T('[14] ... and a come-back settled on the loss is not listed again', J(rbOf(second)) === J([[ago(2), 7]]), J(rbOf(second)));
+    const band = two13(back(H13 + 3), { env: ON, files: lv({ rb: [[ago(2), 7]] }), pts: { [B]: 4005 } });
+    const bandFirst = two13(back(H13 + 4), { env: ON, pts: { [B]: 4005 } });
+    const bandOff = two13(back(H13 + 4), { pts: { [B]: 4005 } });
+    T('[14] in the relegation band (4005): the second come-back takes the series, 3850; the first one as the switch off leaves him', band.ok && bandFirst.ok && bandOff.ok && ptsOf(band.r2, B) === 3850
+      && /SERIES RELEGATED/.test(band.out) && ptsOf(bandFirst.r2, B) === ptsOf(bandOff.r2, B), ptsOf(band.r2, B) + ' / ' + ptsOf(bandFirst.r2, B) + ' / ' + ptsOf(bandOff.r2, B));
+    const old = two13(back(H13 + 5), { env: ON, files: lv({ rb: [[ago(8), 7]] }) });
+    T('[14] one listed 8 days ago is outside the window: by place, the list pruned to this one', old.ok && ptsOf(old.r2, B) === 2490 && (rbOf(old) || []).length === 1 && rbOf(old)[0][0] > ago(1), J(rbOf(old)));
+    const graced = two13(back(H13 + 6), { env: ON, files: lv({ ag: [[ago(2), 9]] }) });
+    T('[14] one-way (the default): a Q447 grace two days ago spends the come-back -> his team\'s loss', graced.ok && ptsOf(graced.r2, B) === 2493, String(ptsOf(graced.r2, B)) + ' ' + line13(graced));
+    const hOwn = mhOfK(keyOf(6, H13 + 18)), ownG = two13(back(H13 + 18), { env: ON, files: lv({ ag: [[ago(0.01), hOwn]] }) });
+    T('[14] a Q447 grace listed for this very match (convicted absent before his finished record landed) does not spend it: by place, also with N 1',
+      ownG.ok && ptsOf(ownG.r2, B) === 2490, String(ptsOf(ownG.r2, B)) + ' ' + line13(ownG));
+    const dispQ = two13(back(H13 + 7, { dispB: 1 }), { env: ON, files: lv({ rb: [[ago(2), 7]] }) });
+    T('[14] B\'s record is not a finished one (disp 1, peers gone): not a come-back of his own -- no line, not on the loss', dispQ.ok && !/team-drop-back/.test(dispQ.out) && ptsOf(dispQ.r2, B) !== 2493, J(pts4(dispQ)));
+    const quick = two13(back(H13 + 8, { mt: 5 }), { env: ON, files: lv({ rb: [[ago(2), 7]] }) });
+    T('[14] a quick 2V2: no points anyway, not counted, nothing listed', quick.ok && /by place: a quick seat \(no points\), not counted/.test(quick.out) && J(rbOf(quick)) === J([[ago(2), 7]])
+      && writesFor(quick.r2, 7, B).length === 0, line13(quick));
+    // B came back and placed FIRST: on his team's loss row the line reads the row's own outcome (lost), never his place
+    const SCT = [7000, 9500, 5000, 3000];   // places: B 1, A 2, C 3, D 4
+    const backTop = (h) => [settle(6, h, 0, ROS, { rank: 2, win: 1, scores: SCT, tail: OTH() }), settle(6, h, 1, ROS, { rank: 1, win: 1, scores: SCT, tail: OWN() }),
+      settle(6, h, 2, ROS, { rank: 3, win: 1, scores: SCT, tail: OTH() }), settle(6, h, 3, ROS, { rank: 4, scores: SCT, tail: OTH() })].concat([0, 1, 2, 3].map((s) => startRec(6, h, s, ROS)));
+    const top95 = two13(backTop(H13 + 9), { env: ON, files: lv({ rb: [[ago(2), 7]] }), pts: { [B]: 3995 } });
+    const top95first = two13(backTop(H13 + 10), { env: ON, pts: { [B]: 3995 } });
+    const top05 = two13(backTop(H13 + 11), { env: ON, files: lv({ rb: [[ago(2), 7]] }), pts: { [B]: 4005 } });
+    T('[14] placed first, second come-back at 3995 (the promotion band): a loss, not promoted (his first come-back there: ' + ptsOf(top95first.r2, B) + ')',
+      top95.ok && top95first.ok && ptsOf(top95.r2, B) < 3995 && !/PROMOTED/.test(top95.r2.out.split('\n').filter((l) => l.includes(' settle ') && l.includes('3995')).join('\n')), ptsOf(top95.r2, B) + ' ' + line13(top95));
+    T('[14] placed first, second come-back at 4005: the relegation series, 3850', top05.ok && ptsOf(top05.r2, B) === 3850 && /SERIES RELEGATED/.test(top05.out), String(ptsOf(top05.r2, B)));
+    // a leaver state that does not load reads as {} (loadLeavers): everybody's first come-back -- the lenient side
+    const unread = two13(back(H13 + 12), { env: ON, files: { LEAVERS_FILE: { RAW: '{not json' } } });
+    T('[14] the leaver state unreadable: his first come-back (by place), listed', unread.ok && ptsOf(unread.r2, B) === 2490 && (rbOf(unread) || []).length === 1, J(pts4(unread)) + ' ' + J(rbOf(unread)));
+    // the other option, TEAM_BACK_N '2': two by place and listed, the third on his team's loss
+    const n2a = two13(back(H13 + 13), { env: ON2, files: lv({ rb: [[ago(2), 7]] }) });
+    T('[14] N 2: the second inside the window is by place still, and listed (two now)', n2a.ok && J(pts4(n2a)) === J([2530, 2490, 2521, 2521]) && (rbOf(n2a) || []).length === 2
+      && /by place: 2 of 2 inside the window, listed \(O1276\)/.test(n2a.out), J(pts4(n2a)) + ' rb ' + J(rbOf(n2a)) + ' ' + line13(n2a));
+    const n2b = two13(back(H13 + 14), { env: ON2, files: lv({ rb: [[ago(3), 7], [ago(2), 8]] }) });
+    T('[14] N 2: the third settles on his team\'s loss -7, the others as the control, the list as it was', n2b.ok && J(pts4(n2b)) === J([2530, 2493, 2521, 2521]) && J(rbOf(n2b)) === J([[ago(3), 7], [ago(2), 8]])
+      && /settled as his team's loss: 2 come-back\(s\) \/ grace\(s\) inside the window \(quota 2, shared one-way\)/.test(n2b.out), J(pts4(n2b)) + ' ' + line13(n2b));
+    const n2c = two13(back(H13 + 15), { env: ON2, files: lv({ rb: [[ago(8), 7], [ago(2), 8]] }) });
+    T('[14] N 2: two listed, one of them 8 days ago: by place', n2c.ok && ptsOf(n2c.r2, B) === 2490 && (rbOf(n2c) || []).length === 2, J(rbOf(n2c)));
+    const n2d = two13(back(H13 + 16), { env: ON2, files: lv({ ag: [[ago(2), 9]] }) }), n2e = two13(back(H13 + 17), { env: ON2, files: lv({ ag: [[ago(2), 9]], rb: [[ago(1), 8]] }) });
+    T('[14] N 2, one-way: a Q447 grace spends one of the two -> by place with the grace alone, the loss with one come-back more', n2d.ok && n2e.ok && ptsOf(n2d.r2, B) === 2490 && ptsOf(n2e.r2, B) === 2493, ptsOf(n2d.r2, B) + ' / ' + ptsOf(n2e.r2, B));
+    // a seat of each team gone and both back, both past the quota: no team recorded as the winner -> by place, nothing listed
+    const BOTH = () => CHARS(4).concat(TD(3, 2 | 8));
+    const backBoth = (h) => [0, 1, 2, 3].map((s) => settle(6, h, s, ROS, { rank: [1, 4, 2, 3][s], win: s === 1 ? 0 : 1, scores: SC13, tail: BOTH() })).concat([0, 1, 2, 3].map((s) => startRec(6, h, s, ROS)));
+    const lv2 = () => ({ LEAVERS_FILE: { [v.pid(B)]: { leaves: 0, lastMatch: '', rb: [[ago(2), 7]] }, [v.pid(D)]: { leaves: 0, lastMatch: '', rb: [[ago(2), 8]] } } });
+    const rbAt = (x, s) => (((x.r2.state.LEAVERS_FILE || {})[v.pid(s)]) || {}).rb || null;
+    const bothOff = two13(backBoth(H13 + 19)), bothOn = two13(backBoth(H13 + 19), { env: ON, files: lv2() });
+    T('[14] a seat of each team gone, both back past the quota: no team recorded as the winner -> both by place as with the switch off, the lists as they were',
+      bothOff.ok && bothOn.ok && pts4(bothOff).every((x) => x !== null) && J(pts4(bothOn)) === J(pts4(bothOff)) && J([rbAt(bothOn, B), rbAt(bothOn, D)]) === J([[[ago(2), 7]], [[ago(2), 8]]])
+      && (bothOn.out.match(/by place: no team recorded as the winner, not counted \(O1276\)/g) || []).length === 2 && !/his team's loss/.test(bothOn.out),
+      J(pts4(bothOff)) + ' / ' + J(pts4(bothOn)) + ' rb ' + J([rbAt(bothOn, B), rbAt(bothOn, D)]) + ' ' + line13(bothOn));
+    // units: the quota's direction (TEAM_BACK.SHARE) on copies of the module loaded with the switch on
+    const withEnv = (env) => {
+      const saved = {}; for (const k of Object.keys(env)) { saved[k] = process.env[k]; process.env[k] = env[k]; }
+      const p = require.resolve(VALIDATE), keep = require.cache[p];
+      try { delete require.cache[p]; return require(p); } finally { if (keep) require.cache[p] = keep; else delete require.cache[p]; for (const k of Object.keys(env)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+    };
+    const v1 = withEnv({ TEAM_BACK_CAP: '1', ABSENT_GRACE_N: '1' }), v2 = withEnv({ TEAM_BACK_CAP: '1', TEAM_BACK_SHARE: 'two', ABSENT_GRACE_N: '1' });
+    T('[14] TEAM_BACK_N: \'1\' = 1; \'2\', unset and anything else = 2 (the lenient option)', J(['1', '2', '', '0', '3', 'x'].map((n) => withEnv({ TEAM_BACK_N: n }).TEAM_BACK.N)) === '[1,2,2,2,2,2]' && v.TEAM_BACK.N === 2);
+    const now = Date.now(), Lrb = { p: { rb: [[Math.floor(now / 1000) - 86400, 3]] } }, Lag = { p: { ag: [[Math.floor(now / 1000) - 86400, 4]] } };
+    T('[14] one-way: a come-back does not spend the Q447 grace; a grace spends the come-back', v1.TEAM_BACK.SHARE === 'one' && v1.absentGraceUsed(Lrb, 'p', now) === 0 && v1.teamBackUsed(Lag, 'p', now, '9_9_6') === 1,
+      J([v1.TEAM_BACK, v1.absentGraceUsed(Lrb, 'p', now), v1.teamBackUsed(Lag, 'p', now, '9_9_6')]));
+    T('[14] two-way: each spends the other', v2.TEAM_BACK.SHARE === 'two' && v2.absentGraceUsed(Lrb, 'p', now) === 1 && v2.teamBackUsed(Lag, 'p', now, '9_9_6') === 1);
+    T('[14] off (the module this test loaded): the grace reads its own list only, as before', v.TEAM_BACK.ON === false && v.absentGraceUsed(Lrb, 'p', now) === 0);
+    { const L = {}; v1.noteTeamBack(L, 'p', now, '5_1234_6'); v1.noteTeamBack(L, 'p', now, '5_1234_6');
+      T('[14] a settle read again lists once and does not count its own listing', L.p.rb.length === 1 && v1.teamBackUsed(L, 'p', now, '5_1234_6') === 0 && v1.teamBackUsed(L, 'p', now, '6_1234_6') === 1, J(L)); }
+    const gs = (seat, disp) => ({ steamID: ROS[seat], dispCode: disp, d: rec(0xB1, 6, 1, seat, ROS, { scores: SC13 }) });
+    T('[14] who came back: in the mask with a finished record (disp 0 / 10), once per seat; not in the mask / disp 1 = no',
+      J(v.teamBackSeats([gs(1, 10), gs(1, 0), gs(3, 0), gs(2, 1)], { mask: 2 | 4 })) === J([{ seat: 1, steamID: B }]) && J(v.teamBackSeats([gs(1, 0)], null)) === '[]',
+      J(v.teamBackSeats([gs(1, 10), gs(1, 0), gs(3, 0), gs(2, 1)], { mask: 2 | 4 })));
+    // the switch and the direction are literal lines of validate.yml's run step (the recovery layers replay that step's env), main channel only
+    {
+      const WF = path.join(__dirname, '..', '.github', 'workflows'), src = fs.readFileSync(path.join(WF, 'validate.yml'), 'utf8');
+      const at = src.indexOf('\n      - name: run\n'), end = src.indexOf('\n      - name: ', at + 1), run = src.slice(at, end < 0 ? src.length : end);
+      const lit = (k) => { const m = new RegExp('^          ' + k + ':\\s*(.*)$', 'm').exec(run); return m ? m[1].trim() : null; };
+      T('[14] validate.yml run step: TEAM_BACK_CAP is a literal \'0\' / \'1\', TEAM_BACK_N a literal \'1\' / \'2\', TEAM_BACK_SHARE a literal \'one\' / \'two\'',
+        at >= 0 && /^'[01]'$/.test(lit('TEAM_BACK_CAP') || '') && /^'[12]'$/.test(lit('TEAM_BACK_N') || '') && /^'(one|two)'$/.test(lit('TEAM_BACK_SHARE') || ''),
+        lit('TEAM_BACK_CAP') + ' / ' + lit('TEAM_BACK_N') + ' / ' + lit('TEAM_BACK_SHARE'));
+      const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && /\bTEAM_BACK_(CAP|SHARE|N|WINDOW_MS)\b/.test(fs.readFileSync(path.join(WF, f), 'utf8')));
+      T('[14] TEAM_BACK_* on no other workflow (the twins have no points board)', elsewhere.length === 0, elsewhere.join(','));
+    }
+    // mutants: each rule taken out turns a check above red
+    const M13 = (label, pairs, tag, run, isRed) => { const script = mutant(pairs, tag); if (!script) return; const x = run(script); T('[14' + tag + '] mutant (' + label + '): goes red', isRed(x), J(pts4(x)) + ' ' + line13(x)); };
+    M13('the second come-back settles by place too', [['if (used >= TEAM_BACK.N) { backLoss.add(sid);', 'if (false) { backLoss.add(sid);']], 'm1',
+      (script) => two13(back(H13 + 2), { env: ON, files: lv({ rb: [[ago(2), 7]] }), script }), (x) => ptsOf(x.r2, B) !== 2493);
+    M13('a Q447 grace does not spend the come-back', [["stateListIn(leavers, p, 'rb', now, TEAM_BACK.MS, m) + stateListIn(leavers, p, 'ag', now, TEAM_BACK.MS, m);", "stateListIn(leavers, p, 'rb', now, TEAM_BACK.MS, m);"]], 'm2',
+      (script) => two13(back(H13 + 6), { env: ON, files: lv({ ag: [[ago(2), 9]] }), script }), (x) => ptsOf(x.r2, B) !== 2493);
+    M13('this match\'s own grace counts against him', [["stateListIn(leavers, p, 'ag', now, TEAM_BACK.MS, m);", "stateListIn(leavers, p, 'ag', now, TEAM_BACK.MS);"]], 'm6',
+      (script) => two13(back(H13 + 18), { env: ON, files: lv({ ag: [[ago(0.01), hOwn]] }), script }), (x) => ptsOf(x.r2, B) !== 2490);
+    M13('the switch not read', [["if (!TEAM_BACK.ON) how = 'by place as before (O1276 off)';", "if (false) how = '';"]], 'm3',
+      (script) => two13(back(H13), { files: lv({ rb: [[ago(1), 1]] }), script }), (x) => ptsOf(x.r2, B) !== 2490 || J(rbOf(x)) !== J([[ago(1), 1]]));
+    M13('the option not read: always the second', [["N: process.env.TEAM_BACK_N === '1' ? 1 : 2,", 'N: 1,']], 'm5',
+      (script) => two13(back(H13 + 13), { env: ON2, files: lv({ rb: [[ago(2), 7]] }), script }), (x) => ptsOf(x.r2, B) !== 2490);
+    M13('a match with no team recorded as the winner counted too', [["else if (!mine) how = 'by place: no team recorded as the winner, not counted';", "else if (false) how = '';"]], 'm7',
+      (script) => two13(backBoth(H13 + 19), { env: ON, files: lv2(), script }), (x) => J(pts4(x)) !== J(pts4(bothOff)));
+    M13('any record of his counts, finished or not', [['(dc !== 0 && dc !== DISP_NOSUMMARY)) continue;', 'false) continue;']], 'm4',
+      (script) => two13(back(H13 + 7, { dispB: 1 }), { env: ON, files: lv({ rb: [[ago(2), 7]] }), script }), (x) => /team-drop-back/.test(x.out));
   }
 
   // ---- [10] mutants ----
