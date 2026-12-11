@@ -137,6 +137,11 @@ const SETS = {
   //   - 12-11, list only: -231002961_573367780_7 (12-10T18:35Z run; a couch casual resume at 30, 30 -> 31, of a run FINAL at 33
   //     after an earlier resume at 25; signing record 2; raw records checked, run through validate.js main() on the fix with the
   //     run memory the live state had: refused and flagged on the old reader, settled on the fix; no later segment waits).
+  //   - 12-11, list only: 1624184754_789026872_7 (12-11T06:44Z run 48730154181, the reader fix already on main; the resume at 30
+  //     of the -252933846 run above, 30 -> 30 FINAL, that waited at the chain from 12-10 and, the gap waited out, met the stale
+  //     chain memory the run's refused 25 -> 30 left -- a chain segment, perk REJECT (perk_chain: prefix) on the fix as well, its
+  //     writer's second flag; forecast 12-10. Its run's nine segments, saved 12-10, run through validate.js main() on the fix from
+  //     the start settle whole with no flag. It goes with its run behind -252933846, and its flag goes).
   //   A run is reopened whole or not at all, as for q413: a segment whose records left the shards holds its run.
   o1257: { lane: 'solo', fix: 'O1257', why: 'casual resume perk REJECT (perk_chain: prefix) short of the checkpoint level\'s own pick + the run\'s later segments', keys: {
     '-1425312030_1238865629_7': null, '358567721_415195387_7': null, '-905612968_1060580487_7': null, '2129296928_2106709302_7': null,
@@ -144,7 +149,8 @@ const SETS = {
     '-1327600002_880919402_7': null, '659190159_1514768585_7': null, '-942765250_529743567_7': null, '-2089242955_1284301837_7': null,
     '605677808_2095866646_7': null, '-1520258761_1238865629_7': null, '805383977_28611711_7': null, '1590010423_1092770214_7': null,
     '-117958678_1092770214_7': null, '-633985638_2141751586_7': null, '-1891631547_1025936202_7': null,
-    '951527319_2116196939_7': null, '-252933846_789026872_7': null, '229224724_955008464_7': null, '2122401328_2116196939_7': null, '-231002961_573367780_7': null } },
+    '951527319_2116196939_7': null, '-252933846_789026872_7': null, '229224724_955008464_7': null, '2122401328_2116196939_7': null, '-231002961_573367780_7': null,
+    '1624184754_789026872_7': null } },
 };
 // the flags `flags` takes back: q413 = the 35 segments above (their writers were flagged when the segment was refused);
 //   q407 = the two friends' rooms of six (cloud audit Q407; only once its fix is on main, else the old rule flags again);
