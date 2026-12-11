@@ -5803,8 +5803,8 @@ function saveProcessed(set) { try { writeStateFile(PROCESSED_FILE, JSON.stringif
 //     guard-signed solo segment replayed by its owner meets its run's chain memory (overlap credits nothing).
 // A record is "on the shards" when this run read it, before any gate dropped it (seenKeys in main). An incomplete read
 // drops nothing.
-const PROCESSED_CAP = Number(process.env.PROCESSED_CAP || 300000);   // about 8 MB of keys; the live lists hold about a thousand
-const PROCESSED_KEEP = Number(process.env.PROCESSED_KEEP || 250000);
+const PROCESSED_CAP = Number(process.env.PROCESSED_CAP || 800000);   // about 20 MB of keys; the live lists hold about a thousand
+const PROCESSED_KEEP = Number(process.env.PROCESSED_KEEP || 750000);
 const PROCESSED_PRUNE_WAIT_MS = Number(process.env.PROCESSED_PRUNE_WAIT_MS || 3600 * 1000);
 const PRUNE_NOTE = '~#processed-prune';   // a note slot: no loop that reads rosters sees it, an older build drops it after a day
 function pruneProcessed(processed, pending, seen, readComplete, now) {

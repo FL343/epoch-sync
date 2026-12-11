@@ -185,7 +185,7 @@ console.log('=== what the job remembers about keys whose records are gone (Q144)
   pin('the summary row: the processed list', "      '| processed keys remembered / dropped past the cap (Q144) | ' + s('processedN', 0) + ' / ' + s('processedPruned', 0) + ' |',\n");
   T('[0] the candidate slot is a note no roster loop reads, skipped by the upkeep loop', v.PRUNE_NOTE.charAt(0) === '~'
     && SRC.indexOf('    if (m === PRUNE_NOTE) continue;') >= 0);
-  T('[0] defaults: cap 300000, keep 250000, wait an hour', v.PROCESSED_CAP === 300000 && v.PROCESSED_KEEP === 250000 && v.PROCESSED_PRUNE_WAIT_MS === HOUR);
+  T('[0] defaults: cap 800000, keep 750000, wait an hour', v.PROCESSED_CAP === 800000 && v.PROCESSED_KEEP === 750000 && v.PROCESSED_PRUNE_WAIT_MS === HOUR);
 }
 
 // ---- [1] notes ----
@@ -226,7 +226,7 @@ console.log('=== what the job remembers about keys whose records are gone (Q144)
 {
   const keys = (n, p) => Array.from({ length: n }, (_, i) => (p || 'k') + i);
   const env0 = [v.PROCESSED_CAP, v.PROCESSED_KEEP];
-  T('[3] cap / keep read from the environment of the run (defaults here)', env0[0] === 300000 && env0[1] === 250000);
+  T('[3] cap / keep read from the environment of the run (defaults here)', env0[0] === 800000 && env0[1] === 750000);
   // the function reads the module constants; drive it through a child with a small cap
   const child = (body) => {
     const r = spawnSync(process.execPath, ['-e', "process.env.STATE_SALT='s';process.env.PROCESSED_CAP='10';process.env.PROCESSED_KEEP='6';process.env.PROCESSED_PRUNE_WAIT_MS='3600000';"
