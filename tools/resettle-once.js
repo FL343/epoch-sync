@@ -553,7 +553,9 @@ function planKeys(G, at, setNames, opts) {
 //   written under the old meaning is never read (test [19] mutant). (A blob holding a literal that JSON.parse turns into
 //   Infinity would read back as null; validate.js writes these files with JSON.stringify, which cannot write one.)
 const STEP_V = 1;
-const STEP_SIG = crypto.createHash('sha256').update([STEP_V, JSON.stringify(CHAIN_NOISE), String(chainOf), String(same), String(sameChain), String(soloStepOf)].join('\n')).digest('hex').slice(0, 12);
+//   (soloStep too: it turns the two blobs into the objects soloStepOf compares. makeGit's json -- JSON.parse of the blob -- and the
+//   file layout below are not hashed: a change to them is a bump of STEP_V. test [19] pins this list.)
+const STEP_SIG = crypto.createHash('sha256').update([STEP_V, JSON.stringify(CHAIN_NOISE), String(chainOf), String(same), String(sameChain), String(soloStepOf), String(soloStep)].join('\n')).digest('hex').slice(0, 12);
 function stepFile(dir, a, b) { return path.join(dir, 'solo-step-v' + STEP_V + '-' + STEP_SIG, (a || 'none') + '-' + b + '.json'); }
 function soloStepOf(prev, cur) {
   const dP = prev.done || {}, dC = cur.done || {}, rP = prev.runs || {}, rC = cur.runs || {};
@@ -574,7 +576,7 @@ function readStep(dir, a, b) {
 function writeStep(dir, a, b, s) {
   const f = stepFile(dir, a, b), tmp = f + '.' + process.pid + '.tmp';
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify({ v: STEP_V, prev: a || null, cur: b, fresh: s.fresh, moved: s.moved }));
+  try { fs.writeFileSync(tmp, JSON.stringify({ v: STEP_V, prev: a || null, cur: b, fresh: s.fresh, moved: s.moved })); } catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { /* never made */ } throw e; }
   try { fs.renameSync(tmp, f); } catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { /* gone */ } if (!fs.existsSync(f)) throw e; }   // (another run wrote the same pair)
 }
 // one step: from the cache (r: what readStep gave, read ahead by the walk; undefined = read it now), else computed from the two
@@ -1106,6 +1108,11 @@ function cacheArgs(a, repo) {
   const trees = gitChecked(cp.spawnSync, repo, ['worktree', 'list', '--porcelain']).split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
   const hit = [common, repo].concat(trees).find(inside);
   if (hit) return '--cache ' + dir + ' is inside a checkout of this repo or its .git (' + hit + '): give a directory outside all of them';
+  // nor inside any other git checkout / .git (another clone of the reconcile, say): ask git at the deepest part that exists
+  let ex = path.resolve(dir);
+  while (!fs.existsSync(ex) && path.dirname(ex) !== ex) ex = path.dirname(ex);
+  const q = cp.spawnSync('git', ['-C', ex, 'rev-parse', '--is-inside-work-tree', '--is-inside-git-dir'], { encoding: 'utf8' });
+  if (!q.error && q.status === 0 && /true/.test(String(q.stdout))) return '--cache ' + dir + ' is inside a git checkout or .git (' + ex + ' answers git rev-parse): give a directory outside every repository';
   let max = null;
   if (a['cache-max-miss'] != null) {
     const t = String(a['cache-max-miss']);
@@ -1166,6 +1173,7 @@ function main(argv) {
       throw e;
     }
     if (ca.cache) log(stepStatsLine(G));
+    if (ca.cache && G.stepStats && G.stepStats.writeFail) log('WARNING: ' + G.stepStats.writeFail + ' step(s) could not be written to ' + ca.cache + ' -- the cache is not filled; the next run computes them again (look at the space, the rights, a lock) and a pause run with --cache-max-miss would refuse');
     const skip = new Map(String(a.skip || '').split(',').map((x) => x.trim()).filter(Boolean).map((m) => [m, 'skipped by hand (--skip)']));
     if (cmd === 'apply') {
       if (a['from-dry']) {

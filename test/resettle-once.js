@@ -1420,6 +1420,21 @@ function spawnChecks(TT, tag, toolPath) {
     fs.writeFileSync(path.dirname(R.stepFile(dW, 'a', 'b')), 'a file where the step directory goes');
     const Gw = R.makeGit(H.dir), got = js(R.planKeys(Gw, 'HEAD', ['c', 's'], { lists: LISTS, cache: dW }));
     T('[19] the step directory cannot be written: every step computed and used, none kept, the same plan; the line says so', got === want && Gw.stepStats.writeFail === Gw.stepStats.steps && Gw.stepStats.computed === Gw.stepStats.steps && /not written/.test(R.stepStatsLine(Gw)), js(Gw.stepStats));
+    // main(): a fill that keeps nothing says so loudly (a pause run would refuse on the count)
+    R.SETS.t19 = { lane: 'solo', fix: 'test list', keys: { [S1]: null } };
+    const l = console.log, e = console.error; let o = '';
+    console.log = (s) => { o += s + '\n'; }; console.error = (s) => { o += s + '\n'; };
+    try { R.main(['plan', '--repo', H.dir, '--set', 't19', '--cache', dW]); } finally { console.log = l; console.error = e; delete R.SETS.t19; }
+    T('[19] main(): steps that could not be written -> a WARNING line naming the count', /^WARNING: \d+ step\(s\) could not be written/m.test(o), o.slice(-300));
+  }
+  // the hash names every function a step's meaning rests on (static: a function left out would let old steps be read under a
+  //   change to it; the CHAIN_NOISE case is shown live above)
+  {
+    const sigLine = (src) => src.split('\n').find((x) => x.startsWith('const STEP_SIG = ')) || '';
+    const sigHas = (src) => ['JSON.stringify(CHAIN_NOISE)', 'String(chainOf)', 'String(same)', 'String(sameChain)', 'String(soloStepOf)', 'String(soloStep)'].every((x) => sigLine(src).includes(x + ',') || sigLine(src).includes(x + ']'));
+    const SRC_T = fs.readFileSync(TOOL, 'utf8');
+    T('[19] STEP_SIG hashes CHAIN_NOISE, chainOf, same, sameChain, soloStepOf, soloStep', sigHas(SRC_T), sigLine(SRC_T));
+    T('[19] mutant: sameChain left out of the hash -> red (static)', !sigHas(SRC_T.replace('String(sameChain), ', '')));
   }
   // readStep: a file under the right name recording another prev is not the step
   const readChecks = (TT, tag) => {
@@ -1438,6 +1453,9 @@ function spawnChecks(TT, tag, toolPath) {
     let linked = true; try { fs.symlinkSync(H.dir, link, 'junction'); } catch (e) { linked = false; }
     const other = R.cacheArgs({ cache: path.join(wt2, 'x') }, H.dir), viaLink = linked ? R.cacheArgs({ cache: path.join(link, 'x') }, H.dir) : 'skipped', out = R.cacheArgs({ cache: path.join(TMP, 'c19-outside') }, H.dir);
     T('[19] cacheArgs: inside another worktree of the repo / through a junction into the checkout -> refused; outside -> taken', typeof other === 'string' && typeof viaLink === 'string' && out && out.cache === path.join(TMP, 'c19-outside'), js([other, viaLink, out]));
+    const unrelated = path.join(TMP, 'c19-otherrepo'); fs.mkdirSync(unrelated); git(unrelated, ['init', '-q', '-b', 'main']);
+    const inOther = R.cacheArgs({ cache: path.join(unrelated, 'deep', 'cache') }, H.dir), inOtherGit = R.cacheArgs({ cache: path.join(unrelated, '.git', 'cache') }, H.dir);
+    T('[19] cacheArgs: inside another, unrelated git checkout or its .git -> refused', typeof inOther === 'string' && typeof inOtherGit === 'string', js([inOther, inOtherGit]));
   }
   // main(): an apply refused on the cache count writes nothing (exit 3 before the dry-run gate and before any state edit)
   {
