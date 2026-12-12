@@ -69,6 +69,26 @@ const bad = (m) => { failN++; console.log('  FAIL  ' + m); };
 const T = (label, cond, detail) => { if (cond) ok(label); else bad(label + (detail ? ' -- ' + detail : '')); };
 const eq = (label, got, want) => T(label, JSON.stringify(got) === JSON.stringify(want), 'got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want));
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'resettle-once-'));
+// [19] (O1257, 12-12): every plan this file makes with the real tool (R.planKeys, any section) is made twice more from the run
+//   walk's step cache -- a cold cache, then the same one warm -- and must be the same bytes; reported in [19]
+const CACHE_CMP = { calls: 0, walked: 0, warmComputed: 0, diff: [] };
+{
+  const plain = R.planKeys;
+  R.planKeys = function (G, at, sets, o) {
+    const p = plain(G, at, sets, o);
+    if ((o && o.cache) || !G || !G.repo) return p;
+    CACHE_CMP.calls++;
+    const want = JSON.stringify(p), dir = fs.mkdtempSync(path.join(TMP, 'stepcache-'));
+    for (const pass of ['cold', 'warm']) {
+      const Gc = R.makeGit(G.repo);
+      const got = JSON.stringify(plain(Gc, at, sets, Object.assign({}, o || {}, { cache: dir })));
+      if (got !== want) CACHE_CMP.diff.push(pass + ' @' + String(at) + ' ' + sets.join(',') + ': ' + got.slice(0, 300) + ' | want ' + want.slice(0, 300));
+      if (Gc.stepStats && pass === 'cold') CACHE_CMP.walked++;
+      if (Gc.stepStats && pass === 'warm') CACHE_CMP.warmComputed += Gc.stepStats.computed;
+    }
+    return p;
+  };
+}
 const git = (dir, args) => { const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false'].concat(args), { encoding: 'utf8' }); if (r.status !== 0) throw new Error('git ' + args.join(' ') + ': ' + r.stderr); return r.stdout; };
 
 console.log('=== Q413 / O920 / O922 one-shot re-settlement ===');
@@ -1237,6 +1257,123 @@ function spawnChecks(TT, tag, toolPath) {
   if (M18) { const m = spawnChecks(M18, 'm-spawn-probe', path.join(TMP, 'tool-spawn-probe.js')); T('[18] mutant: the probe back to "not exit 0 = not there" -> [18] goes red', !m.probe && !m.plan, m.detail); }
   const M18b = mutantTool('spawn-clean', "  return gitChecked(cp.spawnSync, G.repo, ['status', '--porcelain', '--'].concat(files)).trim();", "  const r = cp.spawnSync('git', ['-C', G.repo, 'status', '--porcelain', '--'].concat(files), { encoding: 'utf8' }); return String(r.stdout || '').trim();");
   if (M18b) { const m = spawnChecks(M18b, 'm-spawn-clean', path.join(TMP, 'tool-spawn-clean.js')); T('[18] mutant: the state check back to reading stdout -> [18] goes red (a failed status read as clean)', !m.clean, m.detail); }
+}
+
+// ---- [19] the run walk from a step cache (O1257, 12-12: an apply has to fit the reconcile job's 15-minute pause) ----
+//   planKeys(..., { cache }) reads each step of the solo run walk from a file keyed by the two blobs' ids (soloWalkCached) and must
+//   plan exactly what the walk over git plans: every plan of [6]-[18] made again cold and warm (the R.planKeys wrapper at the
+//   top); a cache filled at an older head then used at the head (the pause's own road: filled ahead, the commits since
+//   computed); a cache filled for one list used by another; a run that leaves the chain memory; an unusable file computed
+//   again; --cache-max-miss refuses before walking (main() exits 3, nothing written); --cache inside the checkout / .git is
+//   refused. Mutants: the key without prev and the pair not checked / a missing step not computed / a chain that left the memory
+//   not counted as moved -> red
+{
+  const commitAt = (H, n, fn) => {
+    const rd = (f) => JSON.parse(fs.readFileSync(path.join(H.dir, f), 'utf8'));
+    const solo = rd('endless-solo.json'), proc = rd('processed.json'), starts = rd('starts.json');
+    fn(solo, proc, starts);
+    fs.writeFileSync(path.join(H.dir, 'endless-solo.json'), JSON.stringify(solo)); fs.writeFileSync(path.join(H.dir, 'processed.json'), JSON.stringify(proc));
+    fs.writeFileSync(path.join(H.dir, 'starts.json'), JSON.stringify(starts));
+    git(H.dir, ['add', '-A']);
+    const when = new Date(T0 + n * 600000).toISOString();
+    spawnSync('git', ['-C', H.dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'state ' + n], { env: Object.assign({}, process.env, { GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when }) });
+  };
+  // [6]'s history + commit 8: S1's run (RKA) leaves the chain memory -> the walk holds it ("the chain left the memory")
+  const leftRepo = (tag) => { const H = histRepo('left-' + tag); commitAt(H, 8, (s) => { delete s.runs[RKA]; }); return H; };
+  const LS1 = { s: { lane: 'solo', keys: { [S1]: null } } }, LU1 = { s: { lane: 'solo', keys: { [U1]: null } } };
+  const LW = { s: { lane: 'solo', keys: { [S1]: null, [SD]: null } } };
+  const js = (p) => JSON.stringify(p);
+  const cacheChecks = (TT, tag) => {
+    const res = {}, d = (n) => fs.mkdtempSync(path.join(TMP, 'c19-' + tag + '-' + n + '-'));
+    // a cache filled at an older head (HEAD~1), used at the head: only the newest step computed
+    const HL = lwRepo('c19-' + tag);
+    const want = js(TT.planKeys(TT.makeGit(HL.dir), 'HEAD', ['s'], { lists: LW }));
+    const dOld = d('old');
+    TT.planKeys(TT.makeGit(HL.dir), 'HEAD~1', ['s'], { lists: LW, cache: dOld });
+    const G1 = TT.makeGit(HL.dir), got1 = js(TT.planKeys(G1, 'HEAD', ['s'], { lists: LW, cache: dOld }));
+    res.older = got1 === want && G1.stepStats && G1.stepStats.computed === 1 && G1.stepStats.read === G1.stepStats.steps - 1;
+    res.olderDetail = js(G1.stepStats) + ' ' + (got1 === want ? 'same' : got1.slice(0, 400) + ' | want ' + want.slice(0, 400));
+    // a run that leaves the chain memory, with a cache filled for another list (U1's run) at the same head
+    const HF = leftRepo(tag);
+    const wantL = TT.planKeys(TT.makeGit(HF.dir), 'HEAD', ['s'], { lists: LS1 });
+    const dL = d('left');
+    TT.planKeys(TT.makeGit(HF.dir), 'HEAD', ['s'], { lists: LU1, cache: dL });
+    const G2 = TT.makeGit(HF.dir), got2 = TT.planKeys(G2, 'HEAD', ['s'], { lists: LS1, cache: dL });
+    const s1 = wantL.keys.find((k) => k.m === S1);
+    res.leftPlain = !!s1 && s1.status === 'review' && /the chain left the memory at/.test(s1.why || '');
+    res.left = js(got2) === js(wantL) && G2.stepStats.read === 3 && G2.stepStats.computed === 2;   // (U1's walk wrote c5->c6, c6->c7, c7->c8: RKA leaves at c8)
+    res.leftDetail = js(G2.stepStats) + ' ' + js(got2.keys.map((k) => [k.m, k.status, k.why || '']));
+    // an unusable file: computed again, same plan
+    const H6 = histRepo('c19-bad-' + tag), dB = d('bad');
+    const want6 = js(TT.planKeys(TT.makeGit(H6.dir), 'HEAD', ['c', 's'], { lists: LISTS }));
+    TT.planKeys(TT.makeGit(H6.dir), 'HEAD', ['c', 's'], { lists: LISTS, cache: dB });
+    const sub = path.join(dB, fs.readdirSync(dB)[0]), files = fs.readdirSync(sub).sort();
+    fs.writeFileSync(path.join(sub, files[0]), '{"v":1,"prev":"x","cur":"y","fresh":[],"moved":[]}');
+    if (files[1]) fs.writeFileSync(path.join(sub, files[1]), 'not json');
+    const G3 = TT.makeGit(H6.dir), got3 = js(TT.planKeys(G3, 'HEAD', ['c', 's'], { lists: LISTS, cache: dB }));
+    res.bad = got3 === want6 && G3.stepStats.bad === 1 && G3.stepStats.computed === (files[1] ? 2 : 1);
+    res.badDetail = js(G3.stepStats);
+    // --cache-max-miss: counted before the walk; more than n -> an error naming the count, nothing planned
+    let thrown = null;
+    try { TT.planKeys(TT.makeGit(H6.dir), 'HEAD', ['c', 's'], { lists: LISTS, cache: d('empty'), cacheMaxMiss: 0 }); } catch (e) { thrown = e; }
+    res.maxMiss = !!thrown && !!thrown.cacheMiss && thrown.cacheMiss.notCached > 0 && thrown.cacheMiss.read === 0 && thrown.cacheMiss.computed === 0;
+    const dOk = d('ok'), G4 = TT.makeGit(H6.dir);
+    res.maxMissOk = js(TT.planKeys(G4, 'HEAD', ['c', 's'], { lists: LISTS, cache: dOk, cacheMaxMiss: 1000 })) === want6;
+    return res;
+  };
+  const C19 = cacheChecks(R, 'fix');
+  T('[19] every plan of [6]-[18] made again from a step cache, cold then warm: the same bytes (' + CACHE_CMP.calls + ' plans, ' + CACHE_CMP.walked + ' with a run walk; the warm pass computed ' + CACHE_CMP.warmComputed + ' steps)',
+    CACHE_CMP.diff.length === 0 && CACHE_CMP.walked >= 10 && CACHE_CMP.warmComputed === 0, CACHE_CMP.diff.slice(0, 3).join(' || '));
+  T('[19] a cache filled at an older head, used at the head: the same plan, only the newest step computed', C19.older, C19.olderDetail);
+  T('[19] (the history of the next check: the plain walk holds a run that left the chain memory)', C19.leftPlain);
+  T('[19] that run, with a cache filled for another list\'s run: the same plan, the steps that run wrote read (a step holds every chain that moved)', C19.left, C19.leftDetail);
+  T('[19] a cache file for another pair / one that does not parse: computed again, the same plan', C19.bad, C19.badDetail);
+  T('[19] --cache-max-miss 0 on an empty cache: refused before the walk (an error with the count, nothing read or computed); a high one plans', C19.maxMiss && C19.maxMissOk);
+  // main(): exit 3 on the refusal (before an apply could write); --cache inside the checkout or its .git, or a bad number: exit 2
+  {
+    const H = histRepo('c19-main');
+    R.SETS.t19 = { lane: 'solo', fix: 'test list', keys: { [S1]: null } };
+    const quiet = (argv) => { const l = console.log, e = console.error; let o = ''; console.log = (s) => { o += s + '\n'; }; console.error = (s) => { o += s + '\n'; }; try { return { code: R.main(argv), out: o }; } finally { console.log = l; console.error = e; } };
+    const out = fs.mkdtempSync(path.join(TMP, 'c19-main-'));
+    const r3 = quiet(['plan', '--repo', H.dir, '--set', 't19', '--cache', out, '--cache-max-miss', '0']);
+    const rIn = quiet(['plan', '--repo', H.dir, '--set', 't19', '--cache', path.join(H.dir, 'cache')]);
+    const rGit = quiet(['plan', '--repo', H.dir, '--set', 't19', '--cache', path.join(H.dir, '.git', 'cache')]);
+    const rNum = quiet(['plan', '--repo', H.dir, '--set', 't19', '--cache', out, '--cache-max-miss', 'lots']);
+    const rLone = quiet(['plan', '--repo', H.dir, '--set', 't19', '--cache-max-miss', '5']);
+    const rOk = quiet(['plan', '--repo', H.dir, '--set', 't19', '--cache', out]);
+    delete R.SETS.t19;
+    T('[19] main(): too many steps not cached -> exit 3, nothing planned; the line names the count', r3.code === 3 && /steps not cached \(--cache-max-miss 0\)/.test(r3.out) && !/^plan at /m.test(r3.out), r3.out.slice(-300));
+    T('[19] main(): --cache inside the checkout / inside its .git, a max that is not a number, a max without --cache -> exit 2', rIn.code === 2 && rGit.code === 2 && rNum.code === 2 && rLone.code === 2 && !fs.existsSync(path.join(H.dir, 'cache')), [rIn.out, rGit.out, rNum.out, rLone.out].join(' / ').slice(0, 400));
+    T('[19] main(): a plan with --cache prints the walk\'s line (steps, read, computed)', /cache .*: \d+ step\(s\) walked, \d+ read, \d+ computed from git/.test(rOk.out), rOk.out.slice(-300));
+  }
+  // one step on its own: the same blob after two different ones gives two different steps (the key is the pair)
+  const stepPair = (TT, tag) => {
+    const dir = path.join(TMP, 'c19-pair-' + tag); fs.mkdirSync(dir);
+    git(dir, ['init', '-q', '-b', 'main']);
+    const cm = (o) => { fs.writeFileSync(path.join(dir, 'endless-solo.json'), JSON.stringify(o)); git(dir, ['add', '-A']); git(dir, ['commit', '-q', '-m', 'x']); return git(dir, ['rev-parse', 'HEAD']).trim(); };
+    const c1 = cm({ done: {}, runs: {} }), c2 = cm({ done: { '1_9_7': ['a', 1, PA] }, runs: {} }), c3 = cm({ done: { '1_9_7': ['a', 1, PA], '2_9_7': ['a', 2, PA] }, runs: {} });
+    const G = TT.makeGit(dir), [o1, o2, o3] = G.oidsOf([c1, c2, c3], 'endless-solo.json'), cd = fs.mkdtempSync(path.join(TMP, 'c19-pairc-'));
+    const st = { read: 0, computed: 0, bad: 0, computeMs: 0 };
+    const a = TT.soloStep(G, cd, o1, o3, st), b = TT.soloStep(G, cd, o2, o3, st), b2 = TT.soloStep(G, cd, o2, o3, st);
+    return { ok: js(a.fresh.map((x) => x[0])) === js(['1_9_7', '2_9_7']) && js(b.fresh.map((x) => x[0])) === js(['2_9_7']) && js(b2.fresh) === js(b.fresh) && st.computed === 2 && st.read === 1,
+      oids: G.oidsOf([null, c1, c3], 'endless-solo.json')[0] === null && G.oidsOf([c1], 'nope.json')[0] === null, detail: js([a.fresh, b.fresh, st]) };
+  };
+  const P19 = stepPair(R, 'fix');
+  T('[19] one step: the same blob after two different ones = two steps (the first read from the cache the second time)', P19.ok, P19.detail);
+  T('[19] oidsOf: no commit / no such file -> null', P19.oids);
+  const mutantTool2 = (tag, pairs) => {
+    let src = fs.readFileSync(TOOL, 'utf8');
+    for (const [from, to] of pairs) { if (src.split(from).length !== 2) { bad('[19] mutant anchor not found exactly once: ' + tag + ' ' + from.slice(0, 60)); return null; } src = src.replace(from, to); }
+    const f = path.join(TMP, 'tool-' + tag + '.js'); fs.writeFileSync(f, src);
+    return require(f);
+  };
+  const M19a = mutantTool2('c19-key', [["(a || 'none') + '-' + b + '.json'", "b + '.json'"],
+    ["  if (!j || j.v !== STEP_V || j.prev !== (a || null) || j.cur !== b ||", "  if (!j || j.v !== STEP_V || j.cur !== b ||"]]);
+  if (M19a) { const m = stepPair(M19a, 'm-key'); T('[19] mutant: the step keyed by the new blob alone, the stored pair not checked -> red (the second pair read as the first)', !m.ok, m.detail); }
+  const M19b = mutantTool2('c19-miss', [["  const s = soloStepOf((a && G.json(a)) || {}, (b && G.json(b)) || {});", "  const s = { fresh: [], moved: [] };"]]);
+  if (M19b) { const m = cacheChecks(M19b, 'm-miss'); T('[19] mutant: a step not in the cache not computed -> red (the commits since the fill missed)', !m.older, m.olderDetail); }
+  const M19c = mutantTool2('c19-left', [["  for (const rk of new Set(Object.keys(rP).concat(Object.keys(rC)))) if (!sameChain(rP[rk], rC[rk])) moved.push([rk, !!rC[rk]]);", "  for (const rk of new Set(Object.keys(rC))) if (!sameChain(rP[rk], rC[rk])) moved.push([rk, !!rC[rk]]);"]]);
+  if (M19c) { const m = cacheChecks(M19c, 'm-left'); T('[19] mutant: a chain that left the memory not counted as moved -> red (the run reopened)', m.leftPlain && !m.left, m.leftDetail); }
 }
 
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {}

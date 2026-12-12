@@ -229,6 +229,21 @@ function makeGit(repo, spawnFn) {
     at: (rev, file) => json(oidOf(rev, file)),
     resolve: (rev) => run(['rev-parse', '--verify', rev + '^{commit}']).trim(),
     parent: (c) => gitProbe(spawn, repo, c + '^1'),
+    // the blob id of file in each commit, in one git call (cat-file --batch-check): oidOf(c, file) for every c, null where c is
+    //   null or holds no such file; any other answer throws (as gitProbe does)
+    oidsOf: (commits, file) => {
+      const ask = commits.filter(Boolean);
+      const got = ask.length ? gitChecked(spawn, repo, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: ask.map((c) => c + ':' + file).join('\n') + '\n' }).split(/\r?\n/).filter((l) => l !== '') : [];
+      if (got.length !== ask.length) throw new Error('git cat-file --batch-check answered ' + got.length + ' line(s) for ' + ask.length + ' commit(s)');
+      const ids = got.map((l, i) => {
+        const w = l.split(' ');
+        if (w.length === 2 && /^[0-9a-f]{40,64}$/.test(w[0]) && w[1] === 'blob') return w[0];
+        if (l === ask[i] + ':' + file + ' missing') return null;
+        throw new Error('git cat-file --batch-check: ' + l);
+      });
+      let n = 0;
+      return commits.map((c) => (c ? ids[n++] : null));
+    },
     shallow: () => { try { return run(['rev-parse', '--is-shallow-repository']).trim() === 'true'; } catch (e) { return false; } },
     // first-parent commits touching file up to rev, oldest first: [{ c, t (ms) }]
     history: (rev, file) => run(['log', '--first-parent', '--format=%H %ct', rev, '--', file]).split('\n').filter(Boolean)
@@ -361,7 +376,8 @@ function planKeys(G, at, setNames, opts) {
     // one pass over the chain memory's history from the earliest group start: chain moves stop a group; done entries the
     //   lane added for the owner under the seed (a key not listed) are the run's later closed segments
     const gl = [...groups.values()];
-    if (gl.length) {
+    if (gl.length && o.cache) soloWalkCached(G, soloHist, gl, out, refuse, procHead, o);   // the same walk, its steps read from a cache (O1257, 12-12)
+    if (gl.length && !o.cache) {
       const from = Math.min(...gl.map((g) => g.from));
       const p0 = G.parent(soloHist[from].c);
       let prev = (p0 && G.at(p0, STATE.solo)) || {};
@@ -511,6 +527,102 @@ function planKeys(G, at, setNames, opts) {
   for (const k of out.keys) out.counts[k.status] = (out.counts[k.status] | 0) + 1;
   if (out.shallow) out.notes.push('this checkout is shallow: a key closed before its oldest commit shows as review, and the reopen-once guard only sees ' + RESETTLE + ' versions in reach');
   return out;
+}
+
+// ---- the run walk from a step cache (O1257, 12-12: an apply has to fit the reconcile job's pause of 15 minutes)
+// planKeys' solo walk reads endless-solo.json (17.7 MB on 12-12) at every commit from the earliest listed key's close to `at`:
+//   6603 commits, about 0.2 s each (rev-parse 35 ms, cat-file 81, JSON.parse 77, the done diff 16) -- 23 minutes on an idle
+//   machine, 40 with load, a minute more every day. With --cache <dir> the walk reads each step from a file instead: what
+//   changed between two versions of the chain memory (prev -> cur), keyed by the two blobs' object ids. A blob id is its
+//   content, so a step read from the cache is the step computed from git; one not in the cache is computed from git right
+//   there and written (the slow road, one pair at a time). So a plan made with a cache filled ahead of the pause (a `plan
+//   --cache` run, or the dry run's) reads all but the few commits made since and is the plan made without one, byte for byte
+//   (test/resettle-once.js [19]; the 12-12 real-snapshot comparisons). The walk below is the one in planKeys, step for step:
+//     fresh  the done entries cur holds that differ from prev's (same()), in cur's key order, with cur's entry
+//     moved  rk -> whether cur still holds it (truthy), for EVERY chain that is not sameChain() between the two -- every chain,
+//            not only the runs of the lists asked for, so a step written for one list serves another
+//   and a chain's presence before the walk (the parent of its first commit, as planKeys' `prev`), carried through the steps.
+//   --cache-max-miss <n>: count the steps not in the cache before walking; more than n -> nothing is planned (an apply writes
+//   nothing): the operator resumes the job instead of letting the slow road run past the pause.
+//   The cache directory is outside every checkout and .git (main() refuses one inside); nothing in it is ever trusted beyond
+//   its own blob ids: a file whose recorded pair is not the pair asked for, or that does not parse, is computed again.
+const STEP_V = 1;
+function stepFile(dir, a, b) { return path.join(dir, 'solo-step-v' + STEP_V, (a || 'none') + '-' + b + '.json'); }
+function soloStepOf(prev, cur) {
+  const dP = prev.done || {}, dC = cur.done || {}, rP = prev.runs || {}, rC = cur.runs || {};
+  const fresh = Object.keys(dC).filter((x) => !same(dC[x], dP[x])).map((x) => [x, dC[x]]);
+  const moved = [];
+  for (const rk of new Set(Object.keys(rP).concat(Object.keys(rC)))) if (!sameChain(rP[rk], rC[rk])) moved.push([rk, !!rC[rk]]);
+  moved.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
+  return { fresh, moved };
+}
+function readStep(dir, a, b) {
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(stepFile(dir, a, b), 'utf8')); } catch (e) { return null; }
+  if (!j || j.v !== STEP_V || j.prev !== (a || null) || j.cur !== b || !Array.isArray(j.fresh) || !Array.isArray(j.moved)) return 'bad';
+  return j;
+}
+function writeStep(dir, a, b, s) {
+  const f = stepFile(dir, a, b), tmp = f + '.' + process.pid + '.tmp';
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(tmp, JSON.stringify({ v: STEP_V, prev: a || null, cur: b, fresh: s.fresh, moved: s.moved }));
+  try { fs.renameSync(tmp, f); } catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { /* gone */ } if (!fs.existsSync(f)) throw e; }   // (another run wrote the same pair)
+}
+// one step: from the cache, else computed from the two blobs and written
+function soloStep(G, dir, a, b, stats) {
+  const r = readStep(dir, a, b);
+  if (r && r !== 'bad') { stats.read++; return { fresh: r.fresh, moved: new Map(r.moved) }; }
+  if (r === 'bad') stats.bad++;
+  const t = Date.now();
+  const s = soloStepOf((a && G.json(a)) || {}, (b && G.json(b)) || {});
+  writeStep(dir, a, b, s);
+  stats.computed++; stats.computeMs += Date.now() - t;
+  return { fresh: s.fresh, moved: new Map(s.moved) };
+}
+function soloWalkCached(G, soloHist, gl, out, refuse, procHead, o) {
+  const t0 = Date.now();
+  const from = Math.min(...gl.map((g) => g.from));
+  const p0 = G.parent(soloHist[from].c);
+  const oids = G.oidsOf([p0].concat(soloHist.slice(from).map((h) => h.c)), STATE.solo);   // [0] = p0's (null: no p0 / no file)
+  const stats = G.stepStats = { dir: o.cache, steps: soloHist.length - from, notCached: 0, read: 0, computed: 0, bad: 0, computeMs: 0, ms: 0 };
+  for (let j = 0; j < stats.steps; j++) if (!fs.existsSync(stepFile(o.cache, oids[j], oids[j + 1]))) stats.notCached++;
+  if (o.cacheMaxMiss != null && stats.notCached > o.cacheMaxMiss) {
+    const e = new Error('cache ' + o.cache + ': ' + stats.notCached + ' of ' + stats.steps + ' steps not cached (--cache-max-miss ' + o.cacheMaxMiss + ') -- nothing planned, nothing written; fill it first (plan --cache) or run without the pause');
+    e.cacheMiss = stats;
+    throw e;
+  }
+  const prev0 = (oids[0] && G.json(oids[0])) || {};
+  const pres = new Map(gl.map((g) => [g.rk, !!((prev0.runs || {})[g.rk])]));   // = planKeys' rC[g.rk], carried from step to step
+  for (let i = from, j = 0; i < soloHist.length; i++, j++) {
+    const C = soloHist[i], S = soloStep(G, o.cache, oids[j], oids[j + 1], stats);
+    for (const [rk, p] of S.moved) if (pres.has(rk)) pres.set(rk, p);
+    for (const g of gl) {
+      if (g.status !== 'ok' || i < g.from) continue;
+      if (i > g.from && S.moved.has(g.rk)) {   // (at g.from the chain was checked per key in planKeys)
+        g.status = 'review'; g.why = S.moved.get(g.rk) ? 'the chain moved at ' + short(C.c) + ' (' + iso(C.t) + '): something settled on the run after its first closed segment' : 'the chain left the memory at ' + short(C.c);
+        continue;
+      }
+      for (const [x, e] of S.fresh) {
+        const m = doneKeyOf(x);
+        if (!m.endsWith('_' + g.seed + '_7') || doneOwner(x, e) !== g.owner) continue;
+        let k = g.keys.find((y) => y.m === m);
+        if (k) { if (!(x in k.done)) { k.done[x] = e; } continue; }
+        if (!pres.get(g.rk) || S.moved.has(g.rk)) continue;   // (a key closed with a chain move is caught above)
+        k = { m, set: g.keys[0].set, lane: 'solo', listed: false, owner: g.owner, run: g.rk, closed: C.c, closedAt: C.t, done: { [x]: e } };
+        const why = refuse(m);
+        if (why) Object.assign(k, { status: 'refused', why });
+        else if (!procHead.has(m)) Object.assign(k, { status: 'not-processed', why: 'not in the processed list (nothing to reopen)' });
+        else {
+          const par = G.parent(C.c);
+          const inP = G.setOf(G.oidOf(C.c, STATE.processed)).has(m), inP0 = par ? G.setOf(G.oidOf(par, STATE.processed)).has(m) : true;
+          if (!inP || inP0) Object.assign(k, { status: 'review', why: 'its done entry and its processed mark did not land in one commit' });
+          else Object.assign(k, { status: 'ok', start: startFor(G, C.c, C.t, m) });
+        }
+        g.keys.push(k); out.keys.push(k);
+      }
+    }
+  }
+  stats.ms = Date.now() - t0;
 }
 
 // keys not to reopen (Map m -> why): a co-op key alone; a solo / couch key with every segment of its run (a run reopened with
@@ -812,7 +924,8 @@ function dryRun(o) {
     const h = gitChecked(cp.spawnSync, repo, ['hash-object', snapF]).trim();
     if (oid !== h) throw new Error(f + ' in the snapshot is not ' + f + ' at ' + short(at));
   }
-  const plan = planKeys(G, at, o.sets, { dir: null, lists: o.lists, chainWaitMs: o.chainWaitMs || (o.envExtra && o.envExtra.COMP_CHAIN_WAIT_MS) });   // the chain window the reconcile in B runs with
+  const plan = planKeys(G, at, o.sets, { dir: null, lists: o.lists, chainWaitMs: o.chainWaitMs || (o.envExtra && o.envExtra.COMP_CHAIN_WAIT_MS), cache: o.cache || null });   // the chain window the reconcile in B runs with
+  if (o.cache) console.log(stepStatsLine(G));
   printPlan(plan, log);
   const targets = plan.keys.filter((k) => k.status === 'ok').map((k) => k.m);
   const snapAt = Date.parse(man.at || '') || Number(G.run(['log', '-1', '--format=%ct', at]).trim()) * 1000;
@@ -948,9 +1061,33 @@ function parseArgs(argv) {
     const eq = x.indexOf('=');
     if (eq > 0) { a[x.slice(2, eq)] = x.slice(eq + 1); continue; }
     const k = x.slice(2), nx = argv[i + 1];
-    if (nx != null && !nx.startsWith('--') && ['set', 'keys', 'at', 'json', 'until-days', 'snap', 'code', 'repo', 'ticks', 'work', 'skip', 'from-dry', 'now'].indexOf(k) >= 0) { a[k] = nx; i++; } else a[k] = true;
+    if (nx != null && !nx.startsWith('--') && ['set', 'keys', 'at', 'json', 'until-days', 'snap', 'code', 'repo', 'ticks', 'work', 'skip', 'from-dry', 'now', 'cache', 'cache-max-miss'].indexOf(k) >= 0) { a[k] = nx; i++; } else a[k] = true;
   }
   return a;
+}
+// --cache <dir> / --cache-max-miss <n> (the step cache of the run walk, soloWalkCached): the directory outside the checkout and
+//   its .git (a cache is no state of the reconcile; a file in a checkout could be committed, one in .git outlives the clone's
+//   purpose); n a whole number, only with --cache. -> { cache, cacheMaxMiss } or an error message
+function cacheArgs(a, repo) {
+  if (a.cache == null) return a['cache-max-miss'] != null ? '--cache-max-miss needs --cache <dir>' : { cache: null, cacheMaxMiss: null };
+  if (a.cache === true) return '--cache needs a directory';
+  const dir = path.resolve(String(a.cache));
+  const inside = (root) => { const r = path.relative(path.resolve(root), dir); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  const common = gitChecked(cp.spawnSync, repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
+  const top = gitChecked(cp.spawnSync, repo, ['rev-parse', '--show-toplevel']).trim();
+  if (inside(top) || inside(common) || inside(repo)) return '--cache ' + dir + ' is inside the checkout or its .git (' + top + ' / ' + common + '): give a directory outside both';
+  let max = null;
+  if (a['cache-max-miss'] != null) {
+    const t = String(a['cache-max-miss']);
+    if (!/^\d+$/.test(t)) return '--cache-max-miss wants a whole number (got ' + t.slice(0, 20) + ')';
+    max = Number(t);
+  }
+  return { cache: dir, cacheMaxMiss: max };
+}
+function stepStatsLine(G) {
+  const s = G.stepStats;
+  if (!s) return 'cache: the run walk did not run (no solo / couch run to walk)';
+  return 'cache ' + s.dir + ': ' + s.steps + ' step(s) walked, ' + s.read + ' read, ' + s.computed + ' computed from git (' + (s.computeMs / 1000).toFixed(1) + ' s)' + (s.bad ? ', ' + s.bad + ' unusable file(s) computed again' : '') + ', walk ' + (s.ms / 1000).toFixed(1) + ' s';
 }
 // --now: whole seconds, UTC (iso() drops milliseconds: a value with them could not be written back the same), within 48 hours of
 //   the clock (the apply is made the same day as its rehearsal; a stray date would shorten or stretch the exemption)
@@ -991,7 +1128,14 @@ function main(argv) {
       const bad = sets.filter((s) => !codeReady(repo, s).ok);
       if (bad.length) { console.error('refused: ' + bad.join(', ') + ' would be judged by the old rule again (its fix or the resettle hook is not in this checkout)'); return 1; }
     }
-    const plan = planKeys(G, a.at || 'HEAD', sets, { dir: cmd === 'apply' ? repo : null, again: !!a.again });
+    const ca = cacheArgs(a, repo);
+    if (typeof ca === 'string') { console.error(ca); return 2; }
+    let plan;
+    try { plan = planKeys(G, a.at || 'HEAD', sets, Object.assign({ dir: cmd === 'apply' ? repo : null, again: !!a.again }, ca)); } catch (e) {
+      if (e && e.cacheMiss) { console.error('resettle-once: ' + e.message); return 3; }
+      throw e;
+    }
+    if (ca.cache) log(stepStatsLine(G));
     const skip = new Map(String(a.skip || '').split(',').map((x) => x.trim()).filter(Boolean).map((m) => [m, 'skipped by hand (--skip)']));
     if (cmd === 'apply') {
       if (a['from-dry']) {
@@ -1062,14 +1206,17 @@ function main(argv) {
       for (const k of SECRET_ENV) if (e[k] != null && e[k] !== '') process.env[k] = String(e[k]);
     }
     const sets = setList(a.set || 'all', SETS);
-    const r = dryRun({ snap: path.resolve(String(a.snap)), code: a.code ? path.resolve(String(a.code)) : repo, repo, sets, ticks: Math.max(1, Math.min(48, Number(a.ticks) || 12)), work: a.work, at: a.at, anyCode: !!a['any-code'] });
+    const ca = cacheArgs(a, repo);
+    if (typeof ca === 'string') { console.error(ca); return 2; }
+    const r = dryRun({ snap: path.resolve(String(a.snap)), code: a.code ? path.resolve(String(a.code)) : repo, repo, sets, ticks: Math.max(1, Math.min(48, Number(a.ticks) || 12)), work: a.work, at: a.at, anyCode: !!a['any-code'], cache: ca.cache });
     return r.down || r.onlyB.length || r.flagsOther.length || r.exitBad ? 1 : 0;
   }
   console.error('unknown subcommand ' + cmd);
   return 2;
 }
 
-module.exports = { SETS, FLAG_SETS, STATE, RESETTLE, KEY_RE, codeReady, nowArg, gitChecked, gitProbe, teamLineOf, makeGit, listedBefore, closeOf, startFor, planKeys, holdKeys, dryVerdicts, reportGate, printPlan, applyToDir, undoInDir, statusOf, flagsInDir, flagCells, workflowEnv, loadSnapshot, recordsOf, boardDiff, dryRun, parseArgs };
+module.exports = { SETS, FLAG_SETS, STATE, RESETTLE, KEY_RE, codeReady, nowArg, gitChecked, gitProbe, teamLineOf, makeGit, listedBefore, closeOf, startFor, planKeys, holdKeys, dryVerdicts, reportGate, printPlan, applyToDir, undoInDir, statusOf, flagsInDir, flagCells, workflowEnv, loadSnapshot, recordsOf, boardDiff, dryRun, parseArgs,
+  soloStepOf, soloStep, stepFile, cacheArgs, stepStatsLine, main };
 
 if (require.main === module) {
   let code = 1;
