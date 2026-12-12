@@ -544,10 +544,17 @@ function planKeys(G, at, setNames, opts) {
 //   and a chain's presence before the walk (the parent of its first commit, as planKeys' `prev`), carried through the steps.
 //   --cache-max-miss <n>: count the steps not in the cache before walking; more than n -> nothing is planned (an apply writes
 //   nothing): the operator resumes the job instead of letting the slow road run past the pause.
-//   The cache directory is outside every checkout and .git (main() refuses one inside); nothing in it is ever trusted beyond
-//   its own blob ids: a file whose recorded pair is not the pair asked for, or that does not parse, is computed again.
+//   The cache directory is outside every checkout of the repo and its .git (main() refuses one inside); nothing in it is ever
+//   trusted beyond its own blob ids: a file whose recorded pair is not the pair asked for, or that does not parse, is computed
+//   again (and counted as not cached by --cache-max-miss). A step that cannot be written is still used (counted, the next run
+//   computes it again): the cache only ever saves time.
+//   A step means what soloStepOf / same / chainOf / sameChain / CHAIN_NOISE compute today: the directory name carries a hash of
+//   their source (STEP_SIG), so a change to any of them (CHAIN_NOISE grew 'lw' on 12-09) starts an empty directory and a step
+//   written under the old meaning is never read (test [19] mutant). (A blob holding a literal that JSON.parse turns into
+//   Infinity would read back as null; validate.js writes these files with JSON.stringify, which cannot write one.)
 const STEP_V = 1;
-function stepFile(dir, a, b) { return path.join(dir, 'solo-step-v' + STEP_V, (a || 'none') + '-' + b + '.json'); }
+const STEP_SIG = crypto.createHash('sha256').update([STEP_V, JSON.stringify(CHAIN_NOISE), String(chainOf), String(same), String(sameChain), String(soloStepOf)].join('\n')).digest('hex').slice(0, 12);
+function stepFile(dir, a, b) { return path.join(dir, 'solo-step-v' + STEP_V + '-' + STEP_SIG, (a || 'none') + '-' + b + '.json'); }
 function soloStepOf(prev, cur) {
   const dP = prev.done || {}, dC = cur.done || {}, rP = prev.runs || {}, rC = cur.runs || {};
   const fresh = Object.keys(dC).filter((x) => !same(dC[x], dP[x])).map((x) => [x, dC[x]]);
@@ -556,9 +563,11 @@ function soloStepOf(prev, cur) {
   moved.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
   return { fresh, moved };
 }
+// -> the step, null (no file), or 'bad' (a file that cannot be read / parsed, or records another pair)
 function readStep(dir, a, b) {
-  let j = null;
-  try { j = JSON.parse(fs.readFileSync(stepFile(dir, a, b), 'utf8')); } catch (e) { return null; }
+  let t, j;
+  try { t = fs.readFileSync(stepFile(dir, a, b), 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? null : 'bad'; }
+  try { j = JSON.parse(t); } catch (e) { return 'bad'; }
   if (!j || j.v !== STEP_V || j.prev !== (a || null) || j.cur !== b || !Array.isArray(j.fresh) || !Array.isArray(j.moved)) return 'bad';
   return j;
 }
@@ -568,14 +577,14 @@ function writeStep(dir, a, b, s) {
   fs.writeFileSync(tmp, JSON.stringify({ v: STEP_V, prev: a || null, cur: b, fresh: s.fresh, moved: s.moved }));
   try { fs.renameSync(tmp, f); } catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { /* gone */ } if (!fs.existsSync(f)) throw e; }   // (another run wrote the same pair)
 }
-// one step: from the cache, else computed from the two blobs and written
-function soloStep(G, dir, a, b, stats) {
-  const r = readStep(dir, a, b);
+// one step: from the cache (r: what readStep gave, read ahead by the walk; undefined = read it now), else computed from the two
+//   blobs and written
+function soloStep(G, dir, a, b, stats, r) {
+  if (r === undefined) { r = readStep(dir, a, b); if (r === 'bad') stats.bad++; }
   if (r && r !== 'bad') { stats.read++; return { fresh: r.fresh, moved: new Map(r.moved) }; }
-  if (r === 'bad') stats.bad++;
   const t = Date.now();
   const s = soloStepOf((a && G.json(a)) || {}, (b && G.json(b)) || {});
-  writeStep(dir, a, b, s);
+  try { writeStep(dir, a, b, s); } catch (e) { stats.writeFail++; }   // (a locked / full disk: the step is right, only not kept)
   stats.computed++; stats.computeMs += Date.now() - t;
   return { fresh: s.fresh, moved: new Map(s.moved) };
 }
@@ -584,8 +593,14 @@ function soloWalkCached(G, soloHist, gl, out, refuse, procHead, o) {
   const from = Math.min(...gl.map((g) => g.from));
   const p0 = G.parent(soloHist[from].c);
   const oids = G.oidsOf([p0].concat(soloHist.slice(from).map((h) => h.c)), STATE.solo);   // [0] = p0's (null: no p0 / no file)
-  const stats = G.stepStats = { dir: o.cache, steps: soloHist.length - from, notCached: 0, read: 0, computed: 0, bad: 0, computeMs: 0, ms: 0 };
-  for (let j = 0; j < stats.steps; j++) if (!fs.existsSync(stepFile(o.cache, oids[j], oids[j + 1]))) stats.notCached++;
+  const stats = G.stepStats = { dir: o.cache, steps: soloHist.length - from, notCached: 0, read: 0, computed: 0, bad: 0, writeFail: 0, computeMs: 0, ms: 0 };
+  const ahead = [];   // every step read (and checked) before the walk: a file that will not be used counts as not cached
+  for (let j = 0; j < stats.steps; j++) {
+    const r = readStep(o.cache, oids[j], oids[j + 1]);
+    ahead.push(r);
+    if (r === null || r === 'bad') stats.notCached++;
+    if (r === 'bad') stats.bad++;
+  }
   if (o.cacheMaxMiss != null && stats.notCached > o.cacheMaxMiss) {
     const e = new Error('cache ' + o.cache + ': ' + stats.notCached + ' of ' + stats.steps + ' steps not cached (--cache-max-miss ' + o.cacheMaxMiss + ') -- nothing planned, nothing written; fill it first (plan --cache) or run without the pause');
     e.cacheMiss = stats;
@@ -594,7 +609,8 @@ function soloWalkCached(G, soloHist, gl, out, refuse, procHead, o) {
   const prev0 = (oids[0] && G.json(oids[0])) || {};
   const pres = new Map(gl.map((g) => [g.rk, !!((prev0.runs || {})[g.rk])]));   // = planKeys' rC[g.rk], carried from step to step
   for (let i = from, j = 0; i < soloHist.length; i++, j++) {
-    const C = soloHist[i], S = soloStep(G, o.cache, oids[j], oids[j + 1], stats);
+    const C = soloHist[i], S = soloStep(G, o.cache, oids[j], oids[j + 1], stats, ahead[j]);
+    ahead[j] = null;
     for (const [rk, p] of S.moved) if (pres.has(rk)) pres.set(rk, p);
     for (const g of gl) {
       if (g.status !== 'ok' || i < g.from) continue;
@@ -924,8 +940,8 @@ function dryRun(o) {
     const h = gitChecked(cp.spawnSync, repo, ['hash-object', snapF]).trim();
     if (oid !== h) throw new Error(f + ' in the snapshot is not ' + f + ' at ' + short(at));
   }
-  const plan = planKeys(G, at, o.sets, { dir: null, lists: o.lists, chainWaitMs: o.chainWaitMs || (o.envExtra && o.envExtra.COMP_CHAIN_WAIT_MS), cache: o.cache || null });   // the chain window the reconcile in B runs with
-  if (o.cache) console.log(stepStatsLine(G));
+  const plan = planKeys(G, at, o.sets, { dir: null, lists: o.lists, chainWaitMs: o.chainWaitMs || (o.envExtra && o.envExtra.COMP_CHAIN_WAIT_MS), cache: o.cache || null, cacheMaxMiss: o.cache && o.cacheMaxMiss != null ? o.cacheMaxMiss : null });   // the chain window the reconcile in B runs with
+  if (o.cache) log(stepStatsLine(G));
   printPlan(plan, log);
   const targets = plan.keys.filter((k) => k.status === 'ok').map((k) => k.m);
   const snapAt = Date.parse(man.at || '') || Number(G.run(['log', '-1', '--format=%ct', at]).trim()) * 1000;
@@ -1065,17 +1081,31 @@ function parseArgs(argv) {
   }
   return a;
 }
-// --cache <dir> / --cache-max-miss <n> (the step cache of the run walk, soloWalkCached): the directory outside the checkout and
-//   its .git (a cache is no state of the reconcile; a file in a checkout could be committed, one in .git outlives the clone's
-//   purpose); n a whole number, only with --cache. -> { cache, cacheMaxMiss } or an error message
+// --cache <dir> / --cache-max-miss <n> (the step cache of the run walk, soloWalkCached): the directory outside every checkout of
+//   the repo (git worktree list: the main one too) and its .git, compared on real paths (a junction / short name into one is
+//   caught) -- a cache is no state of the reconcile; a file in a checkout could be committed, one in .git outlives the clone's
+//   purpose; n a whole number, only with --cache. -> { cache, cacheMaxMiss } or an error message
+function realish(p) {   // realpath of the deepest part that exists, the rest appended (the cache directory may not exist yet)
+  let cur = path.resolve(p);
+  const rest = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(cur), ...rest); } catch (e) { /* not there yet */ }
+    const up = path.dirname(cur);
+    if (up === cur) return path.resolve(p);
+    rest.unshift(path.basename(cur)); cur = up;
+  }
+}
 function cacheArgs(a, repo) {
   if (a.cache == null) return a['cache-max-miss'] != null ? '--cache-max-miss needs --cache <dir>' : { cache: null, cacheMaxMiss: null };
   if (a.cache === true) return '--cache needs a directory';
   const dir = path.resolve(String(a.cache));
-  const inside = (root) => { const r = path.relative(path.resolve(root), dir); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  const norm = (p) => (process.platform === 'win32' ? realish(p).toLowerCase() : realish(p));
+  const d = norm(dir);
+  const inside = (root) => { const r = path.relative(norm(root), d); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
   const common = gitChecked(cp.spawnSync, repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
-  const top = gitChecked(cp.spawnSync, repo, ['rev-parse', '--show-toplevel']).trim();
-  if (inside(top) || inside(common) || inside(repo)) return '--cache ' + dir + ' is inside the checkout or its .git (' + top + ' / ' + common + '): give a directory outside both';
+  const trees = gitChecked(cp.spawnSync, repo, ['worktree', 'list', '--porcelain']).split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
+  const hit = [common, repo].concat(trees).find(inside);
+  if (hit) return '--cache ' + dir + ' is inside a checkout of this repo or its .git (' + hit + '): give a directory outside all of them';
   let max = null;
   if (a['cache-max-miss'] != null) {
     const t = String(a['cache-max-miss']);
@@ -1087,7 +1117,7 @@ function cacheArgs(a, repo) {
 function stepStatsLine(G) {
   const s = G.stepStats;
   if (!s) return 'cache: the run walk did not run (no solo / couch run to walk)';
-  return 'cache ' + s.dir + ': ' + s.steps + ' step(s) walked, ' + s.read + ' read, ' + s.computed + ' computed from git (' + (s.computeMs / 1000).toFixed(1) + ' s)' + (s.bad ? ', ' + s.bad + ' unusable file(s) computed again' : '') + ', walk ' + (s.ms / 1000).toFixed(1) + ' s';
+  return 'cache ' + s.dir + ': ' + s.steps + ' step(s) walked, ' + s.read + ' read, ' + s.computed + ' computed from git (' + (s.computeMs / 1000).toFixed(1) + ' s)' + (s.bad ? ', ' + s.bad + ' unusable file(s) computed again' : '') + (s.writeFail ? ', ' + s.writeFail + ' step(s) not written (kept out of the cache)' : '') + ', walk ' + (s.ms / 1000).toFixed(1) + ' s';
 }
 // --now: whole seconds, UTC (iso() drops milliseconds: a value with them could not be written back the same), within 48 hours of
 //   the clock (the apply is made the same day as its rehearsal; a stray date would shorten or stretch the exemption)
@@ -1208,7 +1238,11 @@ function main(argv) {
     const sets = setList(a.set || 'all', SETS);
     const ca = cacheArgs(a, repo);
     if (typeof ca === 'string') { console.error(ca); return 2; }
-    const r = dryRun({ snap: path.resolve(String(a.snap)), code: a.code ? path.resolve(String(a.code)) : repo, repo, sets, ticks: Math.max(1, Math.min(48, Number(a.ticks) || 12)), work: a.work, at: a.at, anyCode: !!a['any-code'], cache: ca.cache });
+    let r;
+    try { r = dryRun({ snap: path.resolve(String(a.snap)), code: a.code ? path.resolve(String(a.code)) : repo, repo, sets, ticks: Math.max(1, Math.min(48, Number(a.ticks) || 12)), work: a.work, at: a.at, anyCode: !!a['any-code'], cache: ca.cache, cacheMaxMiss: ca.cacheMaxMiss }); } catch (e) {
+      if (e && e.cacheMiss) { console.error('resettle-once: ' + e.message); return 3; }
+      throw e;
+    }
     return r.down || r.onlyB.length || r.flagsOther.length || r.exitBad ? 1 : 0;
   }
   console.error('unknown subcommand ' + cmd);
@@ -1216,7 +1250,7 @@ function main(argv) {
 }
 
 module.exports = { SETS, FLAG_SETS, STATE, RESETTLE, KEY_RE, codeReady, nowArg, gitChecked, gitProbe, teamLineOf, makeGit, listedBefore, closeOf, startFor, planKeys, holdKeys, dryVerdicts, reportGate, printPlan, applyToDir, undoInDir, statusOf, flagsInDir, flagCells, workflowEnv, loadSnapshot, recordsOf, boardDiff, dryRun, parseArgs,
-  soloStepOf, soloStep, stepFile, cacheArgs, stepStatsLine, main };
+  soloStepOf, soloStep, stepFile, readStep, cacheArgs, stepStatsLine, main };
 
 if (require.main === module) {
   let code = 1;

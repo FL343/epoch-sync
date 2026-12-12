@@ -1283,6 +1283,13 @@ function spawnChecks(TT, tag, toolPath) {
   const LS1 = { s: { lane: 'solo', keys: { [S1]: null } } }, LU1 = { s: { lane: 'solo', keys: { [U1]: null } } };
   const LW = { s: { lane: 'solo', keys: { [S1]: null, [SD]: null } } };
   const js = (p) => JSON.stringify(p);
+  const d19 = (n) => fs.mkdtempSync(path.join(TMP, 'c19-' + n + '-'));
+  const mutantTool2 = (tag, pairs) => {
+    let src = fs.readFileSync(TOOL, 'utf8');
+    for (const [from, to] of pairs) { if (src.split(from).length !== 2) { bad('[19] mutant anchor not found exactly once: ' + tag + ' ' + from.slice(0, 60)); return null; } src = src.replace(from, to); }
+    const f = path.join(TMP, 'tool-' + tag + '.js'); fs.writeFileSync(f, src);
+    return require(f);
+  };
   const cacheChecks = (TT, tag) => {
     const res = {}, d = (n) => fs.mkdtempSync(path.join(TMP, 'c19-' + tag + '-' + n + '-'));
     // a cache filled at an older head (HEAD~1), used at the head: only the newest step computed
@@ -1311,7 +1318,7 @@ function spawnChecks(TT, tag, toolPath) {
     fs.writeFileSync(path.join(sub, files[0]), '{"v":1,"prev":"x","cur":"y","fresh":[],"moved":[]}');
     if (files[1]) fs.writeFileSync(path.join(sub, files[1]), 'not json');
     const G3 = TT.makeGit(H6.dir), got3 = js(TT.planKeys(G3, 'HEAD', ['c', 's'], { lists: LISTS, cache: dB }));
-    res.bad = got3 === want6 && G3.stepStats.bad === 1 && G3.stepStats.computed === (files[1] ? 2 : 1);
+    res.bad = got3 === want6 && G3.stepStats.bad === (files[1] ? 2 : 1) && G3.stepStats.notCached === G3.stepStats.bad && G3.stepStats.computed === G3.stepStats.bad;
     res.badDetail = js(G3.stepStats);
     // --cache-max-miss: counted before the walk; more than n -> an error naming the count, nothing planned
     let thrown = null;
@@ -1361,12 +1368,91 @@ function spawnChecks(TT, tag, toolPath) {
   const P19 = stepPair(R, 'fix');
   T('[19] one step: the same blob after two different ones = two steps (the first read from the cache the second time)', P19.ok, P19.detail);
   T('[19] oidsOf: no commit / no such file -> null', P19.oids);
-  const mutantTool2 = (tag, pairs) => {
-    let src = fs.readFileSync(TOOL, 'utf8');
-    for (const [from, to] of pairs) { if (src.split(from).length !== 2) { bad('[19] mutant anchor not found exactly once: ' + tag + ' ' + from.slice(0, 60)); return null; } src = src.replace(from, to); }
-    const f = path.join(TMP, 'tool-' + tag + '.js'); fs.writeFileSync(f, src);
-    return require(f);
+  // a chain that first shows up after the walk's start (the review's case, 12-12): A's listed segment closes first (the walk
+  //   starts there), B's chain appears later (and, in the second shape, leaves and comes back), B's listed segment closes, then
+  //   an unlisted later segment of B closes with the chain still -> found with B's run, cached or not (the presence carry)
+  const presRepo = (tag, back) => {
+    const dir = path.join(TMP, 'c19-pres-' + tag); fs.mkdirSync(dir);
+    git(dir, ['init', '-q', '-b', 'main']);
+    const st = { processed: [], starts: {}, solo: { runs: {}, done: {}, wait: {} } }; let n = 0;
+    const cm = (fn) => { fn(st); for (const [f, val] of [['processed.json', st.processed], ['starts.json', st.starts], ['endless-solo.json', st.solo]]) fs.writeFileSync(path.join(dir, f), JSON.stringify(val)); git(dir, ['add', '-A']); const w = new Date(T0 + (++n) * 600000).toISOString(); spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'c' + n], { env: Object.assign({}, process.env, { GIT_AUTHOR_DATE: w, GIT_COMMITTER_DATE: w }) }); };
+    const RA = PA + '|0|701', RB = PB + '|0|702';
+    cm((s) => { s.solo.runs[RA] = { max: 1 }; s.processed.push('100_701_7'); s.solo.done['100_701_7'] = ['k1', 1, PA]; });
+    cm((s) => { s.processed.push('101_701_7'); s.solo.done['101_701_7'] = ['k1', 2, PA]; });
+    cm((s) => { s.solo.runs[RB] = { max: 1 }; });
+    if (back) { cm((s) => { delete s.solo.runs[RB]; }); cm((s) => { s.solo.runs[RB] = { max: 2 }; }); }
+    cm((s) => { s.processed.push('201_702_7'); s.solo.done['201_702_7'] = ['k1', 3, PB]; });
+    cm((s) => { s.processed.push('202_702_7'); s.solo.done['202_702_7'] = ['k1', 4, PB]; });
+    return dir;
   };
+  const LP = { s: { lane: 'solo', keys: { '101_701_7': null, '201_702_7': null } } };
+  const presChecks = (TT, tag) => ['plain', 'back'].map((shape) => {
+    const dir = presRepo(tag + '-' + shape, shape === 'back');
+    const want = R.planKeys(R.makeGit(dir), 'HEAD', ['s'], { lists: LP }), u = want.keys.find((k) => k.m === '202_702_7');
+    const got = TT.planKeys(TT.makeGit(dir), 'HEAD', ['s'], { lists: LP, cache: fs.mkdtempSync(path.join(TMP, 'c19-presc-')) });
+    return { found: !!u && u.status === 'ok' && !u.listed, same: js(got) === js(want) };
+  });
+  const PR = presChecks(R, 'fix');
+  T('[19] a chain that shows up after the walk starts (and one that leaves and comes back): its later segment found, cached = plain', PR.every((x) => x.found && x.same), js(PR));
+  // the step's meaning is in the directory name: a change to the chain-noise list reads nothing written before it
+  {
+    const H = histRepo('c19-sig'), dS = d19('sig');
+    R.planKeys(R.makeGit(H.dir), 'HEAD', ['c', 's'], { lists: LISTS, cache: dS });
+    const MS = mutantTool2('c19-sig-ok', [["const CHAIN_NOISE = ['lw'];", "const CHAIN_NOISE = ['lw', 'zz'];"]]);
+    const Gm = MS && MS.makeGit(H.dir);
+    if (MS) MS.planKeys(Gm, 'HEAD', ['c', 's'], { lists: LISTS, cache: dS });
+    T('[19] CHAIN_NOISE changed: the steps written before are not read (another directory)', !!Gm && Gm.stepStats.read === 0 && Gm.stepStats.computed === Gm.stepStats.steps && Gm.stepStats.steps > 0, Gm && js(Gm.stepStats));
+    // mutant: the list left out of the hash. Filled by that tool as it is, then the list changed -> the old steps are read
+    const MS3 = mutantTool2('c19-sig-off', [["JSON.stringify(CHAIN_NOISE), ", '']]);
+    const MS2 = mutantTool2('c19-sig-off-changed', [["const CHAIN_NOISE = ['lw'];", "const CHAIN_NOISE = ['lw', 'zz'];"], ["JSON.stringify(CHAIN_NOISE), ", '']]);
+    if (MS3 && MS2) {
+      const dS2 = d19('sig2');
+      MS3.planKeys(MS3.makeGit(H.dir), 'HEAD', ['c', 's'], { lists: LISTS, cache: dS2 });
+      const Gm2 = MS2.makeGit(H.dir);
+      MS2.planKeys(Gm2, 'HEAD', ['c', 's'], { lists: LISTS, cache: dS2 });
+      T('[19] mutant: the list left out of the directory hash -> red (steps written under the old list read under the new one)', Gm2.stepStats.read > 0, js(Gm2.stepStats));
+    }
+  }
+  // a step that cannot be written: still used, counted, the plan the same
+  {
+    const H = histRepo('c19-wf'), dW = d19('wf');
+    const want = js(R.planKeys(R.makeGit(H.dir), 'HEAD', ['c', 's'], { lists: LISTS }));
+    fs.writeFileSync(path.dirname(R.stepFile(dW, 'a', 'b')), 'a file where the step directory goes');
+    const Gw = R.makeGit(H.dir), got = js(R.planKeys(Gw, 'HEAD', ['c', 's'], { lists: LISTS, cache: dW }));
+    T('[19] the step directory cannot be written: every step computed and used, none kept, the same plan; the line says so', got === want && Gw.stepStats.writeFail === Gw.stepStats.steps && Gw.stepStats.computed === Gw.stepStats.steps && /not written/.test(R.stepStatsLine(Gw)), js(Gw.stepStats));
+  }
+  // readStep: a file under the right name recording another prev is not the step
+  const readChecks = (TT, tag) => {
+    const dR = d19('read-' + tag), f = TT.stepFile(dR, 'p1', 'c1');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify({ v: 1, prev: 'p0', cur: 'c1', fresh: [], moved: [] }));
+    const f2 = TT.stepFile(dR, 'p2', 'c2'); fs.writeFileSync(f2, JSON.stringify({ v: 1, prev: 'p2', cur: 'c2', fresh: [], moved: [] }));
+    return { prev: TT.readStep(dR, 'p1', 'c1') === 'bad', good: typeof TT.readStep(dR, 'p2', 'c2') === 'object', none: TT.readStep(dR, 'p3', 'c3') === null };
+  };
+  const RC = readChecks(R, 'fix');
+  T('[19] readStep: another prev recorded -> unusable; the right pair -> the step; no file -> none', RC.prev && RC.good && RC.none, js(RC));
+  // cacheArgs: another checkout of the same repo, and a junction into this one, are refused too
+  {
+    const H = histRepo('c19-trees'), wt2 = path.join(TMP, 'c19-wt2'), link = path.join(TMP, 'c19-link');
+    git(H.dir, ['worktree', 'add', '-q', '--detach', wt2, 'HEAD']);
+    let linked = true; try { fs.symlinkSync(H.dir, link, 'junction'); } catch (e) { linked = false; }
+    const other = R.cacheArgs({ cache: path.join(wt2, 'x') }, H.dir), viaLink = linked ? R.cacheArgs({ cache: path.join(link, 'x') }, H.dir) : 'skipped', out = R.cacheArgs({ cache: path.join(TMP, 'c19-outside') }, H.dir);
+    T('[19] cacheArgs: inside another worktree of the repo / through a junction into the checkout -> refused; outside -> taken', typeof other === 'string' && typeof viaLink === 'string' && out && out.cache === path.join(TMP, 'c19-outside'), js([other, viaLink, out]));
+  }
+  // main(): an apply refused on the cache count writes nothing (exit 3 before the dry-run gate and before any state edit)
+  {
+    const H = histRepo('c19-apply');
+    fs.writeFileSync(path.join(H.dir, 'validate.js'), '// stub for codeReady\nfunction loadResettleFree() {}\n// resettleFree.has(c.m)\n');
+    fs.writeFileSync(path.join(H.dir, 'perks.js'), '// stub for codeReady\nfunction chainCutOf() {}\n');
+    git(H.dir, ['add', '-A']); git(H.dir, ['commit', '-q', '-m', 'stubs']);
+    const snap = () => ['processed.json', 'endless-solo.json', 'starts.json', 'resettle.json'].map((f) => { try { return fs.readFileSync(path.join(H.dir, f), 'utf8'); } catch (e) { return '-'; } }).join('|');
+    const before = snap(), keep = R.SETS.q413.keys;
+    R.SETS.q413.keys = { [S1]: null };
+    const quiet = (argv) => { const l = console.log, e = console.error; let o = ''; console.log = (s) => { o += s + '\n'; }; console.error = (s) => { o += s + '\n'; }; try { return { code: R.main(argv), out: o }; } finally { console.log = l; console.error = e; } };
+    let r;
+    try { r = quiet(['apply', '--repo', H.dir, '--set', 'q413', '--yes', '--now', new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace('.000Z', 'Z'), '--cache', d19('apply'), '--cache-max-miss', '0']); } finally { R.SETS.q413.keys = keep; }
+    T('[19] main(): apply --yes with too many steps not cached -> exit 3, the state files and resettle.json untouched', r.code === 3 && snap() === before && /steps not cached/.test(r.out), r.out.slice(-400));
+  }
   const M19a = mutantTool2('c19-key', [["(a || 'none') + '-' + b + '.json'", "b + '.json'"],
     ["  if (!j || j.v !== STEP_V || j.prev !== (a || null) || j.cur !== b ||", "  if (!j || j.v !== STEP_V || j.cur !== b ||"]]);
   if (M19a) { const m = stepPair(M19a, 'm-key'); T('[19] mutant: the step keyed by the new blob alone, the stored pair not checked -> red (the second pair read as the first)', !m.ok, m.detail); }
@@ -1374,6 +1460,10 @@ function spawnChecks(TT, tag, toolPath) {
   if (M19b) { const m = cacheChecks(M19b, 'm-miss'); T('[19] mutant: a step not in the cache not computed -> red (the commits since the fill missed)', !m.older, m.olderDetail); }
   const M19c = mutantTool2('c19-left', [["  for (const rk of new Set(Object.keys(rP).concat(Object.keys(rC)))) if (!sameChain(rP[rk], rC[rk])) moved.push([rk, !!rC[rk]]);", "  for (const rk of new Set(Object.keys(rC))) if (!sameChain(rP[rk], rC[rk])) moved.push([rk, !!rC[rk]]);"]]);
   if (M19c) { const m = cacheChecks(M19c, 'm-left'); T('[19] mutant: a chain that left the memory not counted as moved -> red (the run reopened)', m.leftPlain && !m.left, m.leftDetail); }
+  const M19d = mutantTool2('c19-prev', [["j.prev !== (a || null) || ", '']]);
+  if (M19d) { const m = readChecks(M19d, 'm-prev'); T('[19] mutant: the recorded prev not checked -> red (another pair\'s step read under this name)', !m.prev, js(m)); }
+  const M19e = mutantTool2('c19-carry', [["    for (const [rk, p] of S.moved) if (pres.has(rk)) pres.set(rk, p);\n", '']]);
+  if (M19e) { const m = presChecks(M19e, 'm-carry'); T('[19] mutant: a chain\'s presence not carried through the steps -> red (the later segment of a chain that shows up after the start missed)', !m.every((x) => x.same), js(m)); }
 }
 
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {}
