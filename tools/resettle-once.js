@@ -577,7 +577,7 @@ function writeStep(dir, a, b, s) {
   const f = stepFile(dir, a, b), tmp = f + '.' + process.pid + '.tmp';
   fs.mkdirSync(path.dirname(f), { recursive: true });
   try { fs.writeFileSync(tmp, JSON.stringify({ v: STEP_V, prev: a || null, cur: b, fresh: s.fresh, moved: s.moved })); } catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { /* never made */ } throw e; }
-  try { fs.renameSync(tmp, f); } catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { /* gone */ } if (!fs.existsSync(f)) throw e; }   // (another run wrote the same pair)
+  try { fs.renameSync(tmp, f); } catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { /* gone */ } const k = readStep(dir, a, b); if (!k || k === 'bad') throw e; }   // (fine when another run wrote the same pair; an unusable file that cannot be replaced is a step not kept)
 }
 // one step: from the cache (r: what readStep gave, read ahead by the walk; undefined = read it now), else computed from the two
 //   blobs and written
@@ -943,7 +943,7 @@ function dryRun(o) {
     if (oid !== h) throw new Error(f + ' in the snapshot is not ' + f + ' at ' + short(at));
   }
   const plan = planKeys(G, at, o.sets, { dir: null, lists: o.lists, chainWaitMs: o.chainWaitMs || (o.envExtra && o.envExtra.COMP_CHAIN_WAIT_MS), cache: o.cache || null, cacheMaxMiss: o.cache && o.cacheMaxMiss != null ? o.cacheMaxMiss : null });   // the chain window the reconcile in B runs with
-  if (o.cache) log(stepStatsLine(G));
+  if (o.cache) { log(stepStatsLine(G)); const w = stepWarnLine(G); if (w) log(w); }
   printPlan(plan, log);
   const targets = plan.keys.filter((k) => k.status === 'ok').map((k) => k.m);
   const snapAt = Date.parse(man.at || '') || Number(G.run(['log', '-1', '--format=%ct', at]).trim()) * 1000;
@@ -1108,11 +1108,17 @@ function cacheArgs(a, repo) {
   const trees = gitChecked(cp.spawnSync, repo, ['worktree', 'list', '--porcelain']).split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
   const hit = [common, repo].concat(trees).find(inside);
   if (hit) return '--cache ' + dir + ' is inside a checkout of this repo or its .git (' + hit + '): give a directory outside all of them';
-  // nor inside any other git checkout / .git (another clone of the reconcile, say): ask git at the deepest part that exists
+  // nor inside any other git checkout / .git (another clone of the reconcile, say): ask git at the deepest part that exists, without
+  //   the variables that would point it elsewhere. Only git's plain "not a git repository (or any ...)" lets the directory through:
+  //   a git that did not start, a repository it will not read or a broken .git is no answer (as in gitProbe) -> refused
   let ex = path.resolve(dir);
   while (!fs.existsSync(ex) && path.dirname(ex) !== ex) ex = path.dirname(ex);
-  const q = cp.spawnSync('git', ['-C', ex, 'rev-parse', '--is-inside-work-tree', '--is-inside-git-dir'], { encoding: 'utf8' });
-  if (!q.error && q.status === 0 && /true/.test(String(q.stdout))) return '--cache ' + dir + ' is inside a git checkout or .git (' + ex + ' answers git rev-parse): give a directory outside every repository';
+  const env = {};
+  for (const k of Object.keys(process.env)) if (!/^(GIT_(DIR|WORK_TREE|COMMON_DIR|CEILING_DIRECTORIES)|LC_ALL|LANGUAGE)$/i.test(k)) env[k] = process.env[k];
+  env.LC_ALL = env.LANGUAGE = 'C';   // git's words, not a translation
+  const q = cp.spawnSync('git', ['-C', ex, 'rev-parse', '--is-inside-work-tree', '--is-inside-git-dir'], { encoding: 'utf8', env });
+  if (!q.error && q.status === 0) return '--cache ' + dir + ' is inside a git checkout or .git (' + ex + ' answers git rev-parse): give a directory outside every repository';
+  if (q.error || q.status !== 128 || !/not a git repository \(or any/.test(String(q.stderr))) return '--cache ' + dir + ': git cannot say whether ' + ex + ' is inside a repository (' + (q.error ? String(q.error.message || q.error) : 'exit ' + q.status + ' ' + String(q.stderr || '').trim().slice(0, 160)) + '): try again or give another directory';
   let max = null;
   if (a['cache-max-miss'] != null) {
     const t = String(a['cache-max-miss']);
@@ -1125,6 +1131,11 @@ function stepStatsLine(G) {
   const s = G.stepStats;
   if (!s) return 'cache: the run walk did not run (no solo / couch run to walk)';
   return 'cache ' + s.dir + ': ' + s.steps + ' step(s) walked, ' + s.read + ' read, ' + s.computed + ' computed from git (' + (s.computeMs / 1000).toFixed(1) + ' s)' + (s.bad ? ', ' + s.bad + ' unusable file(s) computed again' : '') + (s.writeFail ? ', ' + s.writeFail + ' step(s) not written (kept out of the cache)' : '') + ', walk ' + (s.ms / 1000).toFixed(1) + ' s';
+}
+// a fill that did not keep every step says so loudly (plan / apply / dry-run): the pause run would count them as not cached
+function stepWarnLine(G) {
+  const s = G.stepStats;
+  return s && s.writeFail ? 'WARNING: ' + s.writeFail + ' step(s) could not be written to ' + s.dir + ' -- the cache is not filled; the next run computes them again (look at the space, the rights, a lock) and a pause run with --cache-max-miss would refuse' : null;
 }
 // --now: whole seconds, UTC (iso() drops milliseconds: a value with them could not be written back the same), within 48 hours of
 //   the clock (the apply is made the same day as its rehearsal; a stray date would shorten or stretch the exemption)
@@ -1172,8 +1183,7 @@ function main(argv) {
       if (e && e.cacheMiss) { console.error('resettle-once: ' + e.message); return 3; }
       throw e;
     }
-    if (ca.cache) log(stepStatsLine(G));
-    if (ca.cache && G.stepStats && G.stepStats.writeFail) log('WARNING: ' + G.stepStats.writeFail + ' step(s) could not be written to ' + ca.cache + ' -- the cache is not filled; the next run computes them again (look at the space, the rights, a lock) and a pause run with --cache-max-miss would refuse');
+    if (ca.cache) { log(stepStatsLine(G)); const w = stepWarnLine(G); if (w) log(w); }
     const skip = new Map(String(a.skip || '').split(',').map((x) => x.trim()).filter(Boolean).map((m) => [m, 'skipped by hand (--skip)']));
     if (cmd === 'apply') {
       if (a['from-dry']) {
@@ -1258,7 +1268,7 @@ function main(argv) {
 }
 
 module.exports = { SETS, FLAG_SETS, STATE, RESETTLE, KEY_RE, codeReady, nowArg, gitChecked, gitProbe, teamLineOf, makeGit, listedBefore, closeOf, startFor, planKeys, holdKeys, dryVerdicts, reportGate, printPlan, applyToDir, undoInDir, statusOf, flagsInDir, flagCells, workflowEnv, loadSnapshot, recordsOf, boardDiff, dryRun, parseArgs,
-  soloStepOf, soloStep, stepFile, readStep, cacheArgs, stepStatsLine, main };
+  soloStepOf, soloStep, stepFile, readStep, cacheArgs, stepStatsLine, stepWarnLine, main };
 
 if (require.main === module) {
   let code = 1;

@@ -1427,6 +1427,28 @@ function spawnChecks(TT, tag, toolPath) {
     try { R.main(['plan', '--repo', H.dir, '--set', 't19', '--cache', dW]); } finally { console.log = l; console.error = e; delete R.SETS.t19; }
     T('[19] main(): steps that could not be written -> a WARNING line naming the count', /^WARNING: \d+ step\(s\) could not be written/m.test(o), o.slice(-300));
   }
+  // one step's file: an unusable file under its name that cannot be replaced (a directory here) is a step not kept, counted; a
+  //   write that stops part way (a full disk) leaves no temp file
+  const writeChecks = (TT, tag) => {
+    const G0 = { json: () => ({}) }, st = () => ({ read: 0, computed: 0, bad: 0, writeFail: 0, computeMs: 0 });
+    const dN = d19('repl-' + tag), f = TT.stepFile(dN, 'p1', 'c1'); fs.mkdirSync(path.join(f, 'x'), { recursive: true });
+    const s1 = st(); TT.soloStep(G0, dN, 'p1', 'c1', s1);
+    const dF = d19('full-' + tag), s2 = st(), keep = fs.writeFileSync;
+    fs.writeFileSync = (p, t) => { keep(p, String(t).slice(0, 10)); const e = new Error('ENOSPC: no space left on device'); e.code = 'ENOSPC'; throw e; };
+    try { TT.soloStep(G0, dF, 'p1', 'c1', s2); } finally { fs.writeFileSync = keep; }
+    const left = (d) => fs.readdirSync(path.dirname(TT.stepFile(d, 'p1', 'c1'))).filter((x) => x.endsWith('.tmp'));
+    return { repl: s1.computed === 1 && s1.bad === 1 && s1.writeFail === 1 && !left(dN).length, full: s2.computed === 1 && s2.writeFail === 1 && !left(dF).length, s1, s2, left: [left(dN), left(dF)] };
+  };
+  {
+    const w = writeChecks(R, 'fix');
+    T('[19] an unusable file that cannot be replaced: the step used, counted as not written, no temp file', w.repl, js(w));
+    T('[19] a write that stops part way (full disk): the step used, counted as not written, no temp file', w.full, js(w));
+    const MR = mutantTool2('c19-repl', [["const k = readStep(dir, a, b); if (!k || k === 'bad') throw e;", 'if (!fs.existsSync(f)) throw e;']]);
+    if (MR) { const m = writeChecks(MR, 'm-repl'); T('[19] mutant: a failed replace passed over while any file has the name -> red', !m.repl && m.full, js(m)); }
+    const MT = mutantTool2('c19-tmp', [['catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { /* never made */ } throw e; }', 'catch (e) { throw e; }']]);
+    if (MT) { const m = writeChecks(MT, 'm-tmp'); T('[19] mutant: the temp file of a failed write left behind -> red', !m.full && m.repl, js(m)); }
+    T('[19] dry-run prints the same WARNING as plan / apply (static)', /stepWarnLine\(G\)/.test(String(R.dryRun)) && R.stepWarnLine({ stepStats: { dir: 'd', writeFail: 2 } }).startsWith('WARNING: 2 step(s) could not be written to d') && R.stepWarnLine({ stepStats: { dir: 'd', writeFail: 0 } }) === null);
+  }
   // the hash names every function a step's meaning rests on (static: a function left out would let old steps be read under a
   //   change to it; the CHAIN_NOISE case is shown live above)
   {
@@ -1456,6 +1478,18 @@ function spawnChecks(TT, tag, toolPath) {
     const unrelated = path.join(TMP, 'c19-otherrepo'); fs.mkdirSync(unrelated); git(unrelated, ['init', '-q', '-b', 'main']);
     const inOther = R.cacheArgs({ cache: path.join(unrelated, 'deep', 'cache') }, H.dir), inOtherGit = R.cacheArgs({ cache: path.join(unrelated, '.git', 'cache') }, H.dir);
     T('[19] cacheArgs: inside another, unrelated git checkout or its .git -> refused', typeof inOther === 'string' && typeof inOtherGit === 'string', js([inOther, inOtherGit]));
+    // git gives no plain answer (a .git file pointing nowhere) -> refused; the variables that would point git elsewhere are not passed on
+    const broken = path.join(TMP, 'c19-broken'); fs.mkdirSync(broken); fs.writeFileSync(path.join(broken, '.git'), 'gitdir: ' + path.join(TMP, 'c19-nowhere').split(path.sep).join('/') + '\n');
+    fs.mkdirSync(path.join(unrelated, 'sub'), { recursive: true });
+    const askAll = (TT) => {
+      const b = TT.cacheArgs({ cache: path.join(broken, 'cache') }, H.dir), k = process.env.GIT_CEILING_DIRECTORIES;
+      process.env.GIT_CEILING_DIRECTORIES = unrelated;
+      try { const c = TT.cacheArgs({ cache: path.join(unrelated, 'sub', 'cache') }, H.dir); return { broken: typeof b === 'string', ceil: typeof c === 'string', b, c }; } finally { if (k === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = k; }
+    };
+    const ask = askAll(R);
+    T('[19] cacheArgs: git cannot say (a broken .git) -> refused; GIT_CEILING_DIRECTORIES does not hide a checkout', ask.broken && ask.ceil, js(ask));
+    const MA = mutantTool2('c19-ask', [['  if (q.error || q.status !== 128 || ', '  if (false && '], ['|LC_ALL|LANGUAGE)$/i.test(k)) env[k]', '|LC_ALL|LANGUAGE)$/i.test(k) || true) env[k]']]);
+    if (MA) { const m = askAll(MA); T('[19] mutant: no answer taken for "outside", the variables passed on -> red (both)', !m.broken && !m.ceil, js(m)); }
   }
   // main(): an apply refused on the cache count writes nothing (exit 3 before the dry-run gate and before any state edit)
   {
