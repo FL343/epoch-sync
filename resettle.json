@@ -1,0 +1,455 @@
+{
+ "v": 1,
+ "note": "cloud audit Q413 / O920 / O922 / Q450: keys reopened once by tools/resettle-once.js; validate.js settles them without continue debits until `until`",
+ "until": "2026-12-19T23:26:00Z",
+ "keys": {
+  "975899634_1658946997_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "6534fff169df",
+   "closedAt": "2026-11-18T11:51:10Z",
+   "start": "close",
+   "done": {}
+  },
+  "-208474472_653389368_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "3a1708c429a6",
+   "closedAt": "2026-11-18T16:21:23Z",
+   "start": "close",
+   "done": {}
+  },
+  "-474609220_2121171552_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "e6368ddc809d",
+   "closedAt": "2026-11-19T06:56:15Z",
+   "start": "close",
+   "done": {}
+  },
+  "571362144_138684067_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "5a228f94b27b",
+   "closedAt": "2026-11-19T07:29:35Z",
+   "start": "close",
+   "done": {}
+  },
+  "715401068_1301077431_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "93da7986e57c",
+   "closedAt": "2026-11-19T12:21:36Z",
+   "start": "close",
+   "done": {}
+  },
+  "-482154105_1978245727_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "de3dd4d9ff51",
+   "closedAt": "2026-11-19T12:56:31Z",
+   "start": "close",
+   "done": {}
+  },
+  "1931428710_880539769_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "3a9e35225c7b",
+   "closedAt": "2026-11-19T15:16:37Z",
+   "start": "close",
+   "done": {}
+  },
+  "-376699473_1538758885_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "3a9e35225c7b",
+   "closedAt": "2026-11-19T15:16:37Z",
+   "start": "close",
+   "done": {}
+  },
+  "-1763639302_1263948641_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "c8c15707efe4",
+   "closedAt": "2026-11-19T19:51:24Z",
+   "start": "close",
+   "done": {}
+  },
+  "-1945114912_731808503_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "f0e05f0eb0c8",
+   "closedAt": "2026-11-20T01:31:02Z",
+   "start": "close",
+   "done": {}
+  },
+  "1672300127_885479509_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "d1a2899fc552",
+   "closedAt": "2026-11-20T04:46:19Z",
+   "start": "close",
+   "done": {}
+  },
+  "-1448083451_1727966839_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "2df0d059ac1e",
+   "closedAt": "2026-11-20T09:01:16Z",
+   "start": "close",
+   "done": {}
+  },
+  "-1486860584_1056385758_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "9f63bc3d6ae5",
+   "closedAt": "2026-11-20T12:12:47Z",
+   "start": "close",
+   "done": {}
+  },
+  "358567721_415195387_7": {
+   "cp": "free",
+   "set": "o1257",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "82a2a424a79a",
+   "closedAt": "2026-12-05T05:21:05Z",
+   "start": "close",
+   "done": {}
+  },
+  "2129296928_2106709302_7": {
+   "cp": "free",
+   "set": "o1257",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "314ddcae5eda",
+   "closedAt": "2026-11-22T14:44:01Z",
+   "start": "close",
+   "done": {}
+  },
+  "-1682601421_1673659522_7": {
+   "cp": "free",
+   "set": "o1257",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "7d446e126bd4",
+   "closedAt": "2026-11-22T20:41:30Z",
+   "start": "close",
+   "done": {}
+  },
+  "663584922_508601937_7": {
+   "cp": "free",
+   "set": "o1257",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "d75da93bfec2",
+   "closedAt": "2026-11-27T16:08:04Z",
+   "start": "close",
+   "done": {}
+  },
+  "605677808_2095866646_7": {
+   "cp": "free",
+   "set": "o1257",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "3ba78d2c7193",
+   "closedAt": "2026-12-08T15:55:01Z",
+   "start": "close",
+   "done": {
+    "605677808_2095866646_7": [
+     "2026120701",
+     1796745244,
+     "0ec8ea54ff74e5bc"
+    ]
+   }
+  },
+  "-252933846_789026872_7": {
+   "cp": "free",
+   "set": "o1257",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "82fc1f4c6315",
+   "closedAt": "2026-12-10T06:40:38Z",
+   "start": "close",
+   "done": {
+    "-252933846_789026872_7": [
+     "2026120701",
+     1796884793,
+     "5de9e6f5282aeff7"
+    ]
+   }
+  },
+  "1624184754_789026872_7": {
+   "cp": "free",
+   "set": "o1257",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "4bef35c3dc29",
+   "closedAt": "2026-12-11T06:51:04Z",
+   "start": "close",
+   "done": {
+    "1624184754_789026872_7": [
+     "2026120701",
+     1796971805,
+     "5de9e6f5282aeff7"
+    ]
+   },
+   "wait": {
+    "t0": 1796885165756
+   }
+  },
+  "992677253_1658946997_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "f9fb6eeae66d",
+   "closedAt": "2026-11-18T11:56:06Z",
+   "start": "close",
+   "done": {}
+  },
+  "-191696853_653389368_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "4970faf81a08",
+   "closedAt": "2026-11-18T16:26:10Z",
+   "start": "close",
+   "done": {}
+  },
+  "-174919234_653389368_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "839b5cd9470e",
+   "closedAt": "2026-11-18T16:36:08Z",
+   "start": "close",
+   "done": {}
+  },
+  "-457831601_2121171552_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "c02b15b07c69",
+   "closedAt": "2026-11-19T07:11:15Z",
+   "start": "close",
+   "done": {}
+  },
+  "-441053982_2121171552_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "c02b15b07c69",
+   "closedAt": "2026-11-19T07:11:15Z",
+   "start": "close",
+   "done": {}
+  },
+  "588139763_138684067_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "7e9823753dfa",
+   "closedAt": "2026-11-19T07:31:20Z",
+   "start": "close",
+   "done": {}
+  },
+  "604917382_138684067_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "abd99422e93d",
+   "closedAt": "2026-11-19T07:46:11Z",
+   "start": "close",
+   "done": {}
+  },
+  "621695001_138684067_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "42afff063966",
+   "closedAt": "2026-11-19T08:04:26Z",
+   "start": "close",
+   "done": {}
+  },
+  "1948206329_880539769_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "f9daa3ad0395",
+   "closedAt": "2026-11-19T15:21:41Z",
+   "start": "close",
+   "done": {}
+  },
+  "-393477092_1538758885_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "f9daa3ad0395",
+   "closedAt": "2026-11-19T15:21:41Z",
+   "start": "close",
+   "done": {}
+  },
+  "-343144235_1538758885_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "ac6da73b6542",
+   "closedAt": "2026-11-19T15:32:06Z",
+   "start": "close",
+   "done": {}
+  },
+  "-359921854_1538758885_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "572685dc21a5",
+   "closedAt": "2026-11-19T15:41:40Z",
+   "start": "close",
+   "done": {}
+  },
+  "-443809949_1538758885_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "373fa2639949",
+   "closedAt": "2026-11-19T15:46:18Z",
+   "start": "close",
+   "done": {}
+  },
+  "1655522508_885479509_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "7fa5b4da8ec2",
+   "closedAt": "2026-11-20T04:51:23Z",
+   "start": "close",
+   "done": {}
+  },
+  "-1464861070_1727966839_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "d06e2edcc9ce",
+   "closedAt": "2026-11-20T09:11:13Z",
+   "start": "close",
+   "done": {}
+  },
+  "-1498416308_1727966839_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "963c6364bd77",
+   "closedAt": "2026-11-20T09:16:23Z",
+   "start": "close",
+   "done": {}
+  },
+  "-1481638689_1727966839_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "f00b9e2c3159",
+   "closedAt": "2026-11-20T09:21:18Z",
+   "start": "close",
+   "done": {}
+  },
+  "-158141615_653389368_7": {
+   "cp": "free",
+   "set": "q413",
+   "lane": "solo",
+   "how": "reopened",
+   "at": "2026-12-12T23:26:00Z",
+   "closed": "63f8ecf4bd22",
+   "closedAt": "2026-11-24T14:01:12Z",
+   "start": "close",
+   "done": {}
+  },
+  "-236156227_789026872_7": {
+   "cp": "free",
+   "set": "o1257",
+   "lane": "solo",
+   "how": "unblocked",
+   "at": "2026-12-12T23:26:00Z",
+   "behind": "-252933846_789026872_7",
+   "waiting": "2026-12-10T06:39:53Z"
+  }
+ }
+}
