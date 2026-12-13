@@ -41,8 +41,11 @@ jobs:
           # concurrency queue (a native schedule landing next to the dispatcher's run) would otherwise work on the
           # state from before the previous run's push -- re-settling what that run just settled
           ref: ${{ github.ref_name }}
-          # full history: the replica push rejects shallow updates
+          # full history: the replica push rejects shallow updates. Commits and trees only (2026-12-13): with every old copy of
+          # the state files this step had grown from 17 s to 5-7 min of the job's 10, and that evening eight runs in a row were
+          # cancelled. The files of the tip come with the checkout; an old copy is fetched only when something asks for it.
           fetch-depth: 0
+          filter: blob:none
       # O463 (2026-10-14): the full suite went from seconds (10-08) to 3+ min (10-13) as audit fixes landed end-to-end
       # tests that run validate.js tens to hundreds of times, while the settlement itself stayed at about a second --
       # most of the 5-min cadence, and at that rate past the 10-min job timeout (= no settlement at all). Same code +

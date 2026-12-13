@@ -122,5 +122,28 @@ function staleCheckouts(src) {
   T('[3] pinned self checkouts >= 11 (none silently dropped)', pinned >= 11, 'pinned=' + pinned);
 }
 
+// ---- [4] the reconcile checkout leaves the old file contents on the server ----
+// Pure: workflow source -> self checkouts that take the whole history with every old blob ({ line }).
+function heavyCheckouts(src) {
+  const lines = String(src).split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*- uses: actions\/checkout@/.test(lines[i])) continue;
+    let self = true, full = false, light = false;
+    for (let j = i + 1; j < lines.length && !/^\s*- /.test(lines[j]) && !/^ {0,2}\S/.test(lines[j]); j++) {
+      if (/^\s+repository:/.test(lines[j])) self = false;
+      if (/^\s+fetch-depth: 0\s*$/.test(lines[j])) full = true;
+      if (/^\s+filter: blob:none\s*$/.test(lines[j])) light = true;
+    }
+    if (self && full && !light) out.push({ line: i + 1 });
+  }
+  return out;
+}
+{
+  const vy = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'validate.yml'), 'utf8');
+  T('[4] validate.yml: whole history without the old blobs', heavyCheckouts(vy).length === 0 && /^\s+fetch-depth: 0\s*$/m.test(vy), heavyCheckouts(vy).map(x => 'L' + x.line).join(', '));
+  T('[4] mutation: the filter taken out of validate.yml is caught', heavyCheckouts(vy.replace(/\n\s+filter: blob:none/, '')).length === 1);
+}
+
 console.log(failN ? ('FAIL x' + failN) : 'ALL OK (workflow-push-retry)');
 process.exit(failN ? 1 : 0);
