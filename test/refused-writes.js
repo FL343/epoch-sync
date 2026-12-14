@@ -9,6 +9,9 @@
 //       the refusal's code is in the log; another code than 27 unblocks the queue as well
 //   [3] the supporter lane: the wall and the grant write of a refused owner are sent once, not every run
 //   [4] mutations: the mark looked at after the budget; no mark kept; only 27 handled -> [2] goes red
+//   [5] from the review (rules-season 2026-12-14): the wiring of "in a match still open = once a day" in both lanes, over a real
+//       match; the live shape (195 of the 200 are CLEAR writes: the bit on the board, no longer an owner); bought back with the
+//       bit still on the row = the mark goes. Each with the mutation that the sections above let through
 // No lane may fail quietly here: both lanes catch everything into one warning, so every run is also read for "lane failed" / "channel failed".
 const { spawnSync } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
@@ -157,6 +160,69 @@ console.log('=== refused-writes [4] mutations ===');
   check('the marked ones still take the budget', 'validate.js', "if (ownership.refusedWait(e, 'g', nowMs, seen.has(sid))) { nHeld++; continue; }", "if (budget > 0 && ownership.refusedWait(e, 'g', nowMs, seen.has(sid))) { nHeld++; budget--; continue; }", 27);
   check('no mark is kept', 'validate.js', "          const code = ownership.refusalOf(gw);\n          ownership.refusedNote(e, 'g', code, nowMs);", '          const code = ownership.refusalOf(gw);', 27);
   check('only 27 is handled', 'ownership.js', "  if (!Array.isArray(r) || (r[2] | 0) === 27 || (r[1] | 0) <= REFUSED_FREE) return false;", '  return false;', 2);
+}
+
+console.log('=== refused-writes [5] an open match, the clear path, bought back ===');
+{
+  const H = require('./lib/settle-stub.js');
+  for (const k of H.SCRUB.concat(['CLASSIC_APPID', 'SUPPORTER_DLC_APPID'])) delete process.env[k];
+  process.env.STATE_SALT = SALT;
+  const GR = 70, WALL = 71, pidH = pidReal;
+  const gm = (w0, w1) => [0xCF | (1 << 8), 1000, w0 | 0, w1 | 0];
+  const rest = (sids, grant) => [{ id: 5, name: 'progress', entries: sids.map((x) => ({ steamID: x, score: 1000 })) }, { id: 6, name: 'rating', entries: [] }, { id: 9, name: 'points', entries: [] }, { id: 8, name: 'cp_bank', entries: [] },
+    { id: GR, name: 'grant_box', entries: grant }, { id: WALL, name: 'supporter_wall', entries: [] }, { id: 72, name: 'supporter_optout', entries: [] }];
+  const sent = (r, b) => H.setPosts(r, b).map((p) => /steamid=([0-9]+)/.exec(p.body)[1]).sort();
+  const A = H.SID(1), B = H.SID(2), C = H.SID(3), D = H.SID(4), two = [A, B].sort().join();
+  // A and B play a match that this run settles; C and D are only on the points board
+  const ros = [A, B], sc = [900, 500], S = ros.map((x, seat) => ({ sid: x, d: H.rec(0xB2, 2, 777, seat, 0, false, ros, sc) })), R = ros.map((x, seat) => ({ sid: x, d: H.rec(0xB1, 2, 777, seat, seat + 1, seat === 0, ros, sc) }));
+  const course = (env, files, script) => {
+    const r1 = H.runCron(H.shardBoards(S, rest([A, B, C, D], [])), files, env, script, 'refused');
+    const f = H.advance(r1.state, 40 * 60000); delete f.GRANT_FLOOR_FILE;
+    return H.runCron(H.shardBoards(S.concat(R), rest([A, B, C, D], [])), Object.assign(f, files), env, script, 'refused');
+  };
+  const mark = (ageMin, key) => ({ [key]: [nowMin() - ageMin, 1, 27] });
+  const classicSeen = (script) => {
+    const env = { CLASSIC_APPID: '77', STUB_OWN: JSON.stringify({ [A]: true, [B]: true, [C]: true, [D]: true }) }, e = (q) => Object.assign({ o: 1, c: nowMin(), n: 0 }, q ? { q } : {});
+    const at = (age) => course(env, { CLASSIC_FILE: { [pidH(A)]: e(mark(age, 'g')), [pidH(B)]: e(null), [pidH(C)]: e(mark(age, 'g')), [pidH(D)]: e(mark(age, 'g')) } }, script);
+    const old = at(25 * 60), young = at(23 * 60);
+    return { inRun: Number((old.out.match(/consistent, (\d+) fresh/) || [])[1]) >= 1, old: sent(old, GR).join() === two && !old.state.CLASSIC_FILE[pidH(A)].q && !!old.state.CLASSIC_FILE[pidH(C)].q, young: sent(young, GR).join() === B };
+  };
+  const supporterSeen = (script) => {
+    const e = (q) => Object.assign({ o: 1, f: 1000, c: nowMin(), w: 0, x: 0 }, q ? { q } : {});
+    const r = course({ SUPPORTER_DLC_APPID: '78' }, { SUPPORTERS_FILE: { [pidH(A)]: e(mark(25 * 60, 'w')), [pidH(B)]: e(null), [pidH(C)]: e(mark(25 * 60, 'w')) } }, script), st = r.state.SUPPORTERS_FILE;
+    return sent(r, WALL).join() === two && sent(r, GR).join() === two && !st[pidH(A)].q && st[pidH(A)].w === 1 && !!st[pidH(C)].q;
+  };
+  const clearPath = (script) => {
+    const dead = []; for (let i = 0; i < N; i++) dead.push(H.SID(1000 + i)); const fresh = [H.SID(5001), H.SID(5002), H.SID(5003)], st = {};
+    for (const x of dead) st[pidH(x)] = { o: 0, c: nowMin(), n: 24 }; for (const x of fresh) st[pidH(x)] = { o: 1, c: nowMin(), n: 0 };
+    const b = H.shardBoards([], rest(dead.concat(fresh), dead.map((x) => ({ steamID: x, score: 2, details: gm(1 << 7, 1) }))));
+    const r1 = H.runCron(b, { CLASSIC_FILE: st }, { CLASSIC_APPID: '77', STUB_POST_RC: JSON.stringify({ grant_box: 27 }) }, script, 'refused'), s1 = sent(r1, GR);
+    const s2 = sent(H.runCron(b, { CLASSIC_FILE: r1.state.CLASSIC_FILE }, { CLASSIC_APPID: '77' }, script, 'refused'), GR);
+    const back = JSON.parse(JSON.stringify(r1.state.CLASSIC_FILE)), k = pidH(s1[0]), had = !!back[k].q; back[k].o = 1; back[k].n = 0;
+    const r3 = H.runCron(b, { CLASSIC_FILE: back }, { CLASSIC_APPID: '77' }, script, 'refused');
+    return { first: s1.length === CLASSIC.MAX_WRITES_PER_RUN && s1.every((x) => dead.includes(x)), second: s2.length === 8 && fresh.every((x) => s2.includes(x)), back: had && !sent(r3, GR).includes(s1[0]) && !r3.state.CLASSIC_FILE[k].q, n: s1.length + ' / ' + s2.length };
+  };
+  const c = classicSeen(), p = clearPath();
+  T('the match is in the run', c.inRun);
+  T('classic: refused 25 h ago, in an open match -> tried and clean; not in one -> held', c.old);
+  T('classic: refused 23 h ago -> held even in a match', c.young);
+  T('supporter: the same, the wall row and the bit', supporterSeen());
+  T('clear writes: run 1 goes to accounts that lost the app', p.first, p.n);
+  T('clear writes: run 2 reaches the new owners', p.second, p.n);
+  T('bought back with the bit still on the row: the mark goes, nothing is sent for him', p.back);
+  const mut = (label, from, to, caught) => {
+    const src = fs.readFileSync(path.join(ROOT, 'validate.js'), 'utf8');
+    if (src.split(from).length !== 2) { T('mutation point', false, from.slice(0, 80)); return; }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refused-mut-'));
+    try {
+      require('./root-listing').copyRootTree(ROOT, dir, ['.git', 'test', 'node_modules', 'validate.js']);
+      fs.writeFileSync(path.join(dir, 'validate.js'), src.replace(from, () => to));
+      T('mutation: ' + label + ' -> caught', caught(path.join(dir, 'validate.js')));
+    } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} }
+  };
+  mut('the classic lane knows nobody in a match', 'const seen = new Set(ws);', 'const seen = new Set();', (x) => !classicSeen(x).old);
+  mut('the supporter lane knows nobody in a match', 'const seen = new Set((extraSids || []).map(String));', 'const seen = new Set();', (x) => !supporterSeen(x));
+  mut('a mark stays when there is nothing to write', 'if (!newMask) { if (e.q) delete e.q; continue; }', 'if (!newMask) continue;', (x) => !clearPath(x).back);
 }
 
 console.log('');
