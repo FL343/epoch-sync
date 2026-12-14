@@ -70,6 +70,9 @@ jobs:
           RANKED_LB: ${{ secrets.RANKED_LB }}
           LP_LB: ${{ secrets.LP_LB }}
           STATE_SALT: ${{ secrets.STATE_SALT }}
+          # full board reads up to 20 pages of 5000 rows, as the main workflow's run step (validate.yml PAGE_CAP):
+          #   a cut shard read leaves the matches past the cap unaudited this run
+          PAGE_CAP: '20'
           SEEDCAP_CLI: ./authority-dist/seedcap_cli.exe
           # versioned world cores: cores/<id>/ + live.json per-channel package windows (root CLI = fallback)
           SEEDCAP_DIST_DIR: ./authority-dist

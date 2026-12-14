@@ -69,9 +69,9 @@ async function nearCases(M, tag) {
   if (!lines.some((l) => / hit PAGE_CAP=/.test(l)) || r.complete) errs.push('the cut read lost its cap line / complete=false');
   return errs;
 }
-// the run step's env sets PAGE_CAP: '20' (the step between "- name: run" and its "run: node validate.js")
-function pinPageCap(W) {
-  const a = W.indexOf('      - name: run\n'), b = W.indexOf('        run: node validate.js', a);
+// the run step's env sets PAGE_CAP: '20' (the step between its "- name:" line and its "run: node <script>" line)
+function pinPageCap(W, name, script) {
+  const a = W.indexOf('      - name: ' + (name || 'run') + '\n'), b = W.indexOf('        run: node ' + (script || 'validate.js'), a);
   return a >= 0 && b > a && /\n {10}PAGE_CAP: '20'\n/.test(W.slice(a, b));
 }
 // validate.js with the given [good, bad] text swaps, loaded from a temp copy that requires this repo's modules
@@ -135,6 +135,11 @@ function mutantOf(pairs) {
   }
   t('mutation "the workflow line gone" turns the pin red', !pinPageCap(W.replace(/\n\s+PAGE_CAP: '20'/, '')));
   t('mutation "the workflow line back at 10" turns the pin red', !pinPageCap(W.replace("PAGE_CAP: '20'", "PAGE_CAP: '10'")));
+  for (const [file, name, script] of [['seedcap.yml', 'run', 'seedcap.js'], ['audit.yml', 'audit', 'audit.js']]) {   // the other jobs that read whole boards
+    const Y = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', file), 'utf8');
+    t(file + ': the ' + script + ' step sets PAGE_CAP to 20 too', pinPageCap(Y, name, script));
+    t('mutation "' + file + ' without the line" turns the pin red', !pinPageCap(Y.replace(/\n\s+PAGE_CAP: '20'/, ''), name, script));
+  }
 
   console.log('=== readUserEntry: targeted base-value read ===');
   boardSize = PAGE_SIZE * PAGE_CAP + 50; calls = [];
