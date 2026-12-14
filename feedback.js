@@ -679,6 +679,10 @@ function hydrateText(items, textByItem, salt) {
   return missing;
 }
 
+// W481 (AFTER_EA row 33): one mail carries at most FB_DIGEST_MAX items, oldest first; the rest keep pd:1 and go out
+//   in the next run's mail (feedback.yml runs every 5 minutes), so a busy day is split over a few mails instead of
+//   the overflow being marked as mailed and never sent.
+const FB_DIGEST_MAX = Math.max(1, Number(process.env.FB_DIGEST_MAX || 200));
 const FB_DIGEST_GONE = '(text not available: filtered / capped / blocked text is not kept in the public state, and the author has replaced this box row since)';
 
 // ---- daily digest (rides the O49 Resend channel) ----
@@ -703,13 +707,15 @@ async function maybeSendDigest(st, nowMs) {
     .map(k => ({ id: k, it: st.items[k] }))
     .filter(x => x.it.pd === 1 || (x.it.pd === undefined && (x.it.ts | 0) > since))
     .sort((a, b) => (a.it.ts | 0) - (b.it.ts | 0));
+  // W481: mail the oldest FB_DIGEST_MAX now; the rest wait for the next run (see FB_DIGEST_MAX)
+  const batch = fresh.slice(0, FB_DIGEST_MAX), rest = fresh.slice(batch.length);
   let maxTs = since;
-  for (const x of fresh) maxTs = Math.max(maxTs, x.it.ts | 0);
-  if (fresh.length) {
+  for (const x of batch) maxTs = Math.max(maxTs, x.it.ts | 0);
+  if (batch.length) {
     // filtered / capped / blocked text is not in the state file (publicState); main() read it
     // back from the box before this call -- an item whose author replaced the row since says so
     let gone = 0;
-    const lines = fresh.slice(0, 200).map(x => {
+    const lines = batch.map(x => {
       const t = tallyVotes(st.votes[x.id], x.it.ap);
       if (x.it.text == null) gone++;
       return '[' + FB_CATS[x.it.cat | 0] + '/' + x.it.lang + ' st=' + x.it.st + ' +' + t.up + '/-' + t.down +
@@ -721,8 +727,10 @@ async function maybeSendDigest(st, nowMs) {
       body: JSON.stringify({
         from: process.env.FB_DIGEST_FROM || 'onboarding@resend.dev',
         to: [to],
-        subject: (process.env.FB_DIGEST_TAG || '') + 'feedback digest ' + day + ': ' + fresh.length + ' new',
+        subject: (process.env.FB_DIGEST_TAG || '') + 'feedback digest ' + day + ': ' + fresh.length + ' new' +
+          (rest.length ? ' (' + batch.length + ' in this mail)' : ''),
         text: 'New player feedback since the last digest: ' + fresh.length + '\n' +
+          (rest.length ? 'This mail lists the oldest ' + batch.length + '; the other ' + rest.length + ' follow in the next mail (next run).\n' : '') +
           (gone ? 'Text no longer readable (author replaced the box row; not kept in the public state): ' + gone + '\n' : '') +
           'Unlist: run tools/feedback-admin.js (or add the id to feedback-mod.json "block").\n\n' +
           lines.join('\n\n'),
@@ -730,8 +738,11 @@ async function maybeSendDigest(st, nowMs) {
     });
     if (!res.ok) { v.ghWarn('feedback digest send failed HTTP ' + res.status); return false; }
   }
-  for (const x of fresh) delete x.it.pd;
-  st.digest = { day, at: maxTs };
+  for (const x of batch) delete x.it.pd;
+  // W481: what did not fit waits for the next run. A legacy item (no pd, picked by ts > watermark) gets pd:1 so a
+  //   watermark tie cannot drop it; the day stays unmarked so the next run sends the next part today.
+  for (const x of rest) x.it.pd = 1;
+  st.digest = { day: rest.length ? dg.day : day, at: maxTs };
   return true;
 }
 
