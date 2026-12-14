@@ -16,6 +16,7 @@ const path = require('path');
 for (const k of ['RS_THRESHOLD', 'RS_UPSET_BONUS', 'RS_STRONG_UPSET_LOSS', 'RS_SOLO_VS_TRIO', 'RS_TRIO_WIN', 'LEAVER_LP_PENALTY']) delete process.env[k];
 const ROOT = path.join(__dirname, '..');
 const PP = require(path.join(ROOT, 'points-plan.js'));
+process.env.RULES_CFG_FILE = require('path').join(require('os').tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data), also when this file is run directly
 const v = require(path.join(ROOT, 'validate.js'));
 const G = require(path.join(ROOT, 'tools', 'gen-points-fixtures.js'));
 

@@ -10,6 +10,13 @@
 //       delete list naming it, delete process.env.RULES_CFG_FILE) and then loads validate.js in its own process has to point
 //       RULES_CFG_FILE somewhere of its own between the two (else it reads the live file again); the scan sees each way of
 //       taking it out x each way of loading validate.js, and passes the right shapes
+//   [3] static, on the workflows: a step that starts test files itself instead of through tools/run-tests.js (the nightly
+//       tools/time-bomb.js, the shadow's own checks) sets RULES_CFG_FILE to a file that does not exist; over 200 tests load
+//       validate.js in their own process, so the place to point it away is the one that starts them (2026-12-15: the first
+//       write of the numbers, 12-19, would have turned catch-up / points-plan-fixtures red every night)
+//   [4] the files whose checks a moved number turns red when they are run directly (all of test/*.js run one by one, 2026-12-15, with
+//       the revision prepared for 12-19 and with every number moved) point RULES_CFG_FILE away themselves; each runs green here
+//       beside a live file with every number moved, and one without its line turns red
 //   Not covered: a test that builds its own env by hand and spawns validate.js outside test/lib/settle-stub.js (none today;
 //   the stub points every *_FILE of validate.js at a temp dir). A file run directly (node test/x.js) still reads the live one.
 const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process');
@@ -67,6 +74,59 @@ function liveCfgRead(src) {
   T('[2] the scan sees each way of taking it out x each way of loading validate.js (mutation: the pointing line removed)', caught === total, caught + ' / ' + total);
   T('[2] ... and passes the same file with the pointing line, or without the scrub, or loading validate.js only in children',
     !liveCfgRead(head + scrubs[0] + "process.env.RULES_CFG_FILE = path.join(os.tmpdir(), 'x', 'rules-cfg.json');\n" + loads[0]) && !liveCfgRead(head + loads[0]) && !liveCfgRead(head + scrubs[0] + 'H.runCron(b, null);\n'));
+}
+
+// ---- [3] the workflows ----
+function directSteps(yml) {   // the steps that start test files without the runner -> [{ name, ok }]
+  const out = [];
+  for (const step of yml.replace(/\r\n/g, '\n').split(/\n(?= {6}- )/).slice(1)) {
+    const code = step.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    const tb = /node tools\/time-bomb\.js/.test(code) && !/ --runner /.test(code);
+    const direct = /\bnode (?:shadow\/)?test\//.test(code) || (/in (?:shadow\/)?test\/\*\.js/.test(code) && /\bnode "?\$/.test(code));
+    if (!tb && !direct) continue;
+    out.push({ name: (/name: (.*)/.exec(step) || [])[1] || '?', ok: /^ {10}RULES_CFG_FILE: \$\{\{ runner\.temp \}\}\/no-live-data\/rules-cfg\.json/m.test(code) });
+  }
+  return out;
+}
+{
+  const WF = path.join(ROOT, '.github', 'workflows');
+  const found = [], bad = [];
+  for (const f of fs.readdirSync(WF).filter((x) => /\.ya?ml$/.test(x))) for (const s of directSteps(fs.readFileSync(path.join(WF, f), 'utf8'))) { found.push(f + ' "' + s.name + '"'); if (!s.ok) bad.push(f + ' "' + s.name + '"'); }
+  T('[3] every workflow step that starts test files without the runner points RULES_CFG_FILE away (' + found.join(', ') + ')', bad.length === 0 && found.some((x) => /^audit\.yml/.test(x)), bad.join(' '));
+  const audit = fs.readFileSync(path.join(WF, 'audit.yml'), 'utf8');
+  const cut = audit.replace(/^ {10}RULES_CFG_FILE:.*\n/m, '');
+  T('[3] mutation "the nightly time-bomb step without it" -> caught', cut !== audit && directSteps(cut).some((s) => !s.ok));
+  const step = (run) => '    steps:\n      - name: x\n        run: ' + run + '\n';
+  T('[3] the scan: node test/x.js and a loop over test/*.js are direct; the runner is not',
+    directSteps(step('node test/a.js')).length === 1 && directSteps(step('for f in test/*.js; do node "$f"; done')).length === 1 && directSteps(step('node tools/run-tests.js --jobs=4 test/*.js')).length === 0);
+}
+
+// ---- [4] the files that read the numbers, run directly ----
+{
+  const READS_NUMBERS = ['catch-up.js', 'endless-settle.js', 'points-plan-fixtures.js', 'reissue-list.js'];
+  const LOAD = /const v = require\([^\n]*;\n/, SET = /^process\.env\.RULES_CFG_FILE = [^\n]*\n/m;
+  const points = (src) => { const i = src.search(LOAD), j = src.search(SET); return j >= 0 && i > j; };
+  const missing = READS_NUMBERS.filter((f) => !points(fs.readFileSync(path.join(__dirname, f), 'utf8')));
+  T('[4] ' + READS_NUMBERS.join(' / ') + ': RULES_CFG_FILE is pointed away before validate.js is loaded', missing.length === 0, missing.join(' '));
+  // endless-settle.js (one second) for real, as if a legal live file with every number moved lay beside the code (the read of it is
+  //   answered in the child; nothing is written into the checkout)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'no-live-cfg-run-'));
+  try {
+    const PP = require(path.join(ROOT, 'points-plan.js')), vals = {};
+    for (const k of PP.CFG_KEYS) vals[k] = Math.round((PP.DEFAULTS[k] + (PP.DEFAULTS[k] >= 0.5 ? -0.3 : 0.3)) * 1000) / 1000;
+    const cfg = { rev: 7, vals }, file = path.join(__dirname, 'endless-settle.js'), src = fs.readFileSync(file, 'utf8');
+    const env = Object.assign({}, process.env); delete env.RULES_CFG_FILE;
+    const run = (body) => {
+      const s = path.join(tmp, 'run.js');
+      fs.writeFileSync(s, "const fs = require('fs'), path = require('path'), Module = require('module'); const real = fs.readFileSync, root = " + JSON.stringify(ROOT) + ';\n' +
+        'fs.readFileSync = function (p, ...a) { return typeof p === "string" && path.basename(p) === "rules-cfg.json" && path.resolve(path.dirname(p)) === path.resolve(root) ? ' + JSON.stringify(JSON.stringify(cfg)) + ' : real.call(this, p, ...a); };\n' +
+        'const file = ' + JSON.stringify(file) + ', m = new Module(file, null); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(' + JSON.stringify(body) + ', file);\n');
+      return cp.spawnSync(process.execPath, [s], { encoding: 'utf8', timeout: 120000, env });
+    };
+    const a = run(src), b = run(src.replace(SET, ''));
+    T('[4] endless-settle.js run directly beside a live file with every number moved: green', !!PP.rulesCfgOf(cfg) && a.status === 0, (a.stdout + a.stderr).slice(-400));
+    T('[4] mutation "without its line" -> red', src.replace(SET, '') !== src && b.status === 1 && /FAIL/.test(b.stdout), (b.stdout + b.stderr).slice(-300));
+  } finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {} }
 }
 
 console.log(failN ? '\n=== FAIL -- ' + failN + ' fail (no-live-cfg) ===' : '\n=== PASS -- 0 fail (no-live-cfg) ===');

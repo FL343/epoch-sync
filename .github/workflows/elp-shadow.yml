@@ -43,6 +43,8 @@ jobs:
       # the shadow's own tests (shadow/test/*.js; the reconcile workflows never run them, and this step is not named
       # "test" so test/channel-workflows.js does not take it for a reconcile suite)
       - name: shadow checks
+        env:
+          RULES_CFG_FILE: ${{ runner.temp }}/no-live-data/rules-cfg.json   # never the live remote numbers (O1247)
         run: |
           unset GITHUB_STEP_SUMMARY
           t="tests-$(date +%s%N)"; echo "::stop-commands::$t"

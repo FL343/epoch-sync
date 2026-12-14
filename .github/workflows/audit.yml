@@ -55,4 +55,8 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 60
+        # time-bomb.js starts each test file directly, not through tools/run-tests.js: without this the tests would read the live
+        #   remote numbers (rules-cfg.json, first written 2026-12-19) instead of the defaults (O1247; test/no-live-cfg.js [3])
+        env:
+          RULES_CFG_FILE: ${{ runner.temp }}/no-live-data/rules-cfg.json
         run: node tools/time-bomb.js --suites test --jobs 4 --days 3,14,35 --label epoch-sync --sha "$GITHUB_SHA"

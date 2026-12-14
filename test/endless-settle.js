@@ -3,6 +3,7 @@
 // pacing gate with the start-chain credit rule, canonical per-seat CP debit replay, board key
 // packing, matchmade CP earn mirror, and the start-orphan exemption.
 const path = require('path');
+process.env.RULES_CFG_FILE = require('path').join(require('os').tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data), also when this file is run directly
 const v = require(path.join(__dirname, '..', 'validate.js'));
 const { ENDLESS, isEndlessMt, endlessTail, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, sanityFlags, reconcileStarts, decodeRoster, sigPlayer, pairKey, pid } = v;
 

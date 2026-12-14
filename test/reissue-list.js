@@ -23,6 +23,7 @@ const fs = require('fs'), path = require('path'), os = require('os');
 const H = require('./lib/settle-stub.js');
 for (const k of H.SCRUB) delete process.env[k];
 process.env.STATE_SALT = 's';   // the child runs use 's' too, so v.pid() names their accounts
+process.env.RULES_CFG_FILE = require('path').join(require('os').tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data), also when this file is run directly
 const v = require(path.join(__dirname, '..', 'validate.js'));
 const plan = require(path.join(__dirname, '..', 'tools', 'reissue-plan.js'));
 

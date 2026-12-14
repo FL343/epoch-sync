@@ -40,6 +40,7 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const H = require('./lib/settle-stub.js');
 for (const k of H.SCRUB.concat(['CATCH_UP'])) delete process.env[k];
 process.env.STATE_SALT = 's';
+process.env.RULES_CFG_FILE = require('path').join(require('os').tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data), also when this file is run directly
 const v = require(H.VALIDATE);
 const PP = require(path.join(H.ROOT, 'points-plan.js'));
 const CU = require(path.join(H.ROOT, 'catch-up.js'));
