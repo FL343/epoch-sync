@@ -11,6 +11,7 @@ const campaignStory = require('./campaign-story.js');   // companion knife 5d (O
 const rfduo = require('./rfduo.js');   // companion knife D3 (O310): couch classic duo run attestation -> best-only experimental ladder (observation-only rejects)
 const supporters = require('./supporters.js');   // supporter pack: DLC ownership probe -> wall board / grant bit / points bonus
 const classicOwners = require('./classic.js');   // classic loyalty crate: older-game ownership probe -> revocable grant bit (word 1)
+const ownership = require('./ownership.js');   // O1277 refusedWait / refusedNote: grant-box and wall writes Steam refuses (the classic and supporter lanes)
 const chatMute = require('./chat-mute.js');     // chat moderation lane: report snapshots -> automatic mutes + expiry sweep + private mail digest
 const likePlan = require('./like-plan.js');     // likes lane (O520, client knife 5.4d): like_box -> counted likes -> like_count (processLikes)
 const errRefund = require('./err-refund.js');   // O618: game-error reports (err_sig) -> evidence -> retro refund once confirmed-errors.json lists the error
@@ -61,7 +62,7 @@ const CATCH_UP_ON = String(process.env.CATCH_UP || '').toLowerCase() !== 'off';
 const gapShadow = require('./gap-shadow.js');
 const GAP_SHADOW_ON = String(process.env.GAP_SHADOW || '').toLowerCase() !== 'off';
 const eventPass = require('./event-pass.js');   // O1115 the event pass (event-pass.js header: the hooks below, the switch, the knobs; event-plan.js: the rules, shared with the client)
-const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && eventPass.offMode() !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';   // main job only; EVT_PASS '1' on (the workflow's line), EVT_OFF '1' the stop (a repository variable)
+const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && eventPass.offMode() !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';   // main job only; EVT_PASS '1' on (the workflow's line), EVT_OFF '1' the stop (a repository secret)
 // O1107 shadow (companion FU5 notes rank-top-a98.md; sprint-shadow.js): a ranked versus line in a player's first 20 ranked matches
 //   logs his sprint target and what the new-player sprint at K 3 would add. Log only: nothing applied, written or read back;
 //   points-plan.js untouched. SPRINT_SHADOW=off switches it off; a throw warns and the settle goes on as ever.
@@ -16379,15 +16380,24 @@ async function main() {
         if (optId) { const ob = await readBoardAll(optId, 'supporter opt-out'); for (const e of ob.ents) if ((e.score | 0) === 1) optOut.add(String(e.steamID)); }
         const grantedBy = {};
         if (gtId) { const gb = await readBoardAll(gtId, 'grant box'); for (const e of gb.ents) { const m = decodeGrantMask(decodeDetails(e.detailData)); if (m) { grantedBy[String(e.steamID)] = m; grantNote(e.steamID, m); } } }
-        let nWall = 0, nDel = 0, nGrant = 0;
+        let nWall = 0, nDel = 0, nGrant = 0, nGone = 0, nHeld = 0;
+        const seen = new Set((extraSids || []).map(String));   // O1277: as in the classic lane below
+        const held = (sid, e, key) => { if (!ownership.refusedWait(e, key, nowMs, seen.has(String(sid)))) return false; nHeld++; return true; };
+        const refused = (sid, e, key, res, what) => {   // -> true = written
+          const code = ownership.refusalOf(res);
+          ownership.refusedNote(e, key, code, nowMs);
+          if (code === 27) { nGone++; console.log('  supporter ' + plog(sid) + ': ' + what + ' result 27 (no longer owns the app) -> not tried for 7 days (a day with a match open) (O1277)'); }
+          else if (code !== 0) ghWarn('supporter ' + what + ' write failed ' + plog(sid) + ': HTTP ' + res.status + (code == null ? '' : ' result ' + code) + (what === 'grant' ? ' (deferred)' : ''));
+          return code === 0;
+        };
         for (const sid of owners) {
           const e = st[pid(sid)];
           const act = supporters.wallAction(e, optOut.has(String(sid)));
           if (wallId && act && APPLY_MMR) {
-            if (act === 'write') {
+            if (act === 'write' && held(sid, e, 'w')) { /* waits: O1277 */ }
+            else if (act === 'write') {
               const w = await postForm('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: wallId, steamid: sid, score: supporters.wallScore(e.f), scoremethod: 'ForceUpdate', format: 'json' });
-              const okW = w.ok && !(w.json && w.json.result && w.json.result.result && w.json.result.result !== 1);
-              if (okW) { e.w = 1; e.x = 0; nWall++; } else ghWarn('supporter wall write failed ' + plog(sid) + ': HTTP ' + w.status);
+              if (refused(sid, e, 'w', w, 'wall')) { e.w = 1; e.x = 0; nWall++; }
             } else {
               const d = await postForm('/ISteamLeaderboards/DeleteLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: wallId, steamid: sid, format: 'json' });
               if (d.ok) { e.w = 0; e.x = 1; nDel++; } else ghWarn('supporter wall delete failed ' + plog(sid) + ': HTTP ' + d.status);
@@ -16395,18 +16405,17 @@ async function main() {
           }
           if (gtId && APPLY_MMR) {
             const granted = grantMaskOf(sid, grantedBy[String(sid)]);   // O1152 H3 piece A: + the floor
-            if (!grantBit(granted, S.GRANT_BIT)) {
+            if (!grantBit(granted, S.GRANT_BIT) && !held(sid, e, 'g')) {
               const newMask = granted.slice();
               while (newMask.length < GRANT_WORDS) newMask.push(0);
               setGrantBit(newMask, S.GRANT_BIT);
               const det = [(GRANT_MAGIC | (GRANT_VER << 8)) | 0, Math.floor(nowMs / 60000) | 0, newMask[0] | 0, newMask[1] | 0];
               const gw = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: gtId, steamid: sid, score: popcountWords(newMask), scoremethod: 'ForceUpdate', format: 'json' }, det);
-              const gOk = gw.ok && !(gw.json && gw.json.result && gw.json.result.result && gw.json.result.result !== 1);
-              if (gOk) { grantedBy[String(sid)] = newMask; grantSeen[String(sid)] = newMask; grantNote(sid, newMask); nGrant++; } else ghWarn('supporter grant write failed ' + plog(sid) + ': HTTP ' + gw.status + ' (deferred)');
+              if (refused(sid, e, 'g', gw, 'grant')) { grantedBy[String(sid)] = newMask; grantSeen[String(sid)] = newMask; grantNote(sid, newMask); nGrant++; }
             }
           }
         }
-        console.log('supporters: owners ' + nOwn + ' (probed ' + nProbe + ', failed ' + nFail + ') wall +' + nWall + ' -' + nDel + ' grant +' + nGrant + (APPLY_MMR ? '' : ' [dry-run]'));
+        console.log('supporters: owners ' + nOwn + ' (probed ' + nProbe + ', failed ' + nFail + ') wall +' + nWall + ' -' + nDel + ' grant +' + nGrant + (nGone ? ' gone ' + nGone : '') + (nHeld ? ' held ' + nHeld : '') + (APPLY_MMR ? '' : ' [dry-run]'));
         RUN.supporters = nOwn + 'o/' + nProbe + 'p' + (nWall ? '/+' + nWall + 'w' : '') + (nDel ? '/-' + nDel + 'w' : '') + (nGrant ? '/+' + nGrant + 'g' : '');
       } else if (nProbe) {
         console.log('supporters: probed ' + nProbe + ' (failed ' + nFail + '), owners 0');
@@ -16448,7 +16457,8 @@ async function main() {
         res.forEach((o, i) => { const v0 = o.status === 'fulfilled' ? o.value : null; if (v0 == null) nUnk++; classicOwners.applyProbe(st, pid(plan[i]), v0, nowMs); });
       }
       const gtId = byName(GRANT_LB) || await findOrCreateBoard(GRANT_LB, true);
-      let nSet = 0, nClear = 0, nOwn = 0, nFail = 0;
+      let nSet = 0, nClear = 0, nOwn = 0, nFail = 0, nGone = 0, nHeld = 0, nQueued = 0;
+      const seen = new Set(ws);   // O1277: in a match still open this run: a marked one is tried once a day, not once a week
       if (gtId) {
         const gb = await readBoardAll(gtId, 'grant box (classic)');
         if (!gb.complete) ghWarn('classic: grant box read incomplete -> players missing from the read wait for the next run');
@@ -16463,17 +16473,23 @@ async function main() {
           const b0 = onBoard[sid] || [0, 0];
           const merged = [grantMaskOf(sid, b0)[0] | 0, b0[1] | 0];   // O1152 H3 piece A: word 0 = the read | this run's writes | the floor
           const newMask = classicOwners.maskPlan(merged, !!e.o);
-          if (!newMask || budget <= 0) continue;
+          if (!newMask) { if (e.q) delete e.q; continue; }
+          if (ownership.refusedWait(e, 'g', nowMs, seen.has(sid))) { nHeld++; continue; }   // O1277: before the budget, or the refused ones use it up
+          if (budget <= 0) { nQueued++; continue; }
           budget--;
           if (!APPLY_MMR) { console.log('  classic ' + plog(sid) + ': dry-run, would ' + (e.o ? 'set' : 'clear') + ' bit ' + C.BIT); continue; }
           const det = [(GRANT_MAGIC | (GRANT_VER << 8)) | 0, Math.floor(nowMs / 60000) | 0, newMask[0] | 0, newMask[1] | 0];
           const gw = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: gtId, steamid: sid, score: popcountWords(newMask), scoremethod: 'ForceUpdate', format: 'json' }, det);
-          const gOk = gw.ok && !(gw.json && gw.json.result && gw.json.result.result && gw.json.result.result !== 1);
-          if (gOk) { grantSeen[sid] = newMask; grantNote(sid, newMask); if (e.o) nSet++; else nClear++; } else { nFail++; ghWarn('classic grant write failed ' + plog(sid) + ': HTTP ' + gw.status + ' (deferred)'); }
+          const code = ownership.refusalOf(gw);
+          ownership.refusedNote(e, 'g', code, nowMs);
+          if (code === 0) { grantSeen[sid] = newMask; grantNote(sid, newMask); if (e.o) nSet++; else nClear++; }
+          else if (code === 27) { nGone++; console.log('  classic ' + plog(sid) + ': result 27 (no longer owns the app) -> not tried for 7 days (a day with a match open) (O1277)'); }
+          else { nFail++; ghWarn('classic grant write failed ' + plog(sid) + ': HTTP ' + gw.status + (code == null ? '' : ' result ' + code) + ' (deferred)'); }
         }
       }
-      if (plan.length || nSet || nClear) {
-        console.log('classic: owners ' + nOwn + ' (probed ' + plan.length + ', unknown ' + nUnk + ') bit +' + nSet + ' -' + nClear + (nFail ? ' failed ' + nFail : '') + (APPLY_MMR ? '' : ' [dry-run]'));
+      if (plan.length || nSet || nClear || nGone || nFail || nQueued) {
+        console.log('classic: owners ' + nOwn + ' (probed ' + plan.length + ', unknown ' + nUnk + ') bit +' + nSet + ' -' + nClear + (nFail ? ' failed ' + nFail : '')
+          + (nGone ? ' gone ' + nGone : '') + (nHeld ? ' held ' + nHeld : '') + (nQueued ? ' queued ' + nQueued : '') + (APPLY_MMR ? '' : ' [dry-run]'));   // O1277: gone = refused with 27 this run, held = waiting on a mark, queued = past this run's budget
         RUN.classic = nOwn + 'o/' + plan.length + 'p' + (nSet ? '/+' + nSet : '') + (nClear ? '/-' + nClear : '');
       }
       saveClassic(st);

@@ -13,7 +13,7 @@
 //      (xpMult below is the single multiplier expression; the client's optimistic mirror uses the
 //      same shape 1 + (pct + bonus) / 100 so both sides round identically).
 // State (supporters.json, HMAC pid keyed, never a raw id): { pid: { o: 0|1, f: firstSeenMin, c: lastCheckMin,
-//   w: 0|1 wall row present, x: 0|1 opted out } }. Owners are never re-probed (permanent); non-owners are
+//   w: 0|1 wall row present, x: 0|1 opted out, q: refused writes (O1277, ownership.js refusedWait; absent = none) } }. Owners are never re-probed (permanent); non-owners are
 //   re-probed at most once per RECHECK_NON_MS so a new purchase is picked up within a day; unknown players
 //   are probed on first sight. Per-run probe count is capped (MAX_CHECKS_PER_RUN) -- the queue drains
 //   across ticks, newest-unknown first.

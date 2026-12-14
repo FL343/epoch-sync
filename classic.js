@@ -13,7 +13,8 @@
 // Probe order (capped per run): players who just finished a match first (a fresh purchase shows up within one tick
 //   for them: a known non-owner is re-checked after RECHECK_WRITER_MS), then players never looked at, then the stalest
 //   daily re-checks.
-// State (classic.json, HMAC pid keyed, never a raw id): { pid: { o: 0|1, c: lastCheckMin, n: consecutive definite "not owned" } }
+// State (classic.json, HMAC pid keyed, never a raw id): { pid: { o: 0|1, c: lastCheckMin, n: consecutive definite "not owned",
+//   q: refused grant-box writes (O1277, ownership.js refusedWait; absent = none) } }
 // Appid comes from the environment (CLASSIC_APPID; workflow secret) -- no game ids in this public repo. 0 = lane off.
 const ownership = require('./ownership.js');
 
