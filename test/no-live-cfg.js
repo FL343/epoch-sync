@@ -127,7 +127,7 @@ function directSteps(yml) {
 
 // ---- [4] the files that read the numbers, run directly ----
 {
-  const READS_NUMBERS = ['catch-up.js', 'endless-settle.js', 'points-plan-fixtures.js', 'reissue-list.js'];
+  const READS_NUMBERS = ['elp-level-ratchet.js', 'catch-up.js', 'endless-settle.js', 'points-plan-fixtures.js', 'reissue-list.js'];
   const LOAD = /const v = require\([^\n]*;\n/, SET = /^process\.env\.RULES_CFG_FILE = [^\n]*\n/m;
   const points = (src) => { const i = src.search(LOAD), j = src.search(SET); return j >= 0 && i > j; };
   const missing = READS_NUMBERS.filter((f) => !points(fs.readFileSync(path.join(__dirname, f), 'utf8')));

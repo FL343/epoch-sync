@@ -18,6 +18,7 @@
 const path = require('path'), fs = require('fs'), os = require('os');
 for (const k of ['ELP_PUB_VER', 'ELP_CUTOVER_MS', 'ELP_DEV_VER', 'ELP_IDLE_MS', 'PT_MODE', 'SEASON_NOW', 'COUCH_DUO']) delete process.env[k];
 process.env.STATE_SALT = 's';
+process.env.RULES_CFG_FILE = require('path').join(require('os').tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data), also when this file is run directly
 const ROOT = path.join(__dirname, '..');
 const v = require(path.join(ROOT, 'validate.js'));
 const attest = require(path.join(ROOT, 'attest.js'));
