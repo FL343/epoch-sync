@@ -24,6 +24,7 @@ const DYNAMIC = Object.freeze({
   name: { n: 3, why: 'resolveSeasonBoard\'s own season twin (its base is classified), the cron pulse (ops carrier row), the cup\'s weekly boards (rotating, ops carrier rows)' },
   lbName: { n: 5, why: 'the campaign ladders campaign_endless_d<N> / campaign_story_d<N> (guard-signed records, like rfduo) and the team / classic family ladders (ENDLESS_COMP_LB_* / ENDLESS_LB_CLASSIC_*, audited)' },
   base: { n: 1, why: 'resolveSeasonBoard itself (every caller\'s base is classified)' },
+  tgtName: { n: 1, why: 'O1242: the cup\'s weekly board a short family\'s rows are copied onto (the same rotating boards as under `name`: cupWeekBoardName of an audited ladder)' },
 });
 
 function scan(src) {

@@ -115,6 +115,8 @@ const EXILE_DISPLAY = Object.freeze([
                                                     //   validate.js ptBoardPlan (the client repo's playtest-gate test pins that text)
   { key: 'SUPPORTER_WALL_LB' },                     // supporter wall (supporter_wall)
   { key: 'ENDLESS_CUP_HONOR_LB' },                  // Gold Rush Cup name marks (endless_cup_honor; maintainCup never writes an exiled row back)
+  { key: 'ENDLESS_CUP_HALL_LB' },                   // O1242 Gold Rush Cup permanent titles (endless_cup_hall; maintainCup writes a row only when its titles
+                                                    //   change, never while the account is banned -- an exiled row is not written back, the restore brings it)
   { key: 'LIKE_COUNT_LB' },                         // lifetime likes shown on profiles and board rows (like_count; the likes lane only
                                                     //   rewrites rows it reads or players liked this run, so a moved row stays moved)
 ]);

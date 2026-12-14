@@ -20,7 +20,7 @@ const fs = require('fs');
 const { readBoardAll, pid, decodeDetails, getJson, BASE, TRUST_LB, REPORT_LB, START_MAGIC, REPORT_MAGIC, CP_LB, ENDLESS_LB, REDEEM_LB, GRANT_LB,
   ENDLESS_LB_SOLO, ENDLESS_LB_TRIO, ENDLESS_LB_QUAD, ENDLESS_LB_OVERALL, ENDLESS_COMP_LB, ENDLESS_COMP_LB_DUO, ENDLESS_COMP_LB_TRIO, ENDLESS_COMP_LB_QUAD, ENDLESS_COMP_LB_OVERALL,
   ENDLESS_LB_CLASSIC_SOLO, ENDLESS_LB_CLASSIC_DUO, ENDLESS_LB_CLASSIC_TRIO, ENDLESS_LB_CLASSIC_QUAD, ENDLESS_LB_CLASSIC_OVERALL, ENDLESS_CUP_HONOR_LB, ENDLESS_COMP_LB_COUCH, ENDLESS_LB_COUCH,
-  LIKE_BOX_LB, LIKE_COUNT_LB } = require('./validate.js');
+  LIKE_BOX_LB, LIKE_COUNT_LB, ENDLESS_CUP_HALL_LB } = require('./validate.js');
 const v = require('./validate.js');   // O348 (3): shardPlan / LEDGER_SHARDS / sandboxOn
 const campaign = require('./campaign.js');   // O919: re-verify the campaign box (the campaign-clear grant lane keeps no state)
 // O919 (2026-11-19; audit red 11-18 / 11-19, 2 then 6 grant rows "outside cron state"): the grant box has FOUR writer lanes in
@@ -102,7 +102,7 @@ const TRUSTED_EXEMPT = Object.freeze({
 //   one of them enters the state the closure reads (recordEndlessSignals for every own-record seat, xp for every endless settle).
 const ENDLESS_TRUSTED = [ENDLESS_LB_SOLO, ENDLESS_LB_TRIO, ENDLESS_LB_QUAD, ENDLESS_LB_OVERALL, ENDLESS_COMP_LB, ENDLESS_COMP_LB_DUO, ENDLESS_COMP_LB_TRIO, ENDLESS_COMP_LB_QUAD,
   ENDLESS_COMP_LB_OVERALL, ENDLESS_LB_CLASSIC_SOLO, ENDLESS_LB_CLASSIC_DUO, ENDLESS_LB_CLASSIC_TRIO, ENDLESS_LB_CLASSIC_QUAD, ENDLESS_LB_CLASSIC_OVERALL,
-  ENDLESS_CUP_HONOR_LB, ENDLESS_COMP_LB_COUCH, ENDLESS_LB_COUCH];   // knife C3a: + the casual couch ladder (same rule as the couch comp one). O606 (client knife 5c): the couch competitive ladder (its writer = the account of a couch segment, in signals + xp). O180 (client knife 5.1c-1): the cup honor board -- a winner is an own-record competitive writer of that week (in signals); a
+  ENDLESS_CUP_HONOR_LB, ENDLESS_COMP_LB_COUCH, ENDLESS_LB_COUCH, ENDLESS_CUP_HALL_LB];   // O1242: + the cup's permanent titles (a title holder is a podium place = an own-record competitive writer, in signals). knife C3a: + the casual couch ladder (same rule as the couch comp one). O606 (client knife 5c): the couch competitive ladder (its writer = the account of a couch segment, in signals + xp). O180 (client knife 5.1c-1): the cup honor board -- a winner is an own-record competitive writer of that week (in signals); a
 //   foreign row here = its trusted-writes flag regressed = a self-written name mark. The weekly boards (<comp ladder>_w<YYYYWW>) rotate and are
 //   not in the closure (seasonTwinOf takes _s<N> only); the carrier row sits on the ops carrier account (not a player) and is left out too.
 // season twins (`<base>_s<N>`) of the base board and the season-twinned families (classic ladders are lifetime only)

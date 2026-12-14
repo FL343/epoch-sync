@@ -354,6 +354,56 @@ absent, so a run is unaffected before it is provisioned.
   carrier account as the tier cuts) carries this week, the thresholds, the entrants per family and which
   editions were held. Verdicts live in `endless-solo.json` (`cup`). Board names: `ENDLESS_CUP_LB`,
   `ENDLESS_CUP_HONOR_LB`.
+  O1242 (2026-12-07, `test/cup-rules.js`): from the week `CUP.V2_FROM` settles, teams hold an edition with 10
+  (15 before) and places 1-4 win a permanent title on `endless_cup_hall` (one row per account, made from
+  `cup.hall` in the chain memory: score = titles held, details = magic 0xF1, count, edition << 8 | size << 4 |
+  place, at most 60; the 4th place never gets a weekly mark; not written while the ban board is unread, for at
+  most 24 h). From the carry week (`cup.cf` = `CUP.CARRY_FROM` or the next week to settle if later, written
+  into the state only by a run in that week), a family short of its threshold awards nothing and its rows
+  count toward the next week (merged into that week's verdict, copied onto its board with KeepBest), and a
+  week counts as an edition only when a family awarded (`cup.ed`; the carrier gains a tail: editions so far,
+  the carry week). No title for the weeks before `V2_FROM`. Board name: `ENDLESS_CUP_HALL_LB` (default
+  `endless_cup_hall`, or its `_test` twin when `ENDLESS_CUP_LB` is a test twin). Wire format: the companion
+  repo's KNIFE_O1242_CUP_RULES_PLAN section 4.5. The record board is read back and checked every 6 h (45 min
+  after a write) and before every record write or delete (a failed or short read holds them all that run,
+  counted: `cupHallHeld`): the check only completes rows from the memory and never writes the board into the
+  memory; a row holding a title the memory cannot explain (or an unreadable row) is left alone, warned, and
+  stays alone (`cup.hallf`, counted in every run summary: `cupHallFrozen`) until two checks at least 45 min
+  apart read it fine (one read may come from a copy behind the board). To clear a frozen row by hand, compare
+  it with that account's memory (`cup.hall` / `cup.hallx`): a real title the memory lost -> add it to
+  `cup.hall` (the next checks find the row explained and lift it); a stray row -> delete it on Steam (the next
+  checks find it gone, lift it and write the memory's row). An entry of `cup.hall[pid]` has four cells,
+  `[edition, size, place, week]` -- without the week a later conviction cannot find the title, nor the job the
+  account's steamID; one of `cup.hallx[pid]` has three, `[edition, size, place]`. The job writes the chain memory
+  every run: pause it before an edit by hand, or the edit is lost. A row on the shadow board
+  `endless_cup_hall_banned` (an unban not finished) waits.
+  An open chain's carried rows are laid over this week's board read (the week writes never go below them). A
+  week board or carry source board that cannot be read no longer drops that run's weekly bests (O180 dropped
+  them on a read failure): they wait in the Q319 backlog, and the next run with the boards read writes them
+  only where higher than the row read and the carried rows (the settle path through its read, a quiet run by
+  reading the source rows of the account too). Not covered: a wait still open when its week ends (its board
+  is no longer one the job writes; dropped with a warning, `ebDropped`), i.e. a read failure in the last runs
+  of a week -- on a Gold Rush Cup week board the warning says that weekly best is LOST and the run summary counts
+  it apart (`cupWeekDrop`, "weekly bests lost at the week's turn"); closing it is an O1242 follow-up, decided
+  after three editions under the new rules (coordinator 2026-12-08).
+  Those two sections run the job before this push whole -- validate.js, its modules and the files it reads beside
+  the code, as of main right under the push (made again after every rebase with
+  `node test/lib/old-job.js make <that commit>`; the same old code gives the same bundle) -- from a temp dir, so later module changes cannot turn them
+  red. The cup-honor commit for lagging reads is not part of that old job: it goes out with this push and applies
+  to every week.
+  Retire the rollback / side-by-side sections `[9f]` / `[9i]` of `test/cup-rules.js`, the bundle
+  `test/fixtures/cup-o1242-old-job.b64.txt` and `test/lib/old-job.js` by a commit on 2027-01-31 (they run only as the pre-test /
+  with `CUP_ROLLBACK_TEST=1`; nothing turns red by itself on that date).
+  Fallback / stopping: `CARRY_FROM` set to a week out of reach (e.g. 209901) keeps the carry off -- only until
+  `cup.cf` is written (the first run in the carry week); `0` is not "off" (it starts with the next week to
+  settle). Once started, the constant no longer stops it: stopping takes a code change, and the chains can be
+  dropped by hand from the chain memory (`cup.cy`, `cup.cc`; keep `cup.cf` / `cup.ed`, the edition count goes on).
+  Known edges (accepted): a conviction later than the 14 weeks the chain memory keeps (`KEEP_WEEKS`) no longer
+  takes a title back (an ops hand edit can: take it out of `cup.hall` and add it to `cup.hallx` -- without the
+  `cup.hallx` entry the check freezes that row with the title still on the board); at most 10 podium entries
+  per family (a long tie for 4th leaves
+  the later ones without a title); a fully banned account's weekly rows are copied like any (the verdict leaves
+  them out); a lagging read can cost a few repeated copies / honor writes (harmless, KeepBest / same row).
 
 State files committed back each run (idempotency): `processed.json`, `skill.json`,
 `leavers.json` (per-player `{ leaves, lastMatch, w: [[matchHash, finishes after]], o }`: the lifetime

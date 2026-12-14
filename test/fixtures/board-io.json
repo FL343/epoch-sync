@@ -493,11 +493,58 @@
    "note": "SteamID lookup only"
   },
   {
-   "sig": "validate.js | read | maintainCup | 'cup week ' + wk + ' size ' + pc",
+   "sig": "validate.js | read | weekRows | 'cup week ' + wk + ' size ' + pc + (why ? ' (' + why + ')' : ''",
    "n": 1,
    "class": "guard",
-   "note": "O1224 settled CUP_SETTLE_LAG_MS after the week",
+   "note": "O1224: the verdict reads a week CUP_SETTLE_LAG_MS after it ended; O1242: a carry source is a week settled before (nobody writes it, a convicted row still shown is out by cy.x), a carry target is only added to with KeepBest; steamID lookups",
    "guard": "cup"
+  },
+  {
+   "sig": "validate.js | set | maintainCup | tid",
+   "n": 1,
+   "class": "guard",
+   "note": "O1242: a carried row copied onto the next week's board with KeepBest: a read behind never lowers a row (one copy too many at most)",
+   "guard": "carry"
+  },
+  {
+   "sig": "validate.js | read | main | 'cup week ' + fw + ' size ' + pc + ' (carried into this week)'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1242: the carried rows laid over this week's read (a closed week's board; a convicted row still shown is out by cy.x); unread = that family's week writes wait (Q319)",
+   "guard": "carry"
+  },
+  {
+   "sig": "validate.js | read1 | carriedOf | 'endless best retry: week ' + fw + ' (carried into this week)'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1242: a quiet retry weighs his carried row like the settle path's lay; unread = the write waits",
+   "guard": "carry"
+  },
+  {
+   "sig": "validate.js | read | maintainCup | 'cup record board'",
+   "n": 1,
+   "class": "guard",
+   "note": "O1242: read back before every record write / delete; a copy behind costs one more identical write or one more warning, never a title (left alone until two fine checks 45 min apart)",
+   "guard": "hall"
+  },
+  {
+   "sig": "validate.js | set | maintainCup | hallId",
+   "n": 1,
+   "class": "state",
+   "note": "O1242: the row comes from the record memory (cup.hall), after the check"
+  },
+  {
+   "sig": "validate.js | delete | maintainCup | hallId",
+   "n": 1,
+   "class": "guard",
+   "note": "O1242: an emptied record, or a row whose every title the memory has revoked (cup.hallx); not while the row is left alone, not on a short read",
+   "guard": "hall"
+  },
+  {
+   "sig": "validate.js | read | maintainCup | 'cup record shadow board'",
+   "n": 1,
+   "class": "accepted",
+   "note": "O1242: decides only whose record waits. A copy behind still showing him = one run more; the shadow and the ban board both behind = a banned player's row may be back until his unban restores the same row (no honest player loses anything)"
   },
   {
    "sig": "validate.js | read | maintainCup | 'version gate board'",
@@ -724,7 +771,7 @@
    "sig": "validate.js | read1 | ebRetry | 'endless best retry'",
    "n": 1,
    "class": "guard",
-   "note": "Q319 retry: written only when the row is below the waiting value (a copy behind it = written again, the same value)",
+   "note": "Q319 retry: written only when the row, or what this job last landed there (el), is below the waiting value -- a waiting value can be the lower one (O1242)",
    "guard": "eb"
   },
   {

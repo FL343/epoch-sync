@@ -71,7 +71,7 @@ console.log('-- [1] the ban row (sanctions.js writes it; the reconcile and the c
 
 // ---- [2] cup (pure) ----
 console.log('-- [2] cup podium without full bans (pure) --');
-const thr = { solo: C.THR_SOLO, team: C.THR_TEAM, podium: C.PODIUM };
+const thr = { solo: C.THR_SOLO, team: C.THR_TEAM_V1, podium: C.PODIUM };
 const soloRows = (n, scoreOf) => Array.from({ length: n }, (_, i) => ({ sid: SID(100 + i), score: scoreOf ? scoreOf(i) : 1000 - i, det: [] }));
 const duoRows = (n, scoreOf) => { const out = []; for (let i = 0; i < n; i++) { const a = SID(300 + 2 * i), b = SID(301 + 2 * i), sc = scoreOf ? scoreOf(i) : 500 - i; out.push({ sid: a, score: sc, det: [sc, 0].concat(v.teamBlock([a, b])) }, { sid: b, score: sc, det: [sc, 0].concat(v.teamBlock([a, b])) }); } return out; };
 const podOf = (vd, pc) => ((vd.pod || {})[pc] || []).map((e) => [e[0], e[2].slice().sort()]);
@@ -86,17 +86,17 @@ const podOf = (vd, pc) => ((vd.pod || {})[pc] || []).map((e) => [e[0], e[2].slic
   eq('[2] two banned rows: 40 entrants still held (left out, 38 would not be: the edition stays held for the honest winners)', [two.n[0], two.h[0], podOf(two, 1).map((e) => e[1][0])], [C.THR_SOLO, 1, [SID(102), SID(103), SID(104)]]);
   const tie = v.cupVerdict({ 1: soloRows(C.THR_SOLO, (i) => (i <= 1 ? 900 : 900 - i * 10)) }, thr, new Set([SID(100)]));
   eq('[2] a banned player tied with an honest one for first: the honest one keeps first, the places below move up', podOf(tie, 1), [[1, [SID(101)]], [2, [SID(102)]], [3, [SID(103)]]]);
-  const drows = duoRows(C.THR_TEAM);
+  const drows = duoRows(C.THR_TEAM_V1);
   const dv = v.cupVerdict({ 2: drows }, thr, new Set([SID(300), SID(302), SID(303)]));
   eq('[2] duo: a team with one banned member keeps its place (the mark goes to the honest member only); an all-banned team leaves', podOf(dv, 2), [[1, [SID(301)]], [2, [SID(304), SID(305)]], [3, [SID(306), SID(307)]]]);
-  eq('[2] duo: entrants still ' + C.THR_TEAM + ' teams, held', [dv.n[1], dv.h[1]], [C.THR_TEAM, 1]);
+  eq('[2] duo: entrants still ' + C.THR_TEAM_V1 + ' teams, held', [dv.n[1], dv.h[1]], [C.THR_TEAM_V1, 1]);
   const marks = v.cupMarksOf(dv, []);
   T('[2] no mark for any banned account', !marks[SID(300)] && !marks[SID(302)] && !marks[SID(303)] && !!marks[SID(301)]);
   T('[2] cupSkipBanned does not touch its input', JSON.stringify(v.cupStandings(drows, 2)) === JSON.stringify(v.cupStandings(drows, 2)) && (() => { const st = v.cupStandings(drows, 2); const before = JSON.stringify(st); v.cupSkipBanned(st.groups, new Set([SID(300)])); return JSON.stringify(st) === before; })());
   // fuzz: no honest account loses a mark or a place; held / entrant counts identical
   let harm = 0, held = 0, gained = 0;
   for (let it = 0; it < 300; it++) {
-    const ns = C.THR_SOLO - 2 + rnd(30), nt = C.THR_TEAM - 2 + rnd(12);
+    const ns = C.THR_SOLO - 2 + rnd(30), nt = C.THR_TEAM_V1 - 2 + rnd(12);
     const rs = soloRows(ns, () => 100 + rnd(60)), rt = duoRows(nt, () => 50 + rnd(25));
     // shuffle team partners a little: some rows of a pair carry a different roster (a member who also played with someone else)
     for (let k = 0; k < 3; k++) { const i = rnd(rt.length); rt[i] = Object.assign({}, rt[i], { score: rt[i].score + rnd(5) }); }
@@ -182,7 +182,7 @@ const field = (p, name) => { const m = new RegExp('(?:^|&)' + name + '=([^&]*)')
 const sidsOf = (posts) => posts.map((p) => field(p, 'steamid')).sort();
 const asEntries = (rows) => rows.map((r) => ({ steamID: r.sid, score: r.score, details: r.det && r.det.length ? r.det : [r.score, 0] }));
 const WK = 202647;
-const weekBoards = () => [{ id: BOARD.wSolo, name: 'endless_comp_solo_w' + WK, entries: asEntries(soloRows(C.THR_SOLO)) }, { id: BOARD.wDuo, name: 'endless_comp_duo_w' + WK, entries: asEntries(duoRows(C.THR_TEAM)) }];
+const weekBoards = () => [{ id: BOARD.wSolo, name: 'endless_comp_solo_w' + WK, entries: asEntries(soloRows(C.THR_SOLO)) }, { id: BOARD.wDuo, name: 'endless_comp_duo_w' + WK, entries: asEntries(duoRows(C.THR_TEAM_V1)) }];
 const cupBoards = (honor) => [{ id: BOARD.cup, name: 'endless_cup', entries: [] }, { id: BOARD.honor, name: 'endless_cup_honor', entries: honor || [] }];
 const solo0 = () => ({ runs: {}, wait: {}, ms: {}, held: {}, hist: {}, cup: { s: 202646, w: {} } });
 const CUP_BAN = [banEnt(SID(100)), banEnt(SID(300)), banEnt(SID(302)), banEnt(SID(303)), banEnt(SID(104), s.ACT_MM)];
@@ -203,7 +203,7 @@ let E4;
   E4 = cupE2e();
   const { r1, cup1 } = E4;
   T('[4] settle-free W48 tick exits 0 and reads the ban board', r1.code === 0 && /ban board: 4 account\(s\) fully banned/.test(r1.out), r1.out.slice(-800));
-  eq('[4] week W47 settled, entrants solo 40 / duo 15 teams (banned rows counted), both held', cup1.w && cup1.w[WK] && [cup1.s, cup1.w[WK].n, cup1.w[WK].h], [WK, [C.THR_SOLO, C.THR_TEAM, 0, 0], [1, 1, 0, 0]]);
+  eq('[4] week W47 settled, entrants solo 40 / duo 15 teams (banned rows counted), both held', cup1.w && cup1.w[WK] && [cup1.s, cup1.w[WK].n, cup1.w[WK].h], [WK, [C.THR_SOLO, C.THR_TEAM_V1, 0, 0], [1, 1, 0, 0]]);
   eq('[4] honor rows: solo #2-#4, duo: the honest member of the banned-member team + the next two teams; no banned account; the matchmaking-only SID(104) is not banned (he places 4th, off the podium)', E4.honor1, CUP_WIN);
   T('[4] the settle line names the banned rows left off the podium', /cup: week 202647: 4 row\(s\) of fully banned accounts left off the podium/.test(r1.out), r1.out.split('\n').filter((l) => /cup/.test(l)).join(' | '));
   // a winner banned AFTER the settle: his row is deleted and his written flag forgotten; nobody else written (places are not re-awarded)
@@ -226,7 +226,7 @@ let E4;
   // ... still failing 25 h after: settled as before Q338 (banned counted), with a warning
   const r6 = run(world([], weekBoards().concat(cupBoards()), { ban: CUP_BAN }), { SOLO_FILE: solo0() }, { STUB_FAIL: JSON.stringify({ ban_board: 500 }), SEASON_NOW: '2026-11-24T01:00:00Z' });
   const cup6 = ((r6.state.SOLO_FILE || {}).cup || {});
-  const old = v.cupVerdict({ 1: soloRows(C.THR_SOLO), 2: duoRows(C.THR_TEAM) }, thr);
+  const old = v.cupVerdict({ 1: soloRows(C.THR_SOLO), 2: duoRows(C.THR_TEAM_V1) }, thr);
   T('[4] ... still failing 25 h after the week: settled with the verdict before Q338 (banned champion included), warned', r6.code === 0 && cup6.s === WK && JSON.stringify(cup6.w[WK]) === JSON.stringify(v.cupPidVerdict(old)) && /ban board still not read 24 h after week 202647 ended/.test(r6.out), JSON.stringify(cup6.w && cup6.w[WK]).slice(0, 300));
   // no ban board on the listing (no ban ever written on this app): nobody banned, the verdict before Q338
   const r7 = run(world([], weekBoards().concat(cupBoards())), { SOLO_FILE: solo0() });
@@ -336,7 +336,7 @@ function mutant(pairs) {
   // pure mutations (loaded in-process: main() only runs as the entry module)
   const pure = [
     ['cupSkipBanned returns the groups untouched', [['if (!banned || !banned.size) return groups;', 'return groups;']], (m) => JSON.stringify(podOf(m.cupVerdict({ 1: soloRows(C.THR_SOLO) }, thr, new Set([SID(100)])), 1)[0]) !== JSON.stringify([1, [SID(101)]])],
-    ['a team keeps a banned member in its mark list', [['const sids = g.sids.filter((s) => !banned.has(String(s)));', 'const sids = g.sids.slice();']], (m) => JSON.stringify(podOf(m.cupVerdict({ 2: duoRows(C.THR_TEAM) }, thr, new Set([SID(300)])), 2)[0]) !== JSON.stringify([1, [SID(301)]])],
+    ['a team keeps a banned member in its mark list', [['const sids = g.sids.filter((s) => !banned.has(String(s)));', 'const sids = g.sids.slice();']], (m) => JSON.stringify(podOf(m.cupVerdict({ 2: duoRows(C.THR_TEAM_V1) }, thr, new Set([SID(300)])), 2)[0]) !== JSON.stringify([1, [SID(301)]])],
     ['the lines over the players not banned replace the lines over everyone (no lower-of)', [['const pass = all.pass.map((x, i) => Math.min(x, hon.pass[i]));', 'const pass = hon.pass.slice();']], (m) => { const low = {}; for (let i = 0; i < 220; i++) low[m.pid(SID(1000 + i))] = 100 * (230 - i); for (let i = 0; i < 3; i++) low[m.pid(SID(1500 + i))] = 0; const a = m.elpLinesOf(Object.values(low), require('../points-plan.js').ELP.PRIOR.solo).pass; return m.elpLinesSkipBanned(low, new Set([0, 1, 2].map((i) => SID(1500 + i))), require('../points-plan.js').ELP.PRIOR.solo).pass.some((c, i) => c > a[i]); }],
     ['the published N drops the banned players', [['return { N: all.N, w: all.w, pass, nb:', 'return { N: hon.N, w: all.w, pass, nb:']], (m) => { const r = {}; for (let i = 0; i < 30; i++) r[m.pid(SID(1 + i))] = i * 100; return m.elpLinesSkipBanned(r, new Set([SID(1)]), require('../points-plan.js').ELP.PRIOR.solo).N !== 30; }],
     ['matchmaking-only read as a full ban', [['if (act === BAN_ACT_MM) return false;', '']], (m) => m.banRowFull(1, [0, 2], NOW_MS) === true],
@@ -350,7 +350,7 @@ function mutant(pairs) {
   }
   // e2e mutations: each over the real main() of a mutated copy
   const e2e = [
-    ['the settle ignores the bans (cupVerdict without them)', [['podium: CUP.PODIUM }, bans));', 'podium: CUP.PODIUM }));']], (p) => JSON.stringify(cupE2e(p).honor1) !== JSON.stringify(CUP_WIN)],   // the upkeep still keeps SID(100) off, but the honest #4 loses his place
+    ['the settle ignores the bans (cupVerdict without them)', [['cupVerdict(rowsByPc, cupThrFor(wk), bans, ', 'cupVerdict(rowsByPc, cupThrFor(wk), null, ']], (p) => JSON.stringify(cupE2e(p).honor1) !== JSON.stringify(CUP_WIN)],   // the upkeep still keeps SID(100) off, but the honest #4 loses his place
     ['the honor upkeep writes banned winners', [["if (bans) { const banP = new Set(Array.from(bans, (s) => pid(String(s)))); for (const p of Object.keys(want)) if (banP.has(p)) { delete want[p]; if (existing[p]) banGone.add(p); } }", '']], (p) => { const r = run(world([], weekBoards().concat(cupBoards()), { ban: [banEnt(SID(101))] }), { SOLO_FILE: Object.assign(solo0(), { cup: { s: WK, w: { [WK]: v.cupPidVerdict(v.cupVerdict({ 1: soloRows(C.THR_SOLO) }, thr)) } } }) }, null, p); return sidsOf(setTo(r, BOARD.honor)).indexOf(SID(101)) >= 0; }],
     ['the settle does not wait for a failed ban read', [["if (seasonNowMs() < cupWeekStart(cupNextWeek(wk)) + CUP_BAN_WAIT_MS) { ghWarn('cup: ban board not read -- week ' + wk + ' settled next run'); break; }", '']], (p) => { const r = run(world([], weekBoards().concat(cupBoards()), { ban: CUP_BAN }), { SOLO_FILE: solo0() }, { STUB_FAIL: JSON.stringify({ ban_board: 500 }) }, p); return ((r.state.SOLO_FILE || {}).cup || {}).s === WK; }],
     ['the pass lines ignore the bans', [['byFam[fam] = elpLinesSkipBanned(elpHiddensOf(st, fam, seasonId), bans, elpPriorPub()[fam]);', 'byFam[fam] = elpLinesSkipBanned(elpHiddensOf(st, fam, seasonId), null, elpPriorPub()[fam]);']], (p) => { const d = tcOf(run(world([], [], { rAll: RW.rows, ban: RBAN }), { SOLO_FILE: RW.st }, null, p)); const all = v.elpLinesOf(Object.values(v.elpHiddensOf(RW.st, 'solo', 0)), require('../points-plan.js').ELP.PRIOR.solo).pass; return !d || d.byFam.solo.pass[6] === all[6]; }],

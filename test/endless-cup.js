@@ -81,7 +81,7 @@ const team = (sids) => [0, 0].concat(v.teamBlock(sids));
 // ---- [3] verdict ----
 console.log('-- [3] verdict --');
 const soloRows = (n, scoreOf) => Array.from({ length: n }, (_, i) => ({ sid: SID(100 + i), score: scoreOf ? scoreOf(i) : 1000 - i }));
-const thr = { solo: C.THR_SOLO, team: C.THR_TEAM, podium: C.PODIUM };
+const thr = { solo: C.THR_SOLO, team: C.THR_TEAM_V1, podium: C.PODIUM };
 {
   const under = v.cupVerdict({ 1: soloRows(C.THR_SOLO - 1) }, thr);
   T('[3] ' + (C.THR_SOLO - 1) + ' solo players: not held, no podium, entrants recorded', under.h[0] === 0 && !under.pod[1] && under.n[0] === C.THR_SOLO - 1);
@@ -93,10 +93,10 @@ const thr = { solo: C.THR_SOLO, team: C.THR_TEAM, podium: C.PODIUM };
   eq('[3] (1, 2, 2) -> the next row is 4th, no third mark', tie2.pod[1].map((e) => e[0]), [1, 2, 2]);
   const storm = v.cupVerdict({ 1: soloRows(C.THR_SOLO, () => 500) }, thr);
   T('[3] a tie storm (everyone level) caps at MAX_ENTRIES entries', storm.pod[1].length === C.MAX_ENTRIES && storm.pod[1].every((e) => e[0] === 1));
-  const teams = []; for (let i = 0; i < C.THR_TEAM; i++) { const a = SID(300 + 2 * i), b = SID(301 + 2 * i); teams.push({ sid: a, score: 500 - i, det: team([a, b]) }, { sid: b, score: 500 - i, det: team([a, b]) }); }
+  const teams = []; for (let i = 0; i < C.THR_TEAM_V1; i++) { const a = SID(300 + 2 * i), b = SID(301 + 2 * i); teams.push({ sid: a, score: 500 - i, det: team([a, b]) }, { sid: b, score: 500 - i, det: team([a, b]) }); }
   const dv = v.cupVerdict({ 2: teams }, thr), dv2 = v.cupVerdict({ 2: teams.slice(2) }, thr);
-  T('[3] ' + C.THR_TEAM + ' duo teams (' + teams.length + ' rows): held, the champion entry is the whole team', dv.h[1] === 1 && dv.n[1] === C.THR_TEAM && dv.pod[2][0][2].slice().sort().join() === [SID(300), SID(301)].sort().join());
-  T('[3] ' + (C.THR_TEAM - 1) + ' duo teams: not held (teams count, not rows)', dv2.h[1] === 0 && dv2.n[1] === C.THR_TEAM - 1);
+  T('[3] ' + C.THR_TEAM_V1 + ' duo teams (' + teams.length + ' rows): held, the champion entry is the whole team', dv.h[1] === 1 && dv.n[1] === C.THR_TEAM_V1 && dv.pod[2][0][2].slice().sort().join() === [SID(300), SID(301)].sort().join());
+  T('[3] ' + (C.THR_TEAM_V1 - 1) + ' duo teams: not held (teams count, not rows)', dv2.h[1] === 0 && dv2.n[1] === C.THR_TEAM_V1 - 1);
 }
 
 // ---- [4] marks + honor rows ----
@@ -140,18 +140,18 @@ console.log('-- [5] carrier + held masks + revoke + prune --');
 console.log('-- [6] wiring pins --');
 const SRC = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
 {
-  T('[6] cup boards provisioned on the EA app (trusted) at the tail of the up-front list', /\[ENDLESS_CUP_LB, true\], \[ENDLESS_CUP_HONOR_LB, true\]\]\) \{/.test(SRC));
+  T('[6] cup boards provisioned on the EA app (trusted) at the tail of the up-front list (O1242: + the permanent record)', /\[ENDLESS_CUP_LB, true\], \[ENDLESS_CUP_HONOR_LB, true\], \[ENDLESS_CUP_HALL_LB, true\]\]\) \{/.test(SRC));
   T('[6] the playtest / demo board plan does not provision the cup (EA only)', !/ENDLESS_CUP|_w\d/.test(SRC.slice(SRC.indexOf('function ptBoardPlan('), SRC.indexOf('return { create, forbidden };'))));
   T('[6] the upkeep returns early on the channel twins (PT_MODE)', /const maintainCup = async \(st, counts\) => \{\n    if \(PT_MODE \|\| !st\) return false;/.test(SRC));
   T('[6] every exit path runs the upkeep: two settle-free returns (shared loaded chain memory, saved when changed) + the main path (saved again)', (SRC.match(/const st0 = loadSolo\(\); const elpCh = await elpUpkeep\(st0\); await maintainRating\(st0, new Set\(\)\); if \(\(await maintainCup\(st0, null\) \|\| elpCh\) && APPLY_MMR\) saveSolo\(st0, nowMs\);/g) || []).length === 2 && /if \(await maintainCup\(soloState, cupCounts\)\) saveSolo\(soloState, nowMs\);/.test(SRC));
-  T('[6] weekly reads only on the EA app and from edition 1', /if \(!PT_MODE && cupEdition\(cupWeekNow\) >= 1\) \{/.test(SRC) && /const cupWeekPut = \(f, sid, packed, w\) => \{\n    if \(!cupWeekOk \|\| PT_MODE\) return;/.test(SRC));
+  T('[6] weekly reads only on the EA app and from edition 1 (O1242: a weekly best of a run whose read failed waits, Q319)', /if \(!PT_MODE && cupEdition\(cupWeekNow\) >= 1\) \{[^\n]*\n    cupWeekTried = true;/.test(SRC) && /const cupWeekPut = \(f, sid, packed, w\) => \{\n    if \(!cupWeekTried \|\| PT_MODE\) return;/.test(SRC));
   T('[6] solo competitive lane: the weekly twin right after the season twin (same season gate)', /changedCompSeason\[sid\] = \{ s: packed, ts: f\.score \| 0, build: f\.build >>> 0 \};[^\n]*\n      if \(\(f\.seasonId \| 0\) === \(seasonId \| 0\)\) cupWeekPut\(null, sid, packed, \{ s: packed, ts: f\.score \| 0, build: f\.build >>> 0 \}\);/.test(SRC));
   T('[6] team competitive lane: the weekly twin right after the season twin, carrying the roster (team block)', /fam\.seasonChanged\[sid\] = \{ s: packed, ts: teamT, build: f\.build >>> 0, team: rosterSids \};[^\n]*\n            if \(\(t\.seasonId \| 0\) === \(seasonId \| 0\)\) cupWeekPut\(fam, sid, packed, \{ s: packed, ts: teamT, build: f\.build >>> 0, team: rosterSids \}\);/.test(SRC));
   T('[6] the weekly rows go through ladderDetails (team block like every team row)', /leaderboardid: bid, steamid: sid, score: w\.s, scoremethod: 'ForceUpdate', format: 'json' \}, ladderDetails\(w\)\);\n      const okFlag[^\n]*\n      if \(!okFlag && !wroteGone\(sid, res\)\) ghWarn\('write ' \+ name/.test(SRC));   // O775: a result 27 marks the account, no warning
   T('[6] a conviction deletes this week\'s row (correction targets) and earlier weeks\' rows, and revokes the mark', /\[compWeekId, compWeekBest, 'solo-comp-week'\]/.test(SRC) && /\[famC\.weekId, famC\.weekBest, famC\.low \+ '-comp-week'\]/.test(SRC) && /for \(const \[wk, pidR\] of cupRevoke\(soloState\.cup, pcC, packedC, sidsC\)\)/.test(SRC));
   T('[6] the weekly board id is kept in the chain memory when the week\'s first write creates it', /\(soloState\.cup\.wb\[cupWeekNow\] = soloState\.cup\.wb\[cupWeekNow\] \|\| \{\}\)\[pc\] = bid;/.test(SRC));
   T('[6] run summary row', /Gold Rush Cup \(O180\): settled \/ honor rows written \/ deleted \/ carrier/.test(SRC));
-  T('[6] the threshold override is honoured only with the _test cup boards (local end-to-end)', /if \(\/_test\$\/\.test\(ENDLESS_CUP_LB\) && \/_test\$\/\.test\(ENDLESS_CUP_HONOR_LB\)\) \{\n  if \(process\.env\.CUP_THR_SOLO\)/.test(SRC) && C.THR_SOLO === 40 && C.THR_TEAM === 15);
+  T('[6] the threshold override is honoured only with the _test cup boards (local end-to-end)', /if \(\/_test\$\/\.test\(ENDLESS_CUP_LB\) && \/_test\$\/\.test\(ENDLESS_CUP_HONOR_LB\) && \/_test\$\/\.test\(ENDLESS_CUP_HALL_LB\)\) \{[^\n]*\n  if \(process\.env\.CUP_THR_SOLO\)/.test(SRC) && C.THR_SOLO === 40 && C.THR_TEAM === 10 && C.THR_TEAM_V1 === 15);   // O1242: teams 10 from V2_FROM (user 12-07 Q6)
   T('[6] board names keep the env-default form the client lockstep reads', /const ENDLESS_CUP_LB = process\.env\.ENDLESS_CUP_LB \|\| 'endless_cup';/.test(SRC) && /const ENDLESS_CUP_HONOR_LB = process\.env\.ENDLESS_CUP_HONOR_LB \|\| 'endless_cup_honor';/.test(SRC));
 }
 
@@ -185,10 +185,10 @@ console.log('-- [7] e2e: weekly settle on settle-free ticks --');
   const weekBoards = (soloN, teamN) => [{ id: BOARD.wSolo, name: 'endless_comp_solo_w' + wk, entries: rowsAsEntries(soloRows(soloN)) }, { id: BOARD.wDuo, name: 'endless_comp_duo_w' + wk, entries: rowsAsEntries(duoTeams(teamN)) }];
   const cupBoards = (honorRows, carrierRows) => [{ id: BOARD.cup, name: 'endless_cup', entries: carrierRows || [] }, { id: BOARD.honor, name: 'endless_cup_honor', entries: honorRows || [] }];
   const solo0 = { runs: {}, wait: {}, ms: {}, held: {}, hist: {}, cup: { s: 202646, w: {} } };
-  const r1 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM).concat(cupBoards())), { SOLO_FILE: solo0 });
+  const r1 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM_V1).concat(cupBoards())), { SOLO_FILE: solo0 });
   T('[7] W48 settle-free tick exits 0', r1.code === 0, r1.out.slice(-600));
   const cup1 = (r1.state.SOLO_FILE || {}).cup || {};
-  T('[7] week 2026-W47 (edition 1) settled: solo ' + C.THR_SOLO + ' players + duo ' + C.THR_TEAM + ' teams both held', cup1.s === wk && cup1.w[wk] && cup1.w[wk].h.join('') === '1100' && cup1.w[wk].n.join() === [C.THR_SOLO, C.THR_TEAM, 0, 0].join(), JSON.stringify(cup1).slice(0, 400));
+  T('[7] week 2026-W47 (edition 1) settled: solo ' + C.THR_SOLO + ' players + duo ' + C.THR_TEAM_V1 + ' teams both held', cup1.s === wk && cup1.w[wk] && cup1.w[wk].h.join('') === '1100' && cup1.w[wk].n.join() === [C.THR_SOLO, C.THR_TEAM_V1, 0, 0].join(), JSON.stringify(cup1).slice(0, 400));
   const hw = setTo(r1, BOARD.honor), byS = {};
   for (const p of hw) byS[field(p, 'steamid')] = { score: Number(field(p, 'score')), det: S.postDetails(p.body) };
   const expW = [SID(100), SID(101), SID(102), SID(300), SID(301), SID(302), SID(303), SID(304), SID(305)];
@@ -198,33 +198,33 @@ console.log('-- [7] e2e: weekly settle on settle-free ticks --');
   PRIV.push(['[7] W48 settle', r1]);
   const cw = setTo(r1, BOARD.cup);
   const cdec = cw.length ? v.cupCarrierDecode(Number(field(cw[0], 'score')), S.postDetails(cw[0].body)) : null;
-  T('[7] carrier published once on the version_gate account: week W48, thresholds, entrants 0 (no settle this run), held bits for W47, settled W47', cw.length === 1 && field(cw[0], 'steamid') === CARRIER && cdec && cdec.week === 202648 && cdec.thrSolo === C.THR_SOLO && cdec.thrTeam === C.THR_TEAM && cdec.podium === C.PODIUM && cdec.n.join() === '0,0,0,0' && cdec.held.join() === '1,1,0,0' && cdec.settled === wk, JSON.stringify(cdec));
+  T('[7] carrier published once on the version_gate account: week W48, thresholds, entrants 0 (no settle this run), held bits for W47, settled W47', cw.length === 1 && field(cw[0], 'steamid') === CARRIER && cdec && cdec.week === 202648 && cdec.thrSolo === C.THR_SOLO && cdec.thrTeam === C.THR_TEAM_V1 && cdec.podium === C.PODIUM && cdec.n.join() === '0,0,0,0' && cdec.held.join() === '1,1,0,0' && cdec.settled === wk, JSON.stringify(cdec));
   // second tick: rows current, carrier current -> nothing written
   const honorNow = expW.map((s) => ({ steamID: s, score: wk, details: byS[s].det }));
   const carrierNow = [{ steamID: CARRIER, score: 202648, details: S.postDetails(cw[0].body) }];
-  const r2 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM).concat(cupBoards(honorNow, carrierNow))), { SOLO_FILE: r1.state.SOLO_FILE });
+  const r2 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM_V1).concat(cupBoards(honorNow, carrierNow))), { SOLO_FILE: r1.state.SOLO_FILE });
   T('[7] second tick, everything current: no honor write / delete, carrier not republished, no second settle', r2.code === 0 && setTo(r2, BOARD.honor).length === 0 && delTo(r2, BOARD.honor).length === 0 && setTo(r2, BOARD.cup).length === 0 && !/cup: settled week/.test(r2.out));
   // the week after: W48 had no boards -> settled not held, W47 marks deleted
-  const r3 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM).concat(cupBoards(honorNow, carrierNow))), { SOLO_FILE: r2.state.SOLO_FILE || r1.state.SOLO_FILE }, { SEASON_NOW: NOW_W49 });
+  const r3 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM_V1).concat(cupBoards(honorNow, carrierNow))), { SOLO_FILE: r2.state.SOLO_FILE || r1.state.SOLO_FILE }, { SEASON_NOW: NOW_W49 });
   const cup3 = (r3.state.SOLO_FILE || {}).cup || {};
   PRIV.push(['[7] second tick', r2], ['[7] W49', r3]);
   T('[7] W49: week W48 settled not held (no board), every W47 mark deleted, nothing written', r3.code === 0 && cup3.s === 202648 && cup3.w[202648] && cup3.w[202648].h.join('') === '0000' && delTo(r3, BOARD.honor).length === expW.length && setTo(r3, BOARD.honor).length === 0, r3.out.split('\n').filter((l) => /cup/.test(l)).join(' | '));
   const c3 = setTo(r3, BOARD.cup), c3d = c3.length ? v.cupCarrierDecode(Number(field(c3[0], 'score')), S.postDetails(c3[0].body)) : null;
   T('[7] W49 carrier: held bits shift (bit 1 = W47), settled W48', c3d && c3d.week === 202649 && c3d.held.join() === '2,2,0,0' && c3d.settled === 202648, JSON.stringify(c3d));
   // under the threshold: not held, no solo marks
-  const r4 = run(world([], weekBoards(C.THR_SOLO - 1, C.THR_TEAM - 1).concat(cupBoards())), { SOLO_FILE: solo0 });
+  const r4 = run(world([], weekBoards(C.THR_SOLO - 1, C.THR_TEAM_V1 - 1).concat(cupBoards())), { SOLO_FILE: solo0 });
   const cup4 = (r4.state.SOLO_FILE || {}).cup || {};
-  T('[7] ' + (C.THR_SOLO - 1) + ' players / ' + (C.THR_TEAM - 1) + ' teams: the edition is not held, no honor row', r4.code === 0 && cup4.w[wk] && cup4.w[wk].h.join('') === '0000' && setTo(r4, BOARD.honor).length === 0);
+  T('[7] ' + (C.THR_SOLO - 1) + ' players / ' + (C.THR_TEAM_V1 - 1) + ' teams: the edition is not held, no honor row', r4.code === 0 && cup4.w[wk] && cup4.w[wk].h.join('') === '0000' && setTo(r4, BOARD.honor).length === 0);
   // a revoked winner: his row deleted, nobody promoted
   const soloRv = JSON.parse(JSON.stringify(r1.state.SOLO_FILE));
   soloRv.cup.w[wk].rv = [v.pid(SID(100))];
-  const r5 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM).concat(cupBoards(honorNow, carrierNow))), { SOLO_FILE: soloRv });
+  const r5 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM_V1).concat(cupBoards(honorNow, carrierNow))), { SOLO_FILE: soloRv });
   T('[7] a revoked champion: his row deleted, no new row for the fourth (not re-awarded)', r5.code === 0 && delTo(r5, BOARD.honor).map((p) => field(p, 'steamid')).join() === SID(100) && setTo(r5, BOARD.honor).length === 0);
   // channel twin: nothing at all
-  const r6 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM).concat(cupBoards())), { SOLO_FILE: solo0 }, { PT_MODE: '1' });
+  const r6 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM_V1).concat(cupBoards())), { SOLO_FILE: solo0 }, { PT_MODE: '1' });
   T('[7] PT_MODE (demo / playtest job): no cup settle, no honor / carrier write', !/cup: settled week/.test(r6.out) && setTo(r6, BOARD.honor).length === 0 && setTo(r6, BOARD.cup).length === 0);
   // first run ever (no cup state): the week before this one is settled
-  const r7 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM).concat(cupBoards())), { SOLO_FILE: { runs: {}, wait: {}, ms: {}, held: {}, hist: {} } });
+  const r7 = run(world([], weekBoards(C.THR_SOLO, C.THR_TEAM_V1).concat(cupBoards())), { SOLO_FILE: { runs: {}, wait: {}, ms: {}, held: {}, hist: {} } });
   T('[7] first run without cup state settles last week (W47) and writes its marks', r7.code === 0 && ((r7.state.SOLO_FILE || {}).cup || {}).s === wk && setTo(r7, BOARD.honor).length === expW.length);
   // a week before edition 1: settled empty without reading
   const r8 = run(world([], cupBoards()), { SOLO_FILE: { runs: {}, wait: {}, ms: {}, held: {}, hist: {} } }, { SEASON_NOW: NOW_W47 });
@@ -278,7 +278,7 @@ console.log('-- [9] mutation self-checks --');
 {
   const c0 = C.THR_SOLO;
   C.THR_SOLO = c0 + 1;
-  T('[9] raising THR_SOLO un-holds the ' + c0 + '-player edition', v.cupVerdict({ 1: soloRows(c0) }, { solo: C.THR_SOLO, team: C.THR_TEAM, podium: C.PODIUM }).h[0] === 0);
+  T('[9] raising THR_SOLO un-holds the ' + c0 + '-player edition', v.cupVerdict({ 1: soloRows(c0) }, { solo: C.THR_SOLO, team: C.THR_TEAM_V1, podium: C.PODIUM }).h[0] === 0);
   C.THR_SOLO = c0;
   const f0 = C.FIRST_WEEK;
   C.FIRST_WEEK = 202648;
@@ -287,7 +287,7 @@ console.log('-- [9] mutation self-checks --');
   T('[9] restored', v.cupEdition(202647) === 1);
   T('[9] the podium-steps knob is off by default (fixed top three, user call 10-18)', Array.isArray(C.PODIUM_STEPS) && C.PODIUM_STEPS.length === 0 && v.cupPodiumFor(5000, C.PODIUM) === 3);
   C.PODIUM_STEPS = [[40, 5]];
-  const wide = v.cupVerdict({ 1: soloRows(C.THR_SOLO) }, { solo: C.THR_SOLO, team: C.THR_TEAM, podium: C.PODIUM });
+  const wide = v.cupVerdict({ 1: soloRows(C.THR_SOLO) }, { solo: C.THR_SOLO, team: C.THR_TEAM_V1, podium: C.PODIUM });
   T('[9] knob on ([[40, 5]]): a 40-player edition marks the top five', wide.pod[1].length === 5 && wide.pod[1][4][0] === 5);
   C.PODIUM_STEPS = [];
 }
@@ -311,7 +311,7 @@ const rawIn = (r) => Object.keys(r.state || {}).filter((k) => RAW_ID.test(JSON.s
 }
 // e2e: a write owed past the settle run (the honor board refused it) is written next run to the right steamID (that week's boards)
 const wk10 = 202647;
-const weekBoards10 = () => [{ id: BOARD.wSolo, name: 'endless_comp_solo_w' + wk10, entries: rowsAsEntries(soloRows(C.THR_SOLO)) }, { id: BOARD.wDuo, name: 'endless_comp_duo_w' + wk10, entries: rowsAsEntries(duoTeams(C.THR_TEAM)) }];
+const weekBoards10 = () => [{ id: BOARD.wSolo, name: 'endless_comp_solo_w' + wk10, entries: rowsAsEntries(soloRows(C.THR_SOLO)) }, { id: BOARD.wDuo, name: 'endless_comp_duo_w' + wk10, entries: rowsAsEntries(duoTeams(C.THR_TEAM_V1)) }];
 const cupBoards10 = (honorRows) => [{ id: BOARD.cup, name: 'endless_cup', entries: [] }, { id: BOARD.honor, name: 'endless_cup_honor', entries: honorRows || [] }];
 const solo10 = () => ({ runs: {}, wait: {}, ms: {}, held: {}, hist: {}, cup: { s: 202646, w: {} } });
 const expW10 = [SID(100), SID(101), SID(102), SID(300), SID(301), SID(302), SID(303), SID(304), SID(305)];
@@ -409,7 +409,7 @@ console.log('-- [11] a winner of two editions in a row --');
   PRIV.push(['[11] repeat winner revoked', e2]);
   // the chain stalled a week: one run settles two editions (W47 + W48); the W48 winners (W47's too) have an older row on the board
   const wkB = 202648;
-  const weekBoardsB = () => [{ id: 62, name: 'endless_comp_solo_w' + wkB, entries: rowsAsEntries(soloRows(C.THR_SOLO)) }, { id: 63, name: 'endless_comp_duo_w' + wkB, entries: rowsAsEntries(duoTeams(C.THR_TEAM)) }];
+  const weekBoardsB = () => [{ id: 62, name: 'endless_comp_solo_w' + wkB, entries: rowsAsEntries(soloRows(C.THR_SOLO)) }, { id: 63, name: 'endless_comp_duo_w' + wkB, entries: rowsAsEntries(duoTeams(C.THR_TEAM_V1)) }];
   const e3 = run(world([], weekBoards10().concat(weekBoardsB(), cupBoards10(lastWk))), { SOLO_FILE: solo10() }, { SEASON_NOW: NOW_W49 });
   const cupB = (e3.state.SOLO_FILE || {}).cup || {};
   const lastWriteOf = (r, sid) => { const ps = honorPostsOf(r, sid), last = ps[ps.length - 1]; return last && /SetLeaderboardScore/.test(last.url) ? Number(field(last, 'score')) : 0; };

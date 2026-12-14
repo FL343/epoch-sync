@@ -5634,6 +5634,9 @@ function writeRunSummary() {
       '| trust ledger events taken (seedcap / sanctions / flags) / mirror rows written | ' + s('trustLedger', '0/0/0') + ' / ' + s('trustMirror', 0) + ' |',
       '| endless points (O728): runs settled / rows written / deleted / pass-line table | ' + s('elpSettled', 0) + ' / ' + s('ratingW', 0) + ' / ' + s('ratingD', 0) + ' / ' + s('tiercut', '-') + (RUN.elpCatch ? ' / catch-up (O1197): ' + RUN.elpCatch[0] + ' run(s), +' + RUN.elpCatch[1] : '') + (RUN.elpError ? ' / SETTLE THREW, lane skipped: ' + RUN.elpError : '') + ' |',
       '| Gold Rush Cup (O180): settled / honor rows written / deleted / carrier | ' + s('cup', '-') + ' / ' + s('cupHonorW', 0) + ' / ' + s('cupHonorD', 0) + ' / ' + s('cupCarrier', '-') + ' |',
+      '| Gold Rush Cup (O1242): record rows written / deleted / carried rows copied / record wait / weekly bests lost at the week\'s turn (still waiting when the week ended) | ' + s('cupHallW', 0) + ' / ' + s('cupHallD', 0) + ' / ' + s('cupCarry', 0) + ' / ' + s('cupHallWait', '-') + ' / ' + s('cupWeekDrop', 0) + ' |',
+      '| Gold Rush Cup (O1242) record read-back check (every 6 h, 45 min after a write; only ever completing a row): rows rewritten from the memory / revoked rows deleted / rows left alone, warned (- = not due this run) | ' + s('cupHallCheck', '-') + ' |',
+      '| Gold Rush Cup (O1242) record rows left alone until a check finds them fine (a title the memory does not know, or unreadable -- README: how to clear one) / record writes and deletes held this run (record board not read in full) | ' + s('cupHallFrozen', 0) + ' / ' + s('cupHallHeld', 0) + ' |',
       '| fully banned accounts on the ban board (left off the cup podium / tier cuts / composite ladders, Q338) / their composite rows deleted | ' + s('bans', '-') + ' / ' + s('ovBanD', 0) + ' |',
       '| team-gamble lone / team dissent unsettled / settled | ' + s('t2ld', '0/0') + (RUN.t2ldHold ? ' (' + RUN.t2ldHold + ' due lone dissent(s), the dissenter excused, not convicted: Q443 hold)' : '') + ' |',
       '| team-gamble accusation strikes / judged as leaver | ' + s('t2ac', '0/0') + ' |',
@@ -10884,20 +10887,51 @@ function pruneRatingHist(st, seasonId) {
 //   - carrier (endless_cup, one row on the tier-cut / version_gate carrier account): score = this week; details [magic | ver << 8,
 //     week, thrSolo, thrTeam, podium, entrants x 4 (this week: solo players / duo, trio, quad teams), held x 4 (bit k = the edition
 //     k + 1 weeks back was held), last settled week]; written only when it changes.
+//   O1242 (2026-12-07, user calls in the companion KNIFE_O1242_CUP_RULES_PLAN; settles from the weeks named below, nothing earlier
+//     is settled again or given a title -- user Q4, "no backfill"):
+//     - from V2_FROM: teams hold an edition with THR_TEAM (10, Q6; THR_TEAM_V1 = 15 before, cupThrFor) and the 4th place of a family
+//       that awarded wins a permanent title like places 1-3 (kept in v.p4, never in pod: the honor rows -- the weekly marks -- are
+//       made of pod and stay places 1-3; a 0.7.11 client would draw a place 4 there as a third). Every title of places 1-4 goes to
+//       the permanent record board endless_cup_hall (one row per account, from the chain memory cup.hall; see cupHallEncode).
+//     - from CARRY_FROM (>= V2_FROM): a family short of its threshold awards nothing that week and its rows count toward the next
+//       week (cup.cy, see cupMergeRows: merged into that week's verdict, copied onto that week's board); a week counts as an
+//       edition only when at least one family awarded (cup.ed, cupEditionOfWeek; the clock edition before CARRY_FROM). The carrier
+//       gains a tail (cells 14 / 15: editions awarded so far, CARRY_FROM) once this week is CARRY_FROM or later.
+//     - the honor rows (weekly marks, places 1-3 for one week) are as before.
 //   Companion repo mirror: RANKED_CONFIG.ENDLESS.CUP (FIRST_WEEK / magics / board names, lockstep-pinned) + the same week math.
 const ENDLESS_CUP_LB = process.env.ENDLESS_CUP_LB || 'endless_cup';
 const ENDLESS_CUP_HONOR_LB = process.env.ENDLESS_CUP_HONOR_LB || 'endless_cup_honor';
+// O1242 permanent record (trusted, cron-only). With the _test cup carrier its default is the _test twin too: a local run started with
+//   the cup test twins named (mvp/test/solo-comp-cron.ps1 before O1242 names only those two) never writes the production record.
+const ENDLESS_CUP_HALL_LB = process.env.ENDLESS_CUP_HALL_LB || (/_test$/.test(ENDLESS_CUP_LB) ? 'endless_cup_hall_test' : 'endless_cup_hall');
 const CUP = {
   FIRST_WEEK: 202647,                          // lockstep: ISO week of edition 1
   CARRIER_MAGIC: 0xD5, HONOR_MAGIC: 0xD6, VER: 1,   // lockstep: carrier / honor row details[0] low byte + version
-  THR_SOLO: 40, THR_TEAM: 15,                 // cron-only (shipped in the carrier): solo players / teams for an edition to be held
+  THR_SOLO: 40, THR_TEAM: 10,                 // cron-only (shipped in the carrier): solo players / teams for an edition to be held; O1242
+                                              //   (user 12-07 Q6, "teams down to 10"): teams 10 for the weeks from V2_FROM on (cupThrFor)
+  THR_TEAM_V1: 15,                            // cron-only: the team threshold of the weeks before V2_FROM (as they were settled before O1242)
   PODIUM: 3,                                  // cron-only (shipped): places that win a mark (champion / runner-up / third)
   PODIUM_STEPS: [],                           // cron-only knob, OFF (user call 10-18 #17: fixed top three): [[minEntrants, places], ...] widens the
                                               //   podium of a big edition (e.g. [[300, 10]]); the client names places 1-3 only, so turn it on with a client build
   MAX_ENTRIES: 10,                            // cron-only: podium entries per family at most (a tie storm cannot hand out dozens)
   KEEP_WEEKS: 14,                             // cron-only: settled weeks kept in the chain memory (the client looks back 12)
   CHECK_BACK: 2,                              // cron-only: earlier weekly boards a conviction is looked up on (this week + 2)
+  // O1242: two "from the settle of this week on" switches (the companion plan's section 8 picks the week; CARRY_FROM >= V2_FROM; the
+  //   fallback of that plan ships V2_FROM alone with CARRY_FROM set to a week out of reach). 202652 = the week of Mon 2026-12-21, settled
+  //   Mon 12-28 (coordinator 12-07: the push window 12-19 .. 12-23 and the 0.7.12 build of 12-26 all come before that settle; editions
+  //   4 and 5 stay under the old rules). Landing after 12-28 is safe too: a week the old job settled is never settled again (no title,
+  //   no 4th place, no edition recount for it), the rules start with the next settle (test/cup-rules.js [9g]).
+  V2_FROM: 202652,                            // cron-only: team threshold 10, a 4th place, the permanent record (endless_cup_hall)
+  CARRY_FROM: 202652,                         // cron-only: a short family carries its rows on; editions = weeks that awarded. The week it
+                                              //   really starts is cup.cf (cupCarryFrom: never a week an older job settled; shipped in the
+                                              //   carrier tail), written into the chain memory only once this week has reached it
+  TITLE_PLACES: 4,                            // cron-only: places that win a permanent title (PODIUM = the places that win a weekly mark)
+  HALL_MAGIC: 0xF1, HALL_MAX: 60, HALL_VER: 1,   // lockstep (the client reads; the companion persist registry reads this run of text): the
+                                              //   permanent record row's details[0] low byte, titles one row holds at most (64 detail
+                                              //   numbers = 2 head + 60), version
+  CARRY_WARN: 6,                              // cron-only: a carry chain naming more weeks than this is warned about (its copies keep failing)
 };
+const CUP_CARRY_RECHECK_MS = 3600 * 1000;   // O1242: how often an open chain's copies are checked again (a carried row written over lower)
 const CUP_BAN_WAIT_MS = 24 * 3600 * 1000;   // Q338: how long past a week's end its settle waits for the ban board to read
 // O1224 (2026-12-06): a week's verdict is taken from one read of its boards and kept for good. Right after the week ends the last
 //   runs of the week are still landing on them (a run that starts before midnight writes this week's board minutes later), and a
@@ -10914,9 +10948,11 @@ const SAVE_PRUNE_READS = Math.max(0, Number(process.env.SAVE_PRUNE_READS || 50) 
 const SAVE_PRUNE_STOP_MS = Math.max(0, Number(process.env.SAVE_PRUNE_STOP_MS || 300000));
 // local end-to-end runs only: a real 40-player edition cannot be staged on the test twins, so CUP_THR_SOLO / CUP_THR_TEAM lower the
 //   thresholds when (and only when) the cup boards are the *_test twins; the production names ignore them
-if (/_test$/.test(ENDLESS_CUP_LB) && /_test$/.test(ENDLESS_CUP_HONOR_LB)) {
+if (/_test$/.test(ENDLESS_CUP_LB) && /_test$/.test(ENDLESS_CUP_HONOR_LB) && /_test$/.test(ENDLESS_CUP_HALL_LB)) {   // O1242: + the record twin
   if (process.env.CUP_THR_SOLO) CUP.THR_SOLO = Math.max(1, process.env.CUP_THR_SOLO | 0);
-  if (process.env.CUP_THR_TEAM) CUP.THR_TEAM = Math.max(1, process.env.CUP_THR_TEAM | 0);
+  if (process.env.CUP_THR_TEAM) CUP.THR_TEAM = CUP.THR_TEAM_V1 = Math.max(1, process.env.CUP_THR_TEAM | 0);
+  if (process.env.CUP_V2_FROM) CUP.V2_FROM = process.env.CUP_V2_FROM | 0;          // O1242: a local run across a few weeks
+  if (process.env.CUP_CARRY_FROM) CUP.CARRY_FROM = process.env.CUP_CARRY_FROM | 0;
 }
 const CUP_WEEK_MS = 7 * 86400000;
 const CUP_FAMS = [[1, ENDLESS_COMP_LB], [2, ENDLESS_COMP_LB_DUO], [3, ENDLESS_COMP_LB_TRIO], [4, ENDLESS_COMP_LB_QUAD]];   // pc -> the ladder whose weekly twin it is
@@ -10937,6 +10973,26 @@ function cupWeekBack(week, k) { return cupWeekId(cupWeekStart(week) - (k | 0) * 
 function cupNextWeek(week) { return cupWeekId(cupWeekStart(week) + CUP_WEEK_MS); }
 // edition number of a week (1 = FIRST_WEEK); 0 = before the cup existed
 function cupEdition(week) { const k = Math.round((cupWeekStart(week) - cupWeekStart(CUP.FIRST_WEEK)) / CUP_WEEK_MS) + 1; return k >= 1 ? k : 0; }
+// O1242: the thresholds a week is settled with (and the carrier ships for this week): teams THR_TEAM from V2_FROM on, THR_TEAM_V1 before.
+//   V2_FROM needs no "week it really starts" like CARRY_FROM: it only decides how the job settles a week (threshold, 4th place, titles),
+//   a week is settled once and never again, so a week an older job settled past V2_FROM simply stays as it was settled (and the carrier
+//   only ever names this week, which is past every settled one)
+function cupThrFor(week) { return { solo: CUP.THR_SOLO, team: (week | 0) >= CUP.V2_FROM ? CUP.THR_TEAM : CUP.THR_TEAM_V1, podium: CUP.PODIUM }; }
+// O1242: the week the carry rule (and the edition count) really starts: cup.cf once written, else max(CARRY_FROM, the next week to
+//   settle) -- never a week an older job already settled. maintainCup writes it into the chain memory only on a run whose week has
+//   reached it; until then it follows the constant, so CARRY_FROM can be set out of reach (the companion plan's fallback: the titles
+//   ship first) and moved to a real week later without anything frozen in the state (companion plan section 7, tripwire 9b).
+function cupCarryFrom(cup) {
+  if (cup && cup.cf != null) return cup.cf | 0;
+  return Math.max(CUP.CARRY_FROM, cup && cup.s != null ? cupNextWeek(cup.s) : 0);
+}
+// O1242: the edition number of a settled week -- before the carry rule's week the clock (cupEdition); from it on the count of the weeks
+//   that awarded in at least one family (cup.w[week].ed; 0 = that week awarded nothing and is no edition)
+function cupEditionOfWeek(cup, week) {
+  if ((week | 0) < cupCarryFrom(cup)) return cupEdition(week);
+  const v = cup && cup.w && cup.w[week];
+  return v && v.ed ? v.ed | 0 : 0;
+}
 function cupWeekBoardName(base, week) { return String(base) + '_w' + (week | 0); }
 // the roster of a team-ladder row's team block (seat order), or null (no block / malformed)
 function teamBlockSids(det) {
@@ -10993,17 +11049,27 @@ function cupSkipBanned(groups, banned) {
   }
   return out;
 }
-// one week's verdict from its four boards' rows ({ pc: rows | undefined }); thresholds from CUP. banned (Q338): Set of fully banned
+// one week's verdict from its four boards' rows ({ pc: rows | undefined }); thresholds from cupThrFor(week). banned (Q338): Set of fully banned
 //   steamIDs or null -- the podium is built without them (cupSkipBanned); the entrant count n, and so whether the edition is held and
 //   how many places it has, still counts every row (leaving them out could un-hold an edition and take every winner's mark).
-function cupVerdict(rowsByPc, thr, banned) {
-  const v = { n: [0, 0, 0, 0], h: [0, 0, 0, 0], pod: {} };
+//   titlePlaces (O1242; the weeks from V2_FROM on, else 0): the places past the marked ones up to it (the 4th) go to v.p4[pc], same
+//   shape -- never into pod, which the honor rows are made of (a 0.7.11 client draws a place 4 there as a third; an older job rolled
+//   back would write it).
+function cupVerdict(rowsByPc, thr, banned, titlePlaces) {
+  const v = { n: [0, 0, 0, 0], h: [0, 0, 0, 0], pod: {} }, tp = titlePlaces | 0;
+  if (tp) v.p4 = {};
   for (let pc = 1; pc <= 4; pc++) {
     const rows = rowsByPc && rowsByPc[pc];
     if (!rows) continue;
     const st = cupStandings(rows, pc);
     v.n[pc - 1] = st.n;
-    if (st.n >= (pc === 1 ? thr.solo : thr.team)) { v.h[pc - 1] = 1; v.pod[pc] = cupPodium(cupSkipBanned(st.groups, banned), cupPodiumFor(st.n, thr.podium), Math.max(CUP.MAX_ENTRIES, cupPodiumFor(st.n, thr.podium))).map((e) => [e.place, e.score, e.sids]); }
+    if (st.n >= (pc === 1 ? thr.solo : thr.team)) {
+      v.h[pc - 1] = 1;
+      const marks = cupPodiumFor(st.n, thr.podium), places = Math.max(marks, tp);
+      const all = cupPodium(cupSkipBanned(st.groups, banned), places, Math.max(CUP.MAX_ENTRIES, places)).map((e) => [e.place, e.score, e.sids]);
+      v.pod[pc] = all.filter((e) => e[0] <= marks);
+      if (tp) v.p4[pc] = all.filter((e) => e[0] > marks && e[0] <= tp);
+    }
   }
   return v;
 }
@@ -11062,22 +11128,241 @@ function cupHeldMasks(cup, week) {
 }
 function cupCarrierEncode(c) {
   const n = c.n || [], h = c.held || [];
-  return [CUP.CARRIER_MAGIC | (CUP.VER << 8), c.week | 0, c.thrSolo | 0, c.thrTeam | 0, c.podium | 0, n[0] | 0, n[1] | 0, n[2] | 0, n[3] | 0, h[0] | 0, h[1] | 0, h[2] | 0, h[3] | 0, c.settled | 0];
+  const det = [CUP.CARRIER_MAGIC | (CUP.VER << 8), c.week | 0, c.thrSolo | 0, c.thrTeam | 0, c.podium | 0, n[0] | 0, n[1] | 0, n[2] | 0, n[3] | 0, h[0] | 0, h[1] | 0, h[2] | 0, h[3] | 0, c.settled | 0];
+  if (c.ed != null) det.push(c.ed | 0, c.carryFrom | 0);   // O1242 tail (cells 14 / 15): editions awarded so far + CARRY_FROM; a 0.7.11 client reads 0..13
+  return det;
 }
 function cupCarrierDecode(score, det) {
   if (!Array.isArray(det) || det.length < 14 || ((det[0] | 0) & 0xff) !== CUP.CARRIER_MAGIC || (((det[0] | 0) >>> 8) & 0xff) < 1) return null;
-  return { score: score | 0, week: det[1] | 0, thrSolo: det[2] | 0, thrTeam: det[3] | 0, podium: det[4] | 0, n: det.slice(5, 9).map((x) => x | 0), held: det.slice(9, 13).map((x) => x | 0), settled: det[13] | 0 };
+  return { score: score | 0, week: det[1] | 0, thrSolo: det[2] | 0, thrTeam: det[3] | 0, podium: det[4] | 0, n: det.slice(5, 9).map((x) => x | 0), held: det.slice(9, 13).map((x) => x | 0), settled: det[13] | 0,
+    ed: det.length >= 16 ? det[14] | 0 : null, carryFrom: det.length >= 16 ? det[15] | 0 : null };   // O1242 tail (14 cells: null)
 }
 // a conviction of a run with board score `packed` in family pc: the winners among `sids` whose podium entry carries exactly that
 //   score lose the mark (revoked; the place is not re-awarded). Returns the [week, pid] pairs revoked now (Q392: rv holds pids).
+//   O1242: a 4th place (p4) carrying that score is revoked too -- kept in v.r4, not rv (rv takes every honor mark of that week from
+//   him, and a 4th place wins none). The permanent record follows the run, not the account (review C, 2026-12-08): the revoked entry
+//   is kept in v.rh ([pc, score, pid]) and the pid's title of that week + family is worked out again from the podium entries of his
+//   that were not revoked (cupHallRecalc) -- one player can stand on two podium teams of one family (a team is its roster, and he holds
+//   a row on the board for each), so a conviction of one team must not take the other team's clean place; with none left the title
+//   goes. Nobody is re-awarded: the places of the others never move.
 function cupRevoke(cup, pc, packed, sids) {
   const out = [], set = new Set((sids || []).map(cupId));   // Q392: the stored ids are pids; a raw steamID (the caller's, or a cup written before Q392) compares as its pid
   for (const wk of Object.keys((cup && cup.w) || {})) {
     const v = cup.w[wk];
-    for (const [, score, ws] of ((v.pod && v.pod[pc]) || [])) {
-      if ((score | 0) !== (packed | 0)) continue;
-      for (const sid0 of ws) { const sid = cupId(sid0); if (set.has(sid) && (v.rv || []).map(cupId).indexOf(sid) < 0) { (v.rv = v.rv || []).push(sid); out.push([Number(wk), sid]); } }
+    for (const [key, list] of [['rv', (v.pod && v.pod[pc]) || []], ['r4', (v.p4 && v.p4[pc]) || []]]) {
+      for (const [, score, ws] of list) {
+        if ((score | 0) !== (packed | 0)) continue;
+        for (const sid0 of ws) {
+          const sid = cupId(sid0);
+          if (!set.has(sid)) continue;
+          if ((v[key] || []).map(cupId).indexOf(sid) < 0) { (v[key] = v[key] || []).push(sid); out.push([Number(wk), sid]); }
+          if (!(v.rh || []).some((e) => (e[0] | 0) === (pc | 0) && (e[1] | 0) === (packed | 0) && e[2] === sid)) (v.rh = v.rh || []).push([pc | 0, packed | 0, sid]);
+          cupHallRecalc(cup, Number(wk), pc, sid);
+        }
+      }
     }
+  }
+  return out;
+}
+// ---- O1242 permanent record (endless_cup_hall): one row per account, made from the chain memory (read back only to check, cupHallVerify) ----
+//   cup.hall[pid] = [[edition, pc, place, week], ...] (every title kept, one per week and family; never pruned), cup.hallw[pid] =
+//   cupHallHash of the row last written. A row is (re)written only when the memory's row differs from the one written: a lagging read
+//   never causes a write, and a row the sanctions job moved away (a full ban) is not written back -- like the honor board's hw.ok. Row:
+//   score = the titles held, details [HALL_MAGIC | HALL_VER << 8, k, (edition << 8 | pc << 4 | place) x k <= HALL_MAX]: best place
+//   first, then newest edition, then family (past HALL_MAX the lowest places of the oldest editions are left off the row, kept in the
+//   memory -- user 12-07 Q3: 60 at most, the lowest place's oldest go first). entries: the memory's [edition, pc, place, week] or
+//   { ed, pc, place } (the companion lockstep's vectors); returns { score, details }.
+function cupHallEncode(entries) {
+  const list = (entries || []).map((e) => (Array.isArray(e) ? { ed: e[0] | 0, pc: e[1] | 0, place: e[2] | 0 } : { ed: (e && e.ed) | 0, pc: (e && e.pc) | 0, place: (e && e.place) | 0 })).filter((e) => e.ed >= 1 && e.pc >= 1 && e.pc <= 4 && e.place >= 1 && e.place <= 4)
+    .sort((a, b) => (a.place - b.place) || (b.ed - a.ed) || (a.pc - b.pc));
+  const top = list.slice(0, CUP.HALL_MAX);
+  return { score: list.length, details: [CUP.HALL_MAGIC | (CUP.HALL_VER << 8), top.length].concat(top.map((e) => (e.ed << 8) | (e.pc << 4) | e.place)) };
+}
+function cupHallDecode(score, det) {
+  if (!Array.isArray(det) || det.length < 2 || ((det[0] | 0) & 0xff) !== CUP.HALL_MAGIC || (((det[0] | 0) >>> 8) & 0xff) < 1) return null;
+  const k = det[1] | 0;
+  if (k < 0 || det.length < 2 + k) return null;
+  const entries = [];
+  for (let i = 0; i < k; i++) { const x = det[2 + i] | 0, ed = x >>> 8, pc = (x >>> 4) & 0xf, place = x & 0xf; if (ed >= 1 && pc >= 1 && pc <= 4 && place >= 1 && place <= 4) entries.push({ ed, pc, place }); }
+  return { total: score | 0, entries };
+}
+function cupHallHash(enc) { return crypto.createHash('sha256').update(JSON.stringify([enc.score | 0, enc.details])).digest('hex').slice(0, 12); }
+// a settled week (>= V2_FROM) adds a title for every place up to TITLE_PLACES of every family that awarded, to each of its pids (once
+//   per week and family); returns how many it added
+function cupHallAdd(cup, wk) {
+  const v = cup && cup.w && cup.w[wk];
+  if (!v || (wk | 0) < CUP.V2_FROM) return 0;
+  const ed = cupEditionOfWeek(cup, wk);
+  if (ed < 1) return 0;
+  let n = 0;
+  for (let pc = 1; pc <= 4; pc++) for (const [place, , ws] of [].concat((v.pod && v.pod[pc]) || [], (v.p4 && v.p4[pc]) || [])) {
+    if ((place | 0) < 1 || (place | 0) > CUP.TITLE_PLACES) continue;
+    for (const p0 of ws || []) {
+      const p = cupId(p0);
+      cup.hall = cup.hall || {};
+      const list = cup.hall[p] || (cup.hall[p] = []);
+      if (list.some((e) => (e[3] | 0) === (wk | 0) && (e[1] | 0) === pc)) continue;
+      list.push([ed, pc, place | 0, wk | 0]); n++;
+    }
+  }
+  return n;
+}
+// the title of week wk / family pc leaves a pid's record (a conviction); a record left empty that was never written leaves the memory
+//   (one that was written stays empty until its row is deleted)
+function cupHallDrop(cup, wk, pc, p) {
+  if (!cup || !cup.hall || !cup.hall[p]) return false;
+  const before = cup.hall[p].length;
+  cup.hall[p] = cup.hall[p].filter((e) => !((e[3] | 0) === (wk | 0) && (e[1] | 0) === (pc | 0)));
+  const after = cup.hall[p].length;
+  if (!after && !(cup.hallw && cup.hallw[p])) delete cup.hall[p];
+  return after !== before;
+}
+// review C: the pid's title of week wk / family pc from his podium entries of that week (pod + p4, places 1..TITLE_PLACES) that were not
+//   revoked (v.rh); the best of them stays (a new place if his best one was revoked), none left = the title goes (cupHallDrop). Only
+//   an existing title is touched (a week before V2_FROM has none to touch). A title that leaves or changes is remembered in cup.hallx
+//   ([edition, pc, place] per pid): the read-back check may then take it off the board (it explains a title the memory no longer has).
+function cupHallRecalc(cup, wk, pc, p) {
+  const v = cup && cup.w && cup.w[wk];
+  const list = cup && cup.hall && cup.hall[p];
+  if (!v || !list) return false;
+  const i = list.findIndex((e) => (e[3] | 0) === (wk | 0) && (e[1] | 0) === (pc | 0));
+  if (i < 0) return false;
+  const rev = new Set((v.rh || []).map((e) => (e[0] | 0) + ':' + (e[1] | 0) + ':' + cupId(e[2])));
+  let best = 0;
+  for (const [place, score, ws] of [].concat((v.pod && v.pod[pc]) || [], (v.p4 && v.p4[pc]) || [])) {
+    if ((place | 0) < 1 || (place | 0) > CUP.TITLE_PLACES || !(ws || []).some((x) => cupId(x) === p)) continue;
+    if (rev.has((pc | 0) + ':' + (score | 0) + ':' + p)) continue;
+    if (!best || (place | 0) < best) best = place | 0;
+  }
+  const old = list[i];
+  if (best === (old[2] | 0)) return false;
+  (cup.hallx = cup.hallx || {})[p] = (cup.hallx[p] || []).concat([[old[0] | 0, old[1] | 0, old[2] | 0]]);
+  if (best) { list[i] = [old[0], old[1], best, old[3]]; return true; }
+  return cupHallDrop(cup, wk, pc, p);
+}
+// what the record board needs this run: ops [{ pid, op: 'set', score, details, hash } | { pid, op: 'del' }] for every record whose
+//   row differs from the one written (an empty record whose row was written = a delete); a fully banned pid (banP) is owed instead
+//   (written once unbanned: the sanctions job's restore puts back the row it moved, which is the one hallw describes)
+function cupHallPlan(cup, banP) {
+  const ops = [], owed = [];
+  for (const p of Object.keys((cup && cup.hall) || {})) {
+    const ents = cup.hall[p] || [], w = (cup.hallw || {})[p];
+    if (!ents.length) { if (w) { if (banP && banP.has(p)) owed.push(p); else ops.push({ pid: p, op: 'del' }); } continue; }
+    const enc = cupHallEncode(ents), h = cupHallHash(enc);
+    if (h === w) continue;
+    if (banP && banP.has(p)) { owed.push(p); continue; }
+    ops.push({ pid: p, op: 'set', score: enc.score, details: enc.details, hash: h });
+  }
+  return { ops, owed };
+}
+// review B (2026-12-08): the read-back check of the record board against the chain memory. rows = { pid: { score, det } } as read
+//   (complete = the read reached the end), skip = pids not checked this run (fully banned, on the shadow board = the sanctions job has
+//   not put their row back yet, held a day). It only ever completes a row from the memory; it never writes the board back into the
+//   memory (O1220: a read can come from a copy behind), and a row holding a title the memory cannot explain is left alone:
+//     rewrite  rows missing a title the memory has (or missing altogether while the memory has titles -- not with noMissing, i.e. while
+//              the ban / shadow boards are not read in full: a missing row is then what a row moved away looks like), or holding only
+//              extra titles the memory explains (cup.hallx: revoked) -> the caller forgets hallw so the plan writes the memory's row
+//     del      rows of a pid the memory holds no title for, every title on them explained by cup.hallx (all revoked)
+//     freeze   rows holding a title neither in the memory nor in cup.hallx (the memory lost it, or an unknown writer): no write and no
+//              delete for that pid, warned -- a rewrite from the memory would wash a real title off the board. The caller keeps it
+//              (cup.hallf, must-fix A 2026-12-08) until a later complete check no longer freezes the row.
+//   A short read, or a memory holding no record at all (no title, no written mark, no revoked title) while the board has rows, changes
+//   nothing (warned; every row frozen).
+const CUP_HALL_CHECK_MS = 6 * 3600 * 1000, CUP_HALL_RECHECK_MS = 45 * 60000;   // the check's rhythm; sooner after a write
+const CUP_SHADOW_SUFFIX = '_banned';   // = sanctions.js BAN_SHADOW_SUFFIX (test/cup-rules.js pins them equal): where a full ban moves a row
+function cupHallVerify(cup, rows, opts) {
+  const out = { rewrite: [], del: [], freeze: [], warn: [] };
+  const o = opts || {}, hall = (cup && cup.hall) || {}, hx = (cup && cup.hallx) || {}, R = rows || {};
+  if (!o.complete) { out.warn.push('record board read short -- not checked this run'); return out; }
+  const memEmpty = !Object.keys(hall).length && !Object.keys((cup && cup.hallw) || {}).length && !Object.keys(hx).length;   // lost, or never had any
+  if (memEmpty && Object.keys(R).length) { out.warn.push('the memory holds no record at all while the record board has ' + Object.keys(R).length + ' row(s) -- nothing changed'); out.freeze = Object.keys(R); return out; }
+  const k3 = (ed, pc, place) => (ed | 0) + ':' + (pc | 0) + ':' + (place | 0);
+  for (const p of new Set(Object.keys(hall).concat(Object.keys(R)))) {
+    if (o.skip && o.skip.has(p)) continue;
+    const ents = hall[p] || [];
+    const all = new Set(ents.map((e) => k3(e[0], e[1], e[2]))), xs = new Set((hx[p] || []).map((e) => k3(e[0], e[1], e[2])));
+    const r = R[p] ? cupHallDecode(R[p].score, R[p].det) : null;
+    if (R[p] && !r) { out.freeze.push(p); out.warn.push(String(p).slice(0, 8) + ': record row unreadable -- left alone'); continue; }
+    const bk = r ? r.entries.map((e) => k3(e.ed, e.pc, e.place)) : [];
+    const unknown = bk.filter((k) => !all.has(k) && !xs.has(k));
+    if (unknown.length) { out.freeze.push(p); out.warn.push(String(p).slice(0, 8) + ': record row holds ' + unknown.length + ' title(s) the memory does not know -- left alone'); continue; }
+    if (!ents.length) { if (bk.length) out.del.push(p); continue; }
+    const top = cupHallEncode(ents).details.slice(2).map((x) => k3(x >>> 8, (x >>> 4) & 15, x & 15));
+    const missing = top.filter((k) => bk.indexOf(k) < 0), extra = bk.filter((k) => top.indexOf(k) < 0);
+    if (extra.length || (missing.length && (r || !o.noMissing))) out.rewrite.push(p);
+  }
+  return out;
+}
+// ---- O1242 carry: a family short of its threshold (a week >= CARRY_FROM) carries its rows into the next week ----
+//   cup.cy[pc] = { to, from: [weeks], x: [[pid, score]], next } (open chain): the rows of the `from` weeks' boards count toward week
+//   `to` as if one board (best per account; x = convicted runs left out -- a lagging read could still show a deleted row). The rows
+//   are also copied (KeepBest, details as they are) onto week `to`'s board, so the board players see -- and the edition, once held --
+//   holds them; the verdict itself is taken from the merged rows, so a failed copy or a lagging read never changes it. next = when the
+//   copies are checked again (ms; an open chain hourly, a failed copy the next run). Held -> the chain closes into cup.cc (copies
+//   still owed onto the edition's board), and leaves once they are all there. Short again -> the chain moves on; when week `to`'s
+//   board already held every carried row it starts over from that week alone (that board carries everything before it), so a long
+//   run of short weeks still reads one or two boards.
+// rows of several boards as one board: the best row per account, convicted runs (x: [[pid, score]]) left out
+function cupMergeRows(lists, x) {
+  const ex = new Set((x || []).map((e) => String(e[0]) + ':' + (e[1] | 0)));
+  const by = new Map();
+  for (const rows of lists || []) for (const r of rows || []) {
+    if (!r || r.sid == null || ex.has(pid(String(r.sid)) + ':' + (r.score | 0))) continue;
+    const cur = by.get(String(r.sid));
+    if (!cur || (r.score | 0) > (cur.score | 0)) by.set(String(r.sid), r);
+  }
+  return [...by.values()];
+}
+// the carried rows a target board lacks or holds lower (the copies still owed). g = [[pid, score]] rows that cannot be copied (Steam
+//   answered result 27: the account no longer owns the app -- it can hold no row on a weekly board any more): never owed.
+function cupCarryNeed(src, tgt, g) {
+  const have = new Map((tgt || []).map((r) => [String(r.sid), r.score | 0]));
+  const no = new Set((g || []).map((e) => String(e[0]) + ':' + (e[1] | 0)));
+  return (src || []).filter((r) => !(have.has(String(r.sid)) && have.get(String(r.sid)) >= (r.score | 0)) && !no.has(pid(String(r.sid)) + ':' + (r.score | 0)));
+}
+// family pc after week wk settled (wk >= CARRY_FROM): { open, closed }. cy = the open chain (if it runs into wk), own = wk's own board
+//   rows (null = no board), src = the rows cy carried in. Held -> cy (if any) closes. Short -> an open chain into the next week (none
+//   when there is nothing to carry: no carried row and an empty board); it starts over from wk alone when wk's board held every
+//   carried row (rows that cannot be copied, cy.g, aside: they could never be there -- the chain would never start over, reading one
+//   more board every week; such a row leaves the carry, as its account's own weekly rows already do).
+function cupChainStep(cy, wk, held, own, src) {
+  const open = cy && (cy.to | 0) === (wk | 0) ? cy : null;
+  if (held) return { open: null, closed: open ? { to: wk | 0, from: (open.from || []).slice(), x: (open.x || []).slice(), next: 0 } : null };
+  if (!(own && own.length) && !(open && src && src.length)) return { open: null, closed: null };
+  const x = open ? (open.x || []).slice() : [];
+  const full = !!open && cupCarryNeed(cupMergeRows([src || []], x), cupMergeRows([own || []], x), open.g).length === 0;
+  const from = (full || !open) ? [wk | 0] : (open.from || []).concat([wk | 0]);
+  const next = { to: cupNextWeek(wk), from, x, next: 0 };
+  if (open && !full && open.g && open.g.length) next.g = open.g.slice();   // (started over: its source weeks no longer read, nothing owed)
+  return { open: next, closed: null };
+}
+// the chain memory brought up to the carry rule (O1242; every run, with this week): the week the rule really starts (cupCarryFrom) is
+//   written into the memory (cup.cf) by the first run whose week has reached it -- not before (tripwire 9b: an out-of-reach CARRY_FROM
+//   leaves nothing in the state) -- and the edition count starts at the clock edition of the week before it. A week >= cup.cf settled
+//   without an edition (an older job settled it: a rollback) gets one from its held bits (the client counts the same bits); an open
+//   chain into a week already settled closes at the first of those weeks its family awarded, else moves on past them. Returns what it
+//   did (the caller logs it).
+function cupCatchUp(cup, week) {
+  const out = [];
+  if (cup.cf == null) {
+    const cf = cupCarryFrom(cup);
+    if ((week | 0) < cf) return out;
+    cup.cf = cf; out.push('the carry rule starts with week ' + cf);
+  }
+  if (cup.ed == null) { cup.ed = cupEdition(cup.cf) - 1; out.push('edition count starts at ' + cup.ed); }
+  for (const wk of Object.keys(cup.w || {}).map(Number).sort((a, b) => a - b)) {
+    const v = cup.w[wk];
+    if (wk < cup.cf || wk > (cup.s | 0) || !v || v.ed != null) continue;
+    v.ed = (v.h || []).some(Boolean) ? ++cup.ed : 0;
+    out.push('week ' + wk + ' was settled by an older job: edition ' + (v.ed || 'none'));
+  }
+  for (const pc of Object.keys(cup.cy || {})) {
+    const cy = cup.cy[pc];
+    if (!cy || (cy.to | 0) > (cup.s | 0)) continue;
+    let w = cy.to | 0, closedAt = 0;
+    while (w <= (cup.s | 0)) { const v = cup.w[w]; if (v && v.h && v.h[pc - 1]) { closedAt = w; break; } cy.from = (cy.from || []).concat([w]); w = cupNextWeek(w); }
+    if (closedAt) { (cup.cc = cup.cc || []).push({ pc: Number(pc), to: closedAt, from: cy.from || [], x: cy.x || [], next: 0 }); delete cup.cy[pc]; out.push('size ' + pc + ' carry closed at week ' + closedAt + ' (settled by an older job)'); }
+    else { cy.to = cupNextWeek(cup.s); cy.next = 0; out.push('size ' + pc + ' carry moved on to week ' + cy.to + ' (weeks settled by an older job)'); }
   }
   return out;
 }
@@ -11106,7 +11391,12 @@ function cupScrub(cup) {
     if (!v || typeof v !== 'object') continue;
     for (const pc of Object.keys(v.pod || {})) for (const e of (v.pod[pc] || [])) if (Array.isArray(e) && Array.isArray(e[2])) e[2] = e[2].map(conv);
     if (Array.isArray(v.rv)) v.rv = v.rv.map(conv);
+    for (const pc of Object.keys(v.p4 || {})) for (const e of (v.p4[pc] || [])) if (Array.isArray(e) && Array.isArray(e[2])) e[2] = e[2].map(conv);   // O1242
+    if (Array.isArray(v.r4)) v.r4 = v.r4.map(conv);
+    if (Array.isArray(v.rh)) for (const e of v.rh) if (Array.isArray(e)) e[2] = conv(e[2]);   // review C
   }
+  for (const c of [].concat(Object.values(cup.cy || {}), cup.cc || [])) for (const f of ['x', 'g']) if (c && Array.isArray(c[f])) for (const e of c[f]) if (Array.isArray(e)) e[0] = conv(e[0]);   // O1242
+  for (const f of ['hall', 'hallw', 'hallh', 'hallx', 'hallf']) if (cup[f] && typeof cup[f] === 'object') { const o = {}; for (const k of Object.keys(cup[f])) o[conv(k)] = cup[f][k]; cup[f] = o; }
   for (const f of ['ok', 'gone', 'del']) if (cup.hw && cup.hw[f] && typeof cup.hw[f] === 'object') {   // O1242 F3: gone / del keyed like ok
     const o = {};
     for (const k of Object.keys(cup.hw[f])) o[conv(k)] = cup.hw[f][k];
@@ -11119,7 +11409,9 @@ function cupScrub(cup) {
 function cupPidVerdict(v) {
   const pod = {};
   for (const pc of Object.keys((v && v.pod) || {})) pod[pc] = v.pod[pc].map(([place, score, sids]) => [place, score, (sids || []).map((s) => pid(String(s)))]);
-  return Object.assign({}, v, { pod });
+  const out = Object.assign({}, v, { pod });
+  if (v && v.p4) { const p4 = {}; for (const pc of Object.keys(v.p4)) p4[pc] = v.p4[pc].map(([place, score, sids]) => [place, score, (sids || []).map((x) => pid(String(x)))]); out.p4 = p4; }   // O1242
+  return out;
 }
 function loadSolo() { try { const st = JSON.parse(fs.readFileSync(SOLO_FILE, 'utf8')) || {}; st.runs = st.runs || {}; st.wait = st.wait || {}; st.ms = st.ms || {}; st.held = st.held || {}; st.hist = st.hist || {}; return st; } catch (e) { return { runs: {}, wait: {}, ms: {}, held: {}, hist: {} }; } }
 // cloud audit Q327 (R2-A3-01): a run's chain memory went 45 days after its last settled segment, saves included -- but a casual or
@@ -13795,7 +14087,7 @@ async function main() {
       [ENDLESS_LB_CLASSIC_SOLO, true], [SAVE_BOX_LB_CLASSIC, false], [ENDLESS_LB_CLASSIC_DUO, true], [SAVE_BOX_LB_CLASSIC_DUO, false], [ENDLESS_LB_CLASSIC_TRIO, true], [SAVE_BOX_LB_CLASSIC_TRIO, false], [ENDLESS_LB_CLASSIC_QUAD, true], [SAVE_BOX_LB_CLASSIC_QUAD, false],   // O216/N3 classic surface (lifetime ladders + guard-row save boxes)
       [ENDLESS_RATING_LB, true], [ENDLESS_TIERCUT_LB, true],   // O825: the one points board (the four per-family boards are no longer provisioned)
       [ENDLESS_LB_OVERALL, true], [ENDLESS_LB_CLASSIC_OVERALL, true],   // O103 rating ladders (season 0 = base name; twins via resolveSeasonBoard) + tier-cut carrier (trusted, cron-only)
-      [ENDLESS_CUP_LB, true], [ENDLESS_CUP_HONOR_LB, true]]) {   // O180 Gold Rush Cup carrier + honor board (trusted, cron-only; the weekly boards are created at their week's first write)
+      [ENDLESS_CUP_LB, true], [ENDLESS_CUP_HONOR_LB, true], [ENDLESS_CUP_HALL_LB, true]]) {   // O180 Gold Rush Cup carrier + honor board (trusted, cron-only; the weekly boards are created at their week's first write)
       if (names0.indexOf(nm) >= 0) continue;
       const id0 = await findOrCreateBoard(nm, trusted);
       if (id0) console.log('solo boards: provisioned ' + nm + (trusted ? ' (trusted)' : ' (client-writable)'));
@@ -14372,6 +14664,18 @@ async function main() {
     if (!PT_MODE && cupEdition(week) >= 1) for (const b of [ENDLESS_COMP_LB, ENDLESS_COMP_LB_DUO, ENDLESS_COMP_LB_TRIO, ENDLESS_COMP_LB_QUAD]) out.add(cupWeekBoardName(b, week));
     return out;
   };
+  // a waiting write whose board is no longer one this job writes (listed = still named this run but missing from the board list):
+  //   dropped, warned. O1242 (coordinator 2026-12-08): on a Gold Rush Cup week board that means its week ended with the write still
+  //   waiting (a read failure in the week's last runs) -- that weekly best never reached the board its week was settled from. Said
+  //   apart (the warning's tail, RUN.cupWeekDrop in the run summary) for the weekly look; a follow-up of O1242 decides on closing it.
+  const ebDropGone = (k, name, was, listed) => {
+    RUN.ebDropped = (RUN.ebDropped | 0) + 1;
+    const cw = /_w(\d{6})$/.exec(name), cupW = !listed && !!cw && CUP_FAMS.some(([, b]) => name === cupWeekBoardName(b, cw[1] | 0));
+    if (cupW) RUN.cupWeekDrop = (RUN.cupWeekDrop | 0) + 1;
+    ghWarn('endless best write of ' + k.slice(0, 8) + ' on ' + name + ' dropped: no longer a board this job writes (value ' + (was && was.v) + ', ' + ((was && was.n) | 0) + ' tries, Q319)'
+      + (cupW ? ' -- a Gold Rush Cup week ended with it waiting: that weekly best is LOST (not on the board the week was settled from; O1242 follow-up)' : ''));
+    ebDrop(k, name);
+  };
   const ebDrop = (k, name) => {
     const e = lpBacklog[k];
     if (!e || !e.ew || typeof e.ew !== 'object') return;
@@ -14528,12 +14832,33 @@ async function main() {
     if (!APPLY_MMR) return;
     const list = (lr.json && lr.json.response && lr.json.response.leaderboards) || [];
     const idOf = (nm) => { const x = list.find((y) => String(y.name || y.Name) === nm); return x ? (x.id || x.ID) : null; };
-    const names = ebNamesNow(cupWeekId(seasonNowMs()));
+    const wkNow = cupWeekId(seasonNowMs()), names = ebNamesNow(wkNow);
+    // O1242 (2026-12-08): a waiting write on this week's cup board of a family an open carry chain flows into is weighed against his
+    //   carried rows too (the source boards, his convicted runs left out), as the settle path lays them over its read: the write is
+    //   ForceUpdate and must never go below a carried row (the copy onto this week's board may not be done, or not readable yet).
+    //   null = no chain / nothing carried of his; a source read that fails throws (the write waits).
+    let cupS = null;
+    const carriedOf = async (name, sid) => {
+      const fam = CUP_FAMS.find(([, base]) => cupWeekBoardName(base, wkNow) === name);
+      if (!fam || PT_MODE || cupEdition(wkNow) < 1) return null;
+      if (!cupS) cupS = loadSolo().cup || {};
+      const cy = cupS.cf != null ? (cupS.cy || {})[fam[0]] : null;
+      if (!cy || (cy.to | 0) !== (wkNow | 0)) return null;
+      const lists = [];
+      for (const fw of cy.from || []) {
+        const id = ((cupS.wb || {})[fw] || {})[fam[0]] || idOf(cupWeekBoardName(fam[1], fw));
+        if (!id) continue;
+        const e = await readUserEntry(id, sid, 'endless best retry: week ' + fw + ' (carried into this week)');
+        if (e) lists.push([{ sid: String(sid), score: e.score | 0 }]);
+      }
+      const m = cupMergeRows(lists, cy.x);
+      return m.length ? m[0].score | 0 : null;
+    };
     for (const k of Object.keys(lpBacklog)) {
       const ew = lpBacklog[k] && lpBacklog[k].ew;
       if (!ew || typeof ew !== 'object') continue;
       for (const name of Object.keys(ew)) {
-        if (!names.has(name)) { RUN.ebDropped = (RUN.ebDropped | 0) + 1; ghWarn('endless best write of ' + k.slice(0, 8) + ' on ' + name + ' dropped: no longer a board this job writes (value ' + ew[name].v + ', ' + (ew[name].n | 0) + ' tries, Q319)'); ebDrop(k, name); continue; }
+        if (!names.has(name)) { ebDropGone(k, name, ew[name], false); continue; }
         const sid = sidByPid.get(k), bid = idOf(name);
         if (!sid || !bid) continue;
         if (goneHeld(sid, 'ew|' + name)) continue;   // O775: answered 27 less than a day ago (no row read either)
@@ -14541,6 +14866,11 @@ async function main() {
         let row = null;
         try { const e = await readUserEntry(bid, sid, 'endless best retry'); row = ladderRowScore(name, e); }   // O569: classic rows repacked
         catch (e) { ghWarn('endless best retry of ' + plog(sid) + ' on ' + name + ': row read failed (' + (e && e.message) + ') -- waits (Q319)'); continue; }
+        try {   // O1242: on a cup week board a chain carries rows into, his carried row counts as on it (the verdict's view)
+          const c = await carriedOf(name, sid);
+          if (c != null && (row == null || c > row)) { console.log('  endless best retry of ' + plog(sid) + ' on ' + name + ': his carried row ' + c + ' over the row ' + (row == null ? '(none)' : row) + ' (O1242)'); row = c; }
+        } catch (e) { ghWarn('endless best retry of ' + plog(sid) + ' on ' + name + ': row read failed on its carry source (' + (e && e.message) + ') -- waits (Q319, O1242)'); continue; }
+        { const l = ebLastOf(sid, name); if (l && (row == null || row < (l.v | 0))) { console.log('  endless best retry of ' + plog(sid) + ' on ' + name + ': a read behind this job\'s own write (' + (row == null ? '(none)' : row) + ') -- ' + (l.v | 0) + ' kept (O1224)'); row = l.v | 0; } }   // a waiting value may be lower than what landed (O1242: the week board was not read when it settled)
         if (row != null && row >= (was.v | 0)) { aheadGone('ew|' + k + '|' + name, was, '  endless best write of ' + plog(sid) + ' on ' + name + ' laid ahead by a run that ended before its outcome was known: found on the board'); RUN.ebDone = (RUN.ebDone | 0) + 1; console.log('  endless best write of ' + plog(sid) + ' on ' + name + ' found on the board: row ' + row + ' (Q319)'); ebDrop(k, name); continue; }
         const w = ebEntry(k, name, was);
         let landed = false;
@@ -15803,7 +16133,15 @@ async function main() {
     if (cupScrub(cup)) { dirty = true; console.log('cup: raw steamIDs in the chain memory replaced by pids (Q392)'); }
     const sidOfP = {};   // Q392: pid -> steamID of the winners, memory only (this run's settle rows, the honor board, a week's boards)
     if (cup.s == null) { cup.s = cupWeekBack(week, 2); dirty = true; }   // first run: the week before this one is settled next
+    for (const m of cupCatchUp(cup, week)) { dirty = true; console.log('cup: ' + m + ' (O1242)'); }   // O1242: the carry rule's week (cup.cf) + the edition count
     const bans = await banSetOnce();   // Q338: fully banned accounts (null = not read), for the settle and the honor upkeep below
+    // one family's rows on a week's board (null = no board: no row was written that week)
+    const weekRows = async (wk, pc, base, why) => {
+      const bid = ((cup.wb || {})[wk] || {})[pc] || byName0(cupWeekBoardName(base, wk));
+      if (!bid) return null;
+      const br = await readBoardAll(bid, 'cup week ' + wk + ' size ' + pc + (why ? ' (' + why + ')' : ''));
+      return br.ents.map((e) => ({ sid: String(e.steamID), score: e.score | 0, det: decodeDetails(e.detailData) }));
+    };
     while (cup.s < prev) {
       const wk = cupNextWeek(cup.s);
       let v = { n: [0, 0, 0, 0], h: [0, 0, 0, 0], pod: {} };
@@ -15812,6 +16150,7 @@ async function main() {
         console.log('cup: week ' + wk + ' ended less than ' + Math.round(CUP_SETTLE_LAG_MS / 60000) + ' min ago -- settled once its boards have stood still that long (O1224)');
         break;
       }
+      const own = {}, carried = {};   // O1242: per family, this week's own rows / the rows an open chain carried into it
       if (cupEdition(wk) >= 1) {
         // Q338: a settle without the ban board would hand a banned player a place for good; it waits (the next run reads again) up to
         //   CUP_BAN_WAIT_MS past the week's end, then goes ahead without (as before Q338) so a lost board never holds every winner back
@@ -15822,19 +16161,91 @@ async function main() {
         const rowsByPc = {};
         try {
           for (const [pc, base] of CUP_FAMS) {
-            const bid = ((cup.wb || {})[wk] || {})[pc] || byName0(cupWeekBoardName(base, wk));
-            if (!bid) continue;   // no row was written that week
-            const br = await readBoardAll(bid, 'cup week ' + wk + ' size ' + pc);
-            rowsByPc[pc] = br.ents.map((e) => ({ sid: String(e.steamID), score: e.score | 0, det: decodeDetails(e.detailData) }));
+            const rows = await weekRows(wk, pc, base);
+            if (rows) rowsByPc[pc] = own[pc] = rows;   // (no board = no row was written that week)
+          }
+          // O1242: an open chain into this week -- the carried rows count here as if this week's board held them (best per account)
+          if (cup.cf != null && wk >= cup.cf) for (const [pc, base] of CUP_FAMS) {
+            const cy = (cup.cy || {})[pc];
+            if (!cy || (cy.to | 0) !== (wk | 0)) continue;
+            const lists = [];
+            for (const fw of cy.from || []) { const rows = await weekRows(fw, pc, base, 'carried into ' + wk); if (rows) lists.push(rows); }
+            carried[pc] = cupMergeRows(lists, cy.x);
+            rowsByPc[pc] = cupMergeRows([own[pc] || [], carried[pc]], cy.x);
           }
         } catch (e) { ghWarn('cup: week ' + wk + ' read failed (' + (e && e.message) + ') -- settled next run'); break; }
         for (const rows of Object.values(rowsByPc)) for (const r of rows) sidOfP[pid(r.sid)] = r.sid;
-        v = cupPidVerdict(cupVerdict(rowsByPc, { solo: CUP.THR_SOLO, team: CUP.THR_TEAM, podium: CUP.PODIUM }, bans));   // Q392: stored with pids
+        v = cupPidVerdict(cupVerdict(rowsByPc, cupThrFor(wk), bans, wk >= CUP.V2_FROM ? CUP.TITLE_PLACES : 0));   // Q392: stored with pids; O1242: thresholds by week, a 4th place from V2_FROM
         if (bans && bans.size) { const nb = Object.values(rowsByPc).reduce((a, rows) => a + rows.filter((r) => bans.has(r.sid)).length, 0); if (nb) console.log('cup: week ' + wk + ': ' + nb + ' row(s) of fully banned accounts left off the podium'); }
+      }
+      // O1242: from CARRY_FROM a week counts as an edition only when a family awarded, and a family short of its threshold carries on
+      const carryLog = [];
+      if (cup.cf != null && wk >= cup.cf && cupEdition(wk) >= 1) {
+        if (cup.ed == null) cup.ed = cupEdition(cup.cf) - 1;   // (cupCatchUp started it; a defensive start)
+        v.ed = v.h.some(Boolean) ? ++cup.ed : 0;
+        for (let pc = 1; pc <= 4; pc++) {
+          const step = cupChainStep((cup.cy || {})[pc], wk, !!v.h[pc - 1], own[pc] || null, carried[pc] || null);
+          if (step.closed) { (cup.cc = cup.cc || []).push(Object.assign({ pc }, step.closed)); carryLog.push('size ' + pc + ' held with the rows of week(s) ' + step.closed.from.join('+')); }
+          if (step.open) {
+            (cup.cy = cup.cy || {})[pc] = step.open;
+            carryLog.push('size ' + pc + ' short: rows carried into ' + step.open.to + ' (from ' + step.open.from.join('+') + ')');
+            if (step.open.from.length > CUP.CARRY_WARN) ghWarn('cup carry: size ' + pc + ' chain names ' + step.open.from.length + ' weeks -- its copies keep failing');
+          } else if (cup.cy && cup.cy[pc]) delete cup.cy[pc];
+        }
+        if (cup.cy && !Object.keys(cup.cy).length) delete cup.cy;
       }
       cup.w[wk] = v; cup.s = wk; dirty = true;
       RUN.cup = String(wk);
-      console.log('cup: settled week ' + wk + ' (edition ' + cupEdition(wk) + '): entrants ' + v.n.join('/') + ', held ' + v.h.join('') + Object.keys(v.pod).map((pc) => ' | size ' + pc + ' ' + v.pod[pc].map((e) => '#' + e[0] + ' ' + e[2].map((p) => String(p).slice(0, 8)).join('+')).join(' ')).join(''));
+      const nTitles = cupHallAdd(cup, wk);   // O1242: from V2_FROM, this week's titles (none for an earlier week: user 12-07 Q4, "no backfill")
+      console.log('cup: settled week ' + wk + ' (edition ' + (cupEditionOfWeek(cup, wk) || 'none') + '): entrants ' + v.n.join('/') + ', held ' + v.h.join('') + Object.keys(v.pod).map((pc) => ' | size ' + pc + ' ' + v.pod[pc].map((e) => '#' + e[0] + ' ' + e[2].map((p) => String(p).slice(0, 8)).join('+')).join(' ') + ((v.p4 && v.p4[pc]) || []).map((e) => ' #' + e[0] + ' ' + e[2].map((p) => String(p).slice(0, 8)).join('+')).join('')).join('') + (nTitles ? ' | ' + nTitles + ' title(s)' : '') + (carryLog.length ? ' | ' + carryLog.join(' | ') : ''));
+    }
+    // O1242: the carried rows copied onto their week's board (KeepBest, details as they are). The verdict never depends on the copies
+    //   (cupMergeRows reads the source boards), they make the board players see -- and the edition, once held -- hold the carried rows.
+    if (cup.cy || cup.cc) {
+      const nowC = Date.now();
+      const jobs = Object.keys(cup.cy || {}).map((pc) => ({ pc: Number(pc), c: cup.cy[pc], open: true })).concat((cup.cc || []).map((c) => ({ pc: c.pc | 0, c, open: false })));
+      for (const job of jobs) {
+        const { pc, c } = job, fam = CUP_FAMS.find((f) => f[0] === pc), base = fam ? fam[1] : null;
+        if (!base || Number(c.next || 0) > nowC) continue;
+        if (!job.open && cupWeekStart(c.to) < cupWeekStart(week) - CUP.KEEP_WEEKS * CUP_WEEK_MS) { cup.cc = cup.cc.filter((y) => y !== c); dirty = true; ghWarn('cup carry: size ' + pc + ' copies into week ' + c.to + ' given up (older than ' + CUP.KEEP_WEEKS + ' weeks)'); continue; }
+        try {
+          const lists = [];
+          for (const fw of c.from || []) { const rows = await weekRows(fw, pc, base, 'carry source'); if (rows) lists.push(rows); }
+          const src = cupMergeRows(lists, c.x);
+          for (const r of src) sidOfP[pid(r.sid)] = r.sid;
+          const tgtName = cupWeekBoardName(base, c.to);
+          let tid = ((cup.wb || {})[c.to] || {})[pc] || byName0(tgtName);
+          const tgt = tid ? ((await weekRows(c.to, pc, base, 'carry target')) || []) : [];
+          const need = cupCarryNeed(src, tgt, c.g);
+          let okN = 0;
+          if (need.length && APPLY_MMR) {
+            // the target resolved by name right before the copies (find-or-create: the id of the board of that name, created if
+            //   missing): the id remembered in cup.wb may be one the board listing does not show yet (a fresh board), and a write to an
+            //   id this run cannot name is refused by the sandbox fence (local runs; found on the real test boards 12-07)
+            const had = tid;
+            try { tid = (await findOrCreateBoard(tgtName, true)) || tid; } catch (e) { /* keep the remembered id */ }
+            if (tid && String(tid) !== String(had)) { cup.wb = cup.wb || {}; (cup.wb[c.to] = cup.wb[c.to] || {})[pc] = tid; console.log((had ? 'weekly board id refreshed: ' : 'weekly board created: ') + tgtName + ' id=' + tid + ' (cup carry)'); }
+            if (!tid) ghWarn('cup carry: ' + tgtName + ' unresolved -- ' + need.length + ' row(s) copied next run');
+            else for (const r of need) {
+              const res = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: tid, steamid: r.sid, score: r.score, scoremethod: 'KeepBest', format: 'json' }, r.det || []);
+              const okR = res.ok && !(res.json && res.json.result && res.json.result.result && res.json.result.result !== 1);
+              if (okR) okN++;
+              else if (res27(res)) {   // the account no longer owns the app: this row cannot be copied -- never owed again (c.g), logged once
+                const k = pid(String(r.sid));
+                if (!(c.g || []).some((e) => e[0] === k && (e[1] | 0) === (r.score | 0))) { (c.g = c.g || []).push([k, r.score | 0]); console.log('cup carry: ' + plog(r.sid) + ' answered result 27 (no longer owns the app) -- his carried row is not copied (' + tgtName + ')'); }
+                okN++;
+              } else ghWarn('cup carry write failed ' + plog(r.sid) + ' (' + tgtName + '): HTTP ' + res.status);
+            }
+          }
+          const done = !need.length || (APPLY_MMR && okN === need.length);
+          RUN.cupCarry = (RUN.cupCarry | 0) + okN;
+          if (need.length || !job.open) console.log('cup carry: size ' + pc + ' weeks ' + (c.from || []).join('+') + ' -> ' + c.to + (job.open ? '' : ' (held)') + ': ' + src.length + ' row(s) carried, ' + need.length + ' owed, ' + okN + ' copied');
+          if (done && !job.open) cup.cc = cup.cc.filter((y) => y !== c);
+          else c.next = done ? nowC + CUP_CARRY_RECHECK_MS : 0;
+          dirty = true;
+        } catch (e) { ghWarn('cup carry: size ' + pc + ' into week ' + c.to + ' read failed (' + (e && e.message) + ') -- next run'); }
+      }
+      if (cup.cc && !cup.cc.length) delete cup.cc;
     }
     if (pruneCup(cup, week)) dirty = true;
     // honor board: the latest settled week's winners (minus revoked marks); older rows deleted
@@ -15889,6 +16300,136 @@ async function main() {
         }
       } catch (e) { ghWarn('cup: honor board read failed (' + (e && e.message) + ') -- nothing written or deleted this run'); }
     }
+    // O1242: the permanent record board (endless_cup_hall), made from the chain memory (cupHallPlan). Not while the ban board is unread
+    //   or read short: a row written for a banned account during his ban would leave hallw describing it, and the unban restore puts
+    //   back the row the sanctions job moved -- its titles revoked meanwhile would never leave it. A banned account's record waits.
+    //   The wait is capped like the settle's (CUP_BAN_WAIT_MS from the first run that could not read it, cup.hbu): a board that stays
+    //   unreadable must not hold every honest winner's titles back (architecture rule 10); past the cap the rows go out with the
+    //   accounts known banned (a short read) still left out. Every waiting run warns (run summary: cupHallWait).
+    // review B (2026-12-08): (1) an unban event clears the ban row first and puts the moved row back after (sanctions.js enactUnban /
+    //   restoreRows: source written, then the shadow row deleted) -- a pid with a row on the shadow board <record>_banned is still owed,
+    //   and the shadow board is read with the ban board (unread = the same capped wait). (2) the record board is read back and checked
+    //   against the memory (cupHallVerify; only ever completing a row, never washing one, never into the memory) every
+    //   CUP_HALL_CHECK_MS, CUP_HALL_RECHECK_MS after a write, and before every write or delete (must-fix A below).
+    // must-fix A (coordinator 2026-12-08, from the review of 6633cce6b..4d181aa0e): no record row is written or deleted unchecked.
+    //   Before, only an account's first write was checked and a row the check left alone was left alone for that run only: the next
+    //   run (the check not due) wrote the memory's row and washed the title the memory did not know off the board for good (a memory
+    //   behind the board has happened here: the 12-05 takeover's state rolled back, O1220's lagging copies). Now (1) every run with a
+    //   record write or delete reads the record board in full and runs the check first -- a failed or short read holds them all
+    //   (RUN.cupHallHeld) -- and (2) a row the check leaves alone stays alone: cup.hallf[pid] = when it was first left alone, its
+    //   writes skipped (a read copy behind the board can no longer let one through) until a later complete check examines the row and
+    //   finds it fine. Frozen rows are counted in every run's summary (RUN.cupHallFrozen); README says how to clear one. A run whose
+    //   only pending record ops are frozen reads nothing (the check every CUP_HALL_CHECK_MS still looks at them).
+    const nowH = Date.now();
+    const hallDue = cup.hrn == null || nowH >= Number(cup.hrn);
+    const hallHas = !!(cup.hall && Object.keys(cup.hall).length), hallBoard0 = byName0(ENDLESS_CUP_HALL_LB);
+    const banP0 = new Set(Array.from(bans || [], (x) => pid(String(x))));
+    const frozenOf = (p) => !!(cup.hallf && cup.hallf[p]);
+    const plan0 = hallHas ? cupHallPlan(cup, banP0) : { ops: [], owed: [] };
+    const ops0 = plan0.ops.filter((o) => !frozenOf(o.pid));
+    RUN.cupHallFrozen = Object.keys(cup.hallf || {}).length;
+    if (bans && banSetFull && cup.hbu != null && !ops0.length && !hallDue) { delete cup.hbu; dirty = true; }
+    if (plan0.owed.length) console.log('cup hall: ' + plan0.owed.length + ' record(s) of fully banned accounts wait (written once unbanned)');
+    if (ops0.length < plan0.ops.length) console.log('cup hall: ' + (plan0.ops.length - ops0.length) + ' record write(s) of rows a check left alone wait (until a check finds the row fine)');
+    if (ops0.length || (hallDue && (hallHas || hallBoard0))) {
+      const shadowP = new Set();
+      let shadowOk = true;
+      const shId = byName0(ENDLESS_CUP_HALL_LB + CUP_SHADOW_SUFFIX);   // look up only: no shadow board = nobody's row was ever moved
+      if (shId) {
+        try { const brS = await readBoardAll(shId, 'cup record shadow board'); if (brS.complete === false) shadowOk = false; for (const e of brS.ents) shadowP.add(pid(String(e.steamID))); }
+        catch (e) { shadowOk = false; ghWarn('cup hall: shadow board read failed (' + (e && e.message) + ')'); }
+      }
+      const banFull = !!(bans && banSetFull) && shadowOk;
+      if (banFull && cup.hbu != null) { delete cup.hbu; dirty = true; }
+      if (!banFull && cup.hbu == null) { cup.hbu = nowH; dirty = true; }
+      const banWait = !banFull && nowH - Number(cup.hbu) < CUP_BAN_WAIT_MS;
+      if (banWait) { RUN.cupHallWait = 'ban board unread'; ghWarn('cup hall: ban board not read in full -- record rows wait (up to ' + (CUP_BAN_WAIT_MS / 3600000) + ' h from ' + new Date(Number(cup.hbu)).toISOString() + ')'); }
+      else {
+        if (!banFull) { RUN.cupHallWait = 'written without the ban board'; ghWarn('cup hall: ban board still not read in full ' + (CUP_BAN_WAIT_MS / 3600000) + ' h on -- record rows written with only the accounts known banned left out'); }
+        let hallId = hallBoard0;
+        if (!hallId && hallHas) { try { hallId = await findOrCreateBoard(ENDLESS_CUP_HALL_LB, true); } catch (e) { hallId = null; } }
+        if (!hallId) { if (hallHas) ghWarn('cup: record board ' + ENDLESS_CUP_HALL_LB + ' unresolved -- titles not written this run'); }
+        else {
+          const banP = new Set([...banP0, ...shadowP]);   // on the shadow board = the row not put back yet: owed like a ban
+          if (shadowP.size) { const owedS = [...shadowP].filter((p) => !banP0.has(p) && cup.hall && cup.hall[p]); if (owedS.length) console.log('cup hall: ' + owedS.length + ' record(s) still on the shadow board (an unban not finished) wait'); }
+          // a record Steam answered result 27 for (the account no longer owns the app) or whose steamID nobody this run could name is
+          //   tried once a day (cup.hallh = when it was held; O775's rhythm, GONE_RETRY_MS), not on every run for good
+          const nowHh = nowH, hh = cup.hallh || {};
+          const heldOf = (p) => { const t = Number(hh[p]); return t > 0 && nowHh >= t && nowHh - t < GONE_RETRY_MS; };
+          const planOf = () => { const x = cupHallPlan(cup, banP); const held = x.ops.filter((o) => heldOf(o.pid)); if (held.length) x.ops = x.ops.filter((o) => held.indexOf(o) < 0); x.held = held.length; x.ops = x.ops.filter((o) => !frozenOf(o.pid)); return x; };
+          let hp = planOf();
+          if (hp.held) console.log('cup hall: ' + hp.held + ' record(s) held for a day (result 27 / no steamID) -- tried again later');
+          // which pending ops need the check first: every write and delete (must-fix A; before, only an account's first write)
+          const checked = () => true;
+          // the record board read: for the check (due, or before a write / delete); it also names the steamIDs (Q392: the memory holds pids)
+          let rowsH = null, completeH = false;
+          if (hallDue || hp.ops.some(checked)) {
+            try {
+              const brH = await readBoardAll(hallId, 'cup record board');
+              completeH = brH.complete !== false; rowsH = {};
+              for (const e of brH.ents) { const p = pid(String(e.steamID)); sidOfP[p] = String(e.steamID); rowsH[p] = { score: e.score | 0, det: decodeDetails(e.detailData) }; }
+            } catch (e) { ghWarn('cup hall: record board read failed (' + (e && e.message) + ') -- not checked this run'); }
+          }
+          if (rowsH && completeH) {
+            const skip = new Set([...banP].concat(Object.keys(hh).filter(heldOf)));
+            const ver = cupHallVerify(cup, rowsH, { complete: completeH, skip, noMissing: !banFull });
+            if (ver.warn.length) ghWarn('cup hall check: ' + ver.warn.slice(0, 5).join('; ') + (ver.warn.length > 5 ? '; ... ' + (ver.warn.length - 5) + ' more' : ''));
+            // a row left alone stays alone: cup.hallf[pid] = [when first left alone, when first read fine since (0 = not yet)], its
+            //   writes skipped until two complete checks at least CUP_HALL_RECHECK_MS apart found it fine -- one read may come from a copy
+            //   behind the board (seen on Steam 2026-12-08) and show the row without the title. Not the rows this check skipped (banned,
+            //   on the shadow board, held a day). Left alone again = the earlier fine read forgotten.
+            for (const p of ver.freeze) if (!frozenOf(p) || cup.hallf[p][1] > 0) { (cup.hallf = cup.hallf || {})[p] = [frozenOf(p) ? Number(cup.hallf[p][0]) || nowH : nowH, 0]; dirty = true; }
+            const fzNow = new Set(ver.freeze), lifted = [];
+            for (const p of Object.keys(cup.hallf || {})) {
+              if (fzNow.has(p) || skip.has(p)) continue;
+              const f = [].concat(cup.hallf[p]);
+              const fineTwice = f[1] > 0 && nowH - f[1] >= CUP_HALL_RECHECK_MS;
+              if (fineTwice) { delete cup.hallf[p]; lifted.push(p); dirty = true; }
+              else if (!(f[1] > 0)) { cup.hallf[p] = [Number(f[0]) || nowH, nowH]; dirty = true; }
+            }
+            if (cup.hallf && !Object.keys(cup.hallf).length) delete cup.hallf;
+            if (lifted.length) console.log('cup hall check: ' + lifted.length + ' row(s) left alone before now read fine -- written from the memory again [' + lifted.map((p) => String(p).slice(0, 8)).join(' ') + ']');
+            for (const p of ver.rewrite) if (cup.hallw && cup.hallw[p]) { delete cup.hallw[p]; dirty = true; }
+            hp = planOf();   // the plan again: rows to complete in, lifted rows in, rows left alone out
+            for (const p of ver.del) if (!frozenOf(p) && !hp.ops.some((o) => o.pid === p)) hp.ops.push({ pid: p, op: 'del' });   // (a frozen row is not deleted on one fine read either)
+            if (hallDue) { cup.hrn = nowH + CUP_HALL_CHECK_MS; dirty = true; }
+            RUN.cupHallCheck = ver.rewrite.length + ' rewritten / ' + ver.del.length + ' deleted / ' + ver.freeze.length + ' left alone';
+            if (ver.rewrite.length || ver.del.length) console.log('cup hall check: ' + ver.rewrite.length + ' row(s) completed from the memory, ' + ver.del.length + ' revoked row(s) deleted [' + ver.rewrite.concat(ver.del).map((p) => String(p).slice(0, 8)).join(' ') + ']');
+          } else {
+            if (rowsH) ghWarn('cup hall check: record board read short -- not checked this run');
+            const hold = hp.ops.filter(checked);
+            if (hold.length) { hp.ops = hp.ops.filter((o) => !checked(o)); RUN.cupHallHeld = hold.length; ghWarn('cup hall: record board not read in full -- ' + hold.length + ' record write(s) / delete(s) wait for the next run (none goes unchecked)'); }
+          }
+          RUN.cupHallFrozen = Object.keys(cup.hallf || {}).length;
+          // a write / delete needs the steamID: this run's rows, the record board's own rows, else the week board of the newest title
+          const readB = new Set();
+          for (const o of hp.ops) {
+            if (sidOfP[o.pid]) continue;
+            const last = ((cup.hall || {})[o.pid] || []).slice().sort((a, b) => (b[3] | 0) - (a[3] | 0))[0];
+            const fam = last ? CUP_FAMS.find((f) => f[0] === (last[1] | 0)) : null;
+            if (!fam || readB.has(last[3] + ':' + last[1])) continue;
+            readB.add(last[3] + ':' + last[1]);
+            try { for (const r of ((await weekRows(last[3] | 0, last[1] | 0, fam[1], 'record steamIDs')) || [])) sidOfP[pid(r.sid)] = r.sid; }
+            catch (e) { ghWarn('cup hall: week ' + last[3] + ' read failed (' + (e && e.message) + ')'); }
+          }
+          if (hp.ops.length) console.log('cup hall: ' + hp.ops.filter((o) => o.op === 'set').length + ' writes, ' + hp.ops.filter((o) => o.op === 'del').length + ' deletes [' + hp.ops.map((o) => String(o.pid).slice(0, 8) + (o.op === 'set' ? '=' + o.score : ' del')).join(' ') + ']');
+          if (APPLY_MMR) for (const o of hp.ops) {
+            const sid = sidOfP[o.pid];
+            if (!sid) { (cup.hallh = cup.hallh || {})[o.pid] = nowHh; dirty = true; ghWarn('cup hall: no steamID for ' + String(o.pid).slice(0, 8) + ' -- not written, tried again in a day'); continue; }
+            if (o.op === 'set') {
+              const r = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: hallId, steamid: sid, score: o.score, scoremethod: 'ForceUpdate', format: 'json' }, o.details);
+              const okH = r.ok && !(r.json && r.json.result && r.json.result.result && r.json.result.result !== 1);
+              if (okH) { (cup.hallw = cup.hallw || {})[o.pid] = o.hash; if (cup.hallh) delete cup.hallh[o.pid]; cup.hrn = Math.min(Number(cup.hrn) || Infinity, nowHh + CUP_HALL_RECHECK_MS); dirty = true; RUN.cupHallW = (RUN.cupHallW | 0) + 1; }
+              else if (res27(r)) { (cup.hallh = cup.hallh || {})[o.pid] = nowHh; dirty = true; console.log('cup hall: ' + plog(sid) + ' answered result 27 (no longer owns the app) -- his record is tried again in a day'); }
+              else ghWarn('cup hall write failed ' + plog(sid) + ': HTTP ' + r.status);
+            } else {
+              const r = await postForm('/ISteamLeaderboards/DeleteLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: hallId, steamid: sid, format: 'json' });
+              if (r.ok) { if (cup.hallw) delete cup.hallw[o.pid]; if (cup.hall) delete cup.hall[o.pid]; if (cup.hallh) delete cup.hallh[o.pid]; dirty = true; RUN.cupHallD = (RUN.cupHallD | 0) + 1; } else ghWarn('cup hall delete failed ' + plog(sid) + ': HTTP ' + r.status);
+            }
+          }
+        }
+      }
+    }
     // carrier: this week + thresholds + entrants + held editions + the last settled week; written only when it changes
     let cId = null;
     try { cId = byName0(ENDLESS_CUP_LB) || await findOrCreateBoard(ENDLESS_CUP_LB, true); } catch (e) { cId = null; }
@@ -15900,14 +16441,15 @@ async function main() {
       if (top) { publishedDet = decodeDetails(top.detailData); published = cupCarrierDecode(top.score | 0, publishedDet); carrierOnBoard = String(top.steamID); }
     } catch (e) { ghWarn('cup: carrier read failed (' + (e && e.message) + ') -- not published this run'); return dirty; }
     const n = [0, 1, 2, 3].map((i) => (counts && counts[i] != null ? counts[i] | 0 : (published && published.week === week ? published.n[i] | 0 : 0)));
-    const det = cupCarrierEncode({ week, thrSolo: CUP.THR_SOLO, thrTeam: CUP.THR_TEAM, podium: CUP.PODIUM, n, held: cupHeldMasks(cup, week), settled: cup.s });
+    const thrW = cupThrFor(week), edTail = (cup.cf != null && week >= cup.cf && cup.ed != null) ? cup.ed : null;   // O1242: this week's thresholds + the tail
+    const det = cupCarrierEncode({ week, thrSolo: thrW.solo, thrTeam: thrW.team, podium: CUP.PODIUM, n, held: cupHeldMasks(cup, week), settled: cup.s, ed: edTail, carryFrom: cup.cf });
     if (published && published.score === week && JSON.stringify((publishedDet || []).slice(0, det.length).map((x) => x | 0)) === JSON.stringify(det)) { RUN.cupCarrier = 'current'; return dirty; }
     let carrier = TIERCUT_CARRIER_SID || carrierOnBoard;
     if (!carrier) {   // the account carrying this app's version_gate row (ops-provisioned, read by every client)
       try { const vg = byName0('version_gate'); if (vg) { const br = await readBoardAll(vg, 'version gate board'); if (br.ents[0]) carrier = String(br.ents[0].steamID); } } catch (e) { carrier = null; }
     }
     if (!carrier) { console.log('cup: no carrier account (set TIERCUT_CARRIER_SID or provision version_gate) -- not published'); RUN.cupCarrier = 'no carrier'; return dirty; }
-    console.log('cup carrier: week ' + week + ' (edition ' + cupEdition(week) + ') entrants ' + n.join('/') + ' held ' + det.slice(9, 13).join('/') + ' settled ' + cup.s);
+    console.log('cup carrier: week ' + week + ' (edition ' + (edTail != null ? edTail + 1 : cupEdition(week)) + ') entrants ' + n.join('/') + ' held ' + det.slice(9, 13).join('/') + ' settled ' + cup.s + (edTail != null ? ' editions ' + edTail + ' carry from ' + cup.cf : ''));
     if (!APPLY_MMR) { console.log('cup: dry-run, carrier untouched'); return dirty; }
     const r = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: cId, steamid: carrier, score: week, scoremethod: 'ForceUpdate', format: 'json' }, det);
     const okC = r.ok && !(r.json && r.json.result && r.json.result.result && r.json.result.result !== 1);
@@ -17343,7 +17885,8 @@ async function main() {
   const changedCompQuadWeek = {};
   compFam.DUO.weekChanged = changedCompDuoWeek; compFam.TRIO.weekChanged = changedCompTrioWeek; compFam.QUAD.weekChanged = changedCompQuadWeek;
   for (const f of Object.values(compFam)) { f.weekBest = {}; f.weekTeam = {}; f.weekId = null; }
-  let cupWeekOk = false;   // this week's boards read (or known absent): weekly KeepBest may write; false = weekly rows skipped this run
+  let cupWeekOk = false;   // this week's boards read (or known absent): weekly writes may go out; false = this run's weekly rows wait (Q319, O1242)
+  let cupWeekTried = false;   // O1242: this run has weekly boards at all (EA app, edition 1 on); tried but not read -> the rows wait (Q319)
   const cupWeekNow = cupWeekId(seasonNowMs());
   // casual (co-op) endless ladder pair by seat count: 2 = the historical base board, 3 = trio, 4 = quad (client knife 3.7a).
   //   Every board-shaped dependency of a co-op settle (gate / chain memory / best map / write pool) picks this pair.
@@ -17467,7 +18010,9 @@ async function main() {
   //   deeper row with a shallower one); the lifetime / season settle is untouched.
   let compWeekId = null;
   const cupWeekPartial = new Set();   // families whose weekly board read stopped at the page cap: a player outside it is not written (unknown best)
+  const cupWeekNoCarry = new Set();   // O1242: families whose carry source boards could not be read this run: no week write for them (key as cupWeekPartial)
   if (!PT_MODE && cupEdition(cupWeekNow) >= 1) {   // no weekly board before edition 1 (the cup opens with the EA week)
+    cupWeekTried = true;
     try {
       const wb = ((soloState.cup || {}).wb || {})[cupWeekNow] || {};
       compWeekId = wb[1] || byNameLb(cupWeekBoardName(ENDLESS_COMP_LB, cupWeekNow)) || null;
@@ -17476,18 +18021,48 @@ async function main() {
         f.weekId = wb[pc] || byNameLb(cupWeekBoardName(f.name, cupWeekNow)) || null;
         if (f.weekId) { const br = await readBoardAll(f.weekId, 'weekly ' + f.low + ' comp board'); if (br.complete === false) cupWeekPartial.add(pc); for (const e of br.ents) { f.weekBest[e.steamID] = e.score | 0; f.weekTeam[e.steamID] = teamBlockSids(decodeDetails(e.detailData)); } }
       }
+      // O1242 (review question, 2026-12-08): an open carry chain into this week -- its carried rows are laid over the rows read, as if
+      //   this week's board held them (the higher one per account). The week writes below are ForceUpdate after this compare: without
+      //   it, a read behind the copies (KeepBest, maintainCup) plus a lower run of the player this week wrote his carried best down.
+      //   With it, nothing in this job ever writes a carried row lower, so a lagging read of the week board can only show it lower than
+      //   it is -- the chain then does not start over (cupChainStep), never the reverse. A source board unread = that family's weekly
+      //   rows skipped this run (like an unread week board; the other families write as usual).
+      {
+        const cupS = soloState.cup || {};
+        if (cupS.cf != null) for (const [pc, f] of [[1, null], [2, compFam.DUO], [3, compFam.TRIO], [4, compFam.QUAD]]) {
+          const cy = (cupS.cy || {})[pc];
+          if (!cy || (cy.to | 0) !== (cupWeekNow | 0)) continue;
+          const base = pc === 1 ? ENDLESS_COMP_LB : f.name, lists = [];
+          try {
+            for (const fw of cy.from || []) {
+              const id = ((cupS.wb || {})[fw] || {})[pc] || byNameLb(cupWeekBoardName(base, fw));
+              if (!id) continue;
+              const br = await readBoardAll(id, 'cup week ' + fw + ' size ' + pc + ' (carried into this week)');
+              lists.push(br.ents.map((e) => ({ sid: String(e.steamID), score: e.score | 0, det: decodeDetails(e.detailData) })));
+            }
+          } catch (e) { cupWeekNoCarry.add(pc === 1 ? 0 : pc); ghWarn('cup carry: size ' + pc + ' source board read failed (' + (e && e.message) + ') -- its weekly rows wait for the next run (Q319)'); continue; }
+          const best = f ? f.weekBest : compWeekBest;
+          let laid = 0;
+          for (const r of cupMergeRows(lists, cy.x)) if (best[r.sid] == null || (best[r.sid] | 0) < (r.score | 0)) { best[r.sid] = r.score | 0; if (f) f.weekTeam[r.sid] = teamBlockSids(r.det); laid++; }
+          if (laid) console.log('cup carry: ' + laid + ' carried row(s) of size ' + pc + ' laid over this week\'s board read (the week writes never go below them)');
+        }
+      }
       cupWeekOk = true;
-    } catch (e) { ghWarn('weekly comp boards: read failed (' + (e && e.message) + ') -- weekly rows skipped this run'); }
+    } catch (e) { ghWarn('weekly comp boards: read failed (' + (e && e.message) + ') -- weekly rows wait for the next run (Q319)'); }
   }
   // O180: KeepBest into this week's board of one family (solo: pool / best map of the solo ladder; team: the family record)
+  // O1242 (2026-12-08): a week board (or a carry source board) that could not be read no longer drops the row: it is kept in the pool
+  //   and the write phase hands it to the Q319 backlog unsent (ebAfterPool(name, pool, null)) -- the next run with the boards read lays
+  //   it over the row read (carried rows included) and writes it only where it is higher. (Before, a read failure lost that run's weekly
+  //   best for good: the player could miss a podium place for one failed read.)
   const cupWeekPut = (f, sid, packed, w) => {
-    if (!cupWeekOk || PT_MODE) return;
+    if (!cupWeekTried || PT_MODE) return;
     const best = f ? f.weekBest : compWeekBest, pool = f ? f.weekChanged : changedCompWeek;
     if (best[sid] != null && packed <= best[sid]) return;
     if (best[sid] == null && cupWeekPartial.has(f ? f.pc : 0)) { console.log('  weekly best (' + (f ? f.low : 'solo') + '): ' + plog(sid) + ' outside the read window -- skipped'); return; }
     best[sid] = packed; pool[sid] = w;
     if (f) f.weekTeam[sid] = w.team ? w.team.map(String) : null;
-    console.log('  weekly best (' + (f ? f.low : 'solo') + ', ' + cupWeekNow + '): ' + plog(sid) + ' -> board ' + packed);
+    console.log('  weekly best (' + (f ? f.low : 'solo') + ', ' + cupWeekNow + '): ' + plog(sid) + ' -> board ' + packed + (cupWeekOk && !cupWeekNoCarry.has(f ? f.pc : 0) ? '' : ' (waits: board not read this run)'));
   };
   // Q319: the endless best writes of earlier runs that failed (backlog ew) are laid over the rows read above before anything settles
   //   (ebLay: only where higher). The board list must name every best pool the write phase sends (test/endless-best-owed.js pins it).
@@ -17514,8 +18089,8 @@ async function main() {
       for (const f of Object.values(compFam)) ebAdd(seasonBoardName(f.name, seasonId), f.seasonId, f.seasonBest, f.seasonChanged, f.seasonComplete, f.seasonId);
     }
     if (!PT_MODE && cupEdition(cupWeekNow) >= 1) {   // this week's boards: usable once read (a board not created yet holds no row)
-      ebAdd(cupWeekBoardName(ENDLESS_COMP_LB, cupWeekNow), compWeekId, compWeekBest, changedCompWeek, !cupWeekPartial.has(0), cupWeekOk);
-      for (const f of Object.values(compFam)) ebAdd(cupWeekBoardName(f.name, cupWeekNow), f.weekId, f.weekBest, f.weekChanged, !cupWeekPartial.has(f.pc), cupWeekOk, f.weekTeam);
+      ebAdd(cupWeekBoardName(ENDLESS_COMP_LB, cupWeekNow), compWeekId, compWeekBest, changedCompWeek, !cupWeekPartial.has(0), cupWeekOk && !cupWeekNoCarry.has(0));
+      for (const f of Object.values(compFam)) ebAdd(cupWeekBoardName(f.name, cupWeekNow), f.weekId, f.weekBest, f.weekChanged, !cupWeekPartial.has(f.pc), cupWeekOk && !cupWeekNoCarry.has(f.pc), f.weekTeam);
     }
     const names = ebNamesNow(cupWeekNow), byName = new Map(ebBoards.map((d) => [d.name, d]));
     for (const nm of names) if (!byName.has(nm)) ghWarn('endless best board ' + nm + ' missing from the Q319 board list -- its waiting writes are dropped (fix the list)');
@@ -17525,7 +18100,7 @@ async function main() {
       if (!ew || typeof ew !== 'object') continue;
       for (const name of Object.keys(ew)) {
         const d = byName.get(name);
-        if (!names.has(name) || !d) { RUN.ebDropped = (RUN.ebDropped | 0) + 1; ghWarn('endless best write of ' + k.slice(0, 8) + ' on ' + name + ' dropped: no longer a board this job writes (value ' + ew[name].v + ', ' + (ew[name].n | 0) + ' tries, Q319)'); ebDrop(k, name); continue; }
+        if (!names.has(name) || !d) { ebDropGone(k, name, ew[name], names.has(name)); continue; }
         if (!d.ok) { console.log('  endless best write of ' + k.slice(0, 8) + ' on ' + name + ': board not read this run -- waits (Q319)'); continue; }
         const sid = ebSid(k);
         if (!sid) { console.log('  endless best write of ' + k.slice(0, 8) + ' on ' + name + ': player not named this run -- waits (Q319)'); continue; }
@@ -20157,8 +20732,14 @@ async function main() {
       if (!PT_MODE && famR && !couchCor) {   // (O606: a couch run never wrote a cup row)
         const sidsC = (cor.seats || []).map((seat) => (rosterC[seat] != null ? String(rosterC[seat]) : null)).filter(Boolean);
         const baseC = pcC === 1 ? ENDLESS_COMP_LB : famC.name;
-        for (let k = 1; k <= CUP.CHECK_BACK; k++) {
-          const wk = cupWeekBack(cupWeekNow, k);
+        // O1242: + every week of this family's carry chains (a carried row sits on its source boards and, once copied, on the target's);
+        //   the run is also left out of their merges and copies from now on (below: a lagging read could still show a deleted row)
+        const cupC = soloState.cup || {};
+        const chainsC = [].concat((cupC.cy || {})[pcC] ? [cupC.cy[pcC]] : [], (cupC.cc || []).filter((c) => (c.pc | 0) === pcC));
+        const weeksC = [];
+        for (let k = 1; k <= CUP.CHECK_BACK; k++) weeksC.push(cupWeekBack(cupWeekNow, k));
+        for (const c of chainsC) for (const w of (c.from || []).concat([c.to])) if ((w | 0) !== cupWeekNow && weeksC.indexOf(w | 0) < 0) weeksC.push(w | 0);   // (this week's row: the correction targets above)
+        for (const wk of weeksC) {
           const wbId = (((soloState.cup || {}).wb || {})[wk] || {})[pcC] || byNameLb(cupWeekBoardName(baseC, wk));
           if (!wbId) continue;
           for (const sidC of sidsC) {
@@ -20171,6 +20752,7 @@ async function main() {
             else ghWarn('seedcap correction ' + cor.id + ': delete week ' + wk + ' ' + plog(sidC) + ' HTTP ' + resW.status);
           }
         }
+        for (const c of chainsC) for (const sidC of sidsC) { const pX = pid(sidC); if (!(c.x || []).some((e) => e[0] === pX && (e[1] | 0) === (packedC | 0))) { (c.x = c.x || []).push([pX, packedC | 0]); console.log('  seedcap correction ' + cor.id + ': run left out of the size ' + pcC + ' carry into week ' + c.to + ' (O1242)'); } }
         for (const [wk, pidR] of cupRevoke(soloState.cup, pcC, packedC, sidsC)) console.log('  seedcap correction ' + cor.id + ': cup mark of week ' + wk + ' revoked for ' + String(pidR).slice(0, 8) + ' (not re-awarded)');
       }
       markApplied();
@@ -20585,6 +21167,7 @@ async function main() {
     if (!sids.length) continue;
     let bid = pc === 1 ? compWeekId : fam.weekId;
     const name = cupWeekBoardName(base, cupWeekNow);
+    if (!cupWeekOk || cupWeekNoCarry.has(pc === 1 ? 0 : pc)) { ghWarn('write weekly ' + name + ': ' + (cupWeekOk ? 'its carry source board' : 'this week\'s boards') + ' not read this run, ' + sids.length + ' row(s) wait for the next run (Q319, O1242)'); ebAfterPool(name, pool, null); continue; }
     if (!bid) { bid = await findOrCreateBoard(name, true); if (bid) console.log('weekly board created: ' + name + ' id=' + bid); }
     if (!bid) { ghWarn('write weekly ' + name + ': board unresolved, ' + sids.length + ' row(s) wait for the next run (Q319)'); ebAfterPool(name, pool, null); continue; }
     if (pc === 1) compWeekId = bid; else fam.weekId = bid;
@@ -20604,7 +21187,7 @@ async function main() {
   if (backlogDirty) savePendingWrites(lpBacklog, nowMs, true);   // Q319: the endless bests that wait, on disk ahead of the processed save below
   // this week's entrants per family for the cup carrier (solo players / teams = roster sets), from the read rows + this run's writes
   const cupCounts = !cupWeekOk ? null : [1, 2, 3, 4].map((pc) => {
-    if (cupWeekPartial.has(pc === 1 ? 0 : pc)) return null;
+    if (cupWeekPartial.has(pc === 1 ? 0 : pc) || cupWeekNoCarry.has(pc === 1 ? 0 : pc)) return null;   // O1242: carried rows not read = count unknown (the published one stays)
     const fam = pc === 1 ? null : (pc === 2 ? compFam.DUO : pc === 3 ? compFam.TRIO : compFam.QUAD);
     const best = fam ? fam.weekBest : compWeekBest;
     return cupStandings(Object.keys(best).map((sid) => ({ sid, score: best[sid], det: fam && fam.weekTeam[sid] ? [0, 0].concat(teamBlock(fam.weekTeam[sid])) : null })), pc).n;
@@ -20871,7 +21454,8 @@ Object.assign(module.exports, { ELP_LVX_MAX, ELP_Q451_SKIP, elpLvExtra, elpLvExt
 Object.assign(module.exports, { ELP_R_V8, ELP_V7_TABS, elpRunVer, elpCutVer, elpLinesAt8, elpLinesByFam8, elpCandidateTabs8, elpLvSet8, elpV7StatesOf, elpRowLevel8, elpLevelStarts8, elpLevelBefore8,
   elpMemberLevelBefore8, elpTeamLevel8, elpLvChoose8, elpSettleRunLv8, elpLevelReplay8, soloMilestones, elpStartInputs8, elpSilverStarts8, elpSilverReads8, elpMemberSilver8, elpHighestOf, elpTeamSilverLines8, elpTeamSilverReads8 });   // O991 version 8 (test/endless-level8.js)
 Object.assign(module.exports, { CUP, CUP_FAMS, ENDLESS_CUP_LB, ENDLESS_CUP_HONOR_LB, cupWeekId, cupWeekStart, cupWeekBack, cupNextWeek, cupEdition, cupWeekBoardName, teamBlockSids,
-  cupStandings, cupPodium, cupPodiumFor, cupVerdict, cupMarksOf, cupHonorEncode, cupHonorDecode, cupHonorPlan, cupHeldMasks, cupCarrierEncode, cupCarrierDecode, cupRevoke, pruneCup, cupId, cupScrub, cupPidVerdict });   // O180 Gold Rush Cup (client knife 5.1c-1; test/endless-cup.js)   // O103 endless competitive rating (client knife 5.1a; test/endless-rating.js)
+  cupStandings, cupPodium, cupPodiumFor, cupVerdict, cupMarksOf, cupHonorEncode, cupHonorDecode, cupHonorPlan, cupHeldMasks, cupCarrierEncode, cupCarrierDecode, cupRevoke, pruneCup, cupId, cupScrub, cupPidVerdict,
+  ENDLESS_CUP_HALL_LB, CUP_DEL_LAG_MS, CUP_CARRY_RECHECK_MS, cupThrFor, cupEditionOfWeek, cupHallEncode, cupHallDecode, cupHallHash, cupHallAdd, cupHallDrop, cupHallRecalc, cupHallPlan, cupHallVerify, CUP_SHADOW_SUFFIX, CUP_HALL_CHECK_MS, CUP_HALL_RECHECK_MS, cupMergeRows, cupCarryNeed, cupChainStep, cupCatchUp, cupCarryFrom });   // O1242   // O180 Gold Rush Cup (client knife 5.1c-1; test/endless-cup.js)   // O103 endless competitive rating (client knife 5.1a; test/endless-rating.js)
 Object.assign(module.exports, { BAN_LB, BAN_ACT_MM, banRowFull, fullBanSet, cupSkipBanned, elpLinesSkipBanned, CUP_BAN_WAIT_MS });   // cloud audit Q338 full bans kept off the cup podium / tier cuts / composite ladders (test/ban-skip.js; sanctions.js reads BAN_LB from here)
 Object.assign(module.exports, { lpWriteDetails, mhOfKey, groupSids, prunePendingWrites, PENDING_WRITES_FILE, RECEIPT_HOLD_MS });   // O480 points receipts + backlog (test/receipt-ring.js)
 Object.assign(module.exports, { lpReadStale, lpLastLive, LP_LAST_HOLD_MS });   // O481 the backlog's last write against a lagging read (test/stale-lp-read.js)
