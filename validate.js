@@ -10367,6 +10367,14 @@ function elpTeamLevel8(st, r, fam, s, nowMs, ctx) {
 //   elpLevelStep8. A verdictOnly reading (elpSilverReads8) is kept by the same rule and enters the pick only: the carry and the outs
 //   are those of the other readings, exactly as without it. Q451: an extra reading as in elpLvChoose (elpLvChoose08 never sees it; the
 //   pick only; its step to outsX)
+//   O1298 (2026-12-15): a points run carries the step of the reading his client showed, not the lowest step of all kept: (1) the
+//   job's own (reads[0]: the level his row shows, a team run on its own line) when the depth does not rule it out; else (2) a reading
+//   whose target IS the depth (the client ends a run at its target), his own state first; else (3) the lowest. Taking the lowest of all
+//   carried the MISS of a reading with a deeper target he never saw: with two readings held, the low one's pass and the high one's miss
+//   trade places every run, the row always shows the lower, and a player who passes every run never gets a deeper target (the master
+//   gate reads that level). Real runs to 2026-12-14: of 990 solo passes 905 ended exactly at the target of the row's level, 85 past
+//   it, none short of it. A placement run keeps the lowest (its pick is the lowest target; the seed reads every step, not the carry). The other steps still go on in the set (outs), so a client that has
+//   not read its row yet is judged on its own chain as before. Pinned by test/elp-level-ratchet.js.
 function elpLvChoose8(reads, depth, seed, quit, placing, resumed, val) {
   const ch = elpLvChoose08(reads.filter((rd) => !rd.extra), depth, seed, quit, placing, resumed, val);
   ch.outsX = elpLvChooseExtra(reads.filter((rd) => rd.extra).map((rd) => ({ rd, t: pointsPlan.elpTargetOfL8(rd.L, seed) })), depth, quit, placing, resumed, pointsPlan.elpLevelStep8, (a) => { const v = val(a); if (v.score > ch.pick.v.score) ch.pick = { rd: a.rd, t: a.t, v }; }, (L) => pointsPlan.elpTargetOfL8(L, seed));
@@ -10384,7 +10392,8 @@ function elpLvChoose08(reads, depth, seed, quit, placing, resumed, val) {
     if (!pick8 || v.score > pick8.v.score) pick8 = { rd: a.rd, t: a.t, v };
     const after8 = pointsPlan.elpLevelStep8(a.rd.x, { pass: depth >= a.t, depth, T: a.t, quit, placing });
     outs.push(after8);
-    if (!carry8 || after8.L < carry8.after.L) carry8 = { rd: a.rd, t: a.t, after: after8 };
+    const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 3 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 2 : 1;
+    if (!carry8 || rank > carry8.rank || (rank === carry8.rank && after8.L < carry8.after.L)) carry8 = { rd: a.rd, t: a.t, after: after8, rank };
   }
   for (const a of only) { const v = val(a); if (!pick8 || v.score > pick8.v.score) pick8 = { rd: a.rd, t: a.t, v }; }
   return { pick: pick8, carry: carry8, outs };
