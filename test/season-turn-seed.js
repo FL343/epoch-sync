@@ -1,4 +1,5 @@
 'use strict';
+const { SEASON_TABLE: LEGACY_TABLE } = require('./lib/legacy-season-table.js');   // O1152: the 2099 turn these tests were written against
 // O786 season turn drill (companion KNIFE_O785_LP_LANDING_PLAN section 6 item 3): the first ranked settle of season 1, run through the
 // real job (stubbed Steam), seeds every player with the new rules:
 //   [1] a previous-season finish drops one tier, 60 under its line: gold 2500 -> 1940, silver 1999 -> 540, grandmaster 8500 -> 5940
@@ -22,7 +23,7 @@ const J = JSON.stringify;
 
 const MIN = 60000;
 const POINTS = 7, S1B = 9;
-const PRE = { SEASON_NOW: '2098-12-31T20:00:00Z' }, S1 = { SEASON_NOW: '2099-01-01T00:10:00Z' };
+const PRE = { SEASON_NOW: '2098-12-31T20:00:00Z', SEASON_TABLE: LEGACY_TABLE }, S1 = { SEASON_NOW: '2099-01-01T00:10:00Z', SEASON_TABLE: LEGACY_TABLE };
 const ents = (rows) => Object.keys(rows || {}).map((s) => ({ steamID: s, score: rows[s].score, details: rows[s].details || [] }));
 const boardsOf = (recs, rows) => H.shardBoards(recs, [{ id: 5, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] },
   { id: POINTS, name: 'points', entries: ents(rows.points) }, { id: S1B, name: 'points_s1', entries: ents(rows.s1) }, { id: 8, name: 'cp_bank', entries: [] }]);

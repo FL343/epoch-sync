@@ -269,6 +269,17 @@ jobs:
           #   (the companion's infra/vault/cloud/run-env.js; its test/vault-settle.js 3k lists EVT_OFF optional, and the GitLab
           #   layer's --optional names it, epoch-ops) -- set there too (CI variable / tier3-env) only if the fallback must follow.
           EVT_OFF: ${{ secrets.EVT_OFF }}
+          # O1152 H3: three switches with no code push (the coordinator 2026-12-02 / 12-04), each a repository SECRET (gh secret set):
+          #   not a repository variable -- the disaster-recovery layers rebuild this step's env and refuse to settle on any `${{ vars.X }}`
+          #   (the client repo's infra/vault/cloud/run-env.js); an unset secret there is a warning and the job's default (grants on,
+          #   opening by the table, no exclusion). test/channel-workflows.js allows each here only, as the secret.
+          #   SEASON_GRANTS: unset / anything else = on; 'off' = no reward round, the pulse's final by its plain reading (SEASON_GRANTS_ON)
+          SEASON_GRANTS: ${{ secrets.SEASON_GRANTS }}
+          #   SEASON_GRANT_EXCLUDE: our own accounts left out of the season rewards (account ids never in this public repo or its logs)
+          SEASON_GRANT_EXCLUDE: ${{ secrets.SEASON_GRANT_EXCLUDE }}
+          #   SEASON_OPEN_HOLD: unset = the season opens by the table; '1' = the job stays in the closed season's break past the
+          #   scheduled opening (seasonOpenHoldFor; a season already opened is never held; the duty list's evening of the turn)
+          SEASON_OPEN_HOLD: ${{ secrets.SEASON_OPEN_HOLD }}
         run: node validate.js
       - name: persist
         id: persist
@@ -284,7 +295,7 @@ jobs:
           JOB_LIMIT_S: '600'
         run: |
           state_files=""
-          for f in processed.json skill.json leavers.json xp.json starts.json signals.json groups.json confessions.json unmatched.json supporters.json classic.json endless-solo.json campaign-endless.json rfduo.json chat-mute.json pending-writes.json trust.json likes.json pass-xp.json event-pass.json grant-floor.json err-reports.json; do
+          for f in processed.json skill.json leavers.json xp.json starts.json signals.json groups.json confessions.json unmatched.json supporters.json classic.json endless-solo.json campaign-endless.json rfduo.json chat-mute.json pending-writes.json trust.json likes.json pass-xp.json event-pass.json grant-floor.json season-state.json err-reports.json; do
             [ -f "$f" ] && state_files="$state_files $f"
           done
           printf '%s\n' $state_files > "$RUNNER_TEMP/state-files"

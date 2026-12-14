@@ -29,6 +29,7 @@ const { spawnSync } = require('child_process');
 const H = require('./lib/settle-stub.js');
 for (const k of H.SCRUB) delete process.env[k];
 for (const k of H.FILE_VARS) delete process.env[k];
+process.env.RULES_CFG_FILE = path.join(os.tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data; tools/run-tests.js)
 process.env.STATE_SALT = 's';
 const v = require(H.VALIDATE);
 const PP = require(path.join(H.ROOT, 'points-plan.js'));
@@ -481,9 +482,9 @@ if (on(8)) {
       .every((f) => { const c = v.loadRulesCfg(f); return !!c.bad && c.rev === 0 && J(c.vals) === J(DFLT.vals); }));
   T('[8] unit: this checkout\'s own rules-cfg.json (when there is one) is usable', !v.RULES_CFG.bad && (() => { const c = v.loadRulesCfg(path.join(H.ROOT, 'rules-cfg.json')); return !c.bad; })(), J(v.loadRulesCfg(path.join(H.ROOT, 'rules-cfg.json'))));
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
-  T('[8] unit: the pulse row -- [magic, RULES_VER] + [PULSE_CFG, rev, the four numbers in permille], 8 numbers; read back whole; a pulse without the tail reads no cfg',
-    J(PP.pulseDetails(good)) === J([PP.PULSE_MAGIC, PP.RULES_VER, PP.PULSE_CFG, 3, 500, 850, 1000, 0]) && J(PP.pulseOf(7, PP.pulseDetails(good)).cfg) === J(good)
-    && J(PP.pulseDetails(DFLT)) === J([PP.PULSE_MAGIC, PP.RULES_VER, PP.PULSE_CFG, 0, 800, 850, 1000, 1000]) && PP.pulseOf(7, [PP.PULSE_MAGIC, PP.RULES_VER]).cfg === undefined && J(PP.pulseDetails()) === J([PP.PULSE_MAGIC, PP.RULES_VER]),
+  T('[8] unit: the pulse row -- [magic, RULES_VER] + [PULSE_CFG, rev, the numbers in permille] (O1107: five numbers; O1152: six; O1122: eleven; O1197: fourteen, 18 in all; the later keys at their defaults when the cfg leaves them out); read back whole; a pulse without the tail reads no cfg',
+    J(PP.pulseDetails(good)) === J([PP.PULSE_MAGIC, PP.RULES_VER, PP.PULSE_CFG, 3, 500, 850, 1000, 0, 0, 0, 1000, 1000, 0, 0, 0, 0, 400, 0]) && J(PP.pulseOf(7, PP.pulseDetails(good)).cfg) === J(PP.rulesCfgOf(good))
+    && J(PP.pulseDetails(DFLT)) === J([PP.PULSE_MAGIC, PP.RULES_VER, PP.PULSE_CFG, 0, 800, 850, 1000, 1000, 0, 0, 1000, 1000, 0, 0, 0, 0, 400, 0]) && PP.pulseOf(7, [PP.PULSE_MAGIC, PP.RULES_VER]).cfg === undefined && J(PP.pulseDetails()) === J([PP.PULSE_MAGIC, PP.RULES_VER]),
     J([PP.pulseDetails(good), PP.pulseOf(7, PP.pulseDetails(good))]));
   T('[8] unit: a later event on a receipt keeps its revision; a receipt without one stays 0 in bits 24-30',
     (() => { let r = PP.receiptPush([], 77, 12, 0, 0xff, 5); r = PP.receiptPush(r, 77, -100, F.LEAVE, 0); const p = PP.receiptPush([], 78, 3, 0, 0xff); return PP.receiptCfgRev(r[0].flags) === 5 && r[0].delta === -88 && PP.receiptVer(r[0].flags) === PP.RULES_VER && (p[0].flags >>> 24) === 0; })());

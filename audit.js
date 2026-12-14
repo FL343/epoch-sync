@@ -34,7 +34,7 @@ const campaign = require('./campaign.js');   // O919: re-verify the campaign box
 //   The grant label therefore gets three extra sources (grantClosureExtra), for that label only: a rating / points / xp row of a
 //   player known only to these lanes is still a foreign entry. A new grant-box writer lane must be added here with its source
 //   (test/audit-invariants.js counts the write sites in validate.js against this list).
-const GRANT_LANES = Object.freeze(['processRedeems', 'processCampaignGrants', 'processSupporters', 'processClassicOwners']);
+const GRANT_LANES = Object.freeze(['processRedeems', 'processCampaignGrants', 'processSupporters', 'processClassicOwners', 'processSeasonGrants']);   // O1152 H3: + the season rewards (its players are on the points boards: skill / xp rows, already in the closure)
 // a campaign box row explains its owner's grant row when it would be granted today (verified, sealed key, owner = embedded id), or
 //   when it is signed by a build key since retired (held): the signature still verifies, the lane only stops re-granting from it
 function campaignRowExplains(details, owner, pubTable, allowDevKey) {
@@ -75,6 +75,28 @@ function auditEventBoards(boxSids, cfgSids, evState) {
   for (const sid of cfg) { const h = pid(EVT_DOMAIN + '|' + String(sid)); if (h !== st.cp) out.push('event cfg entry ' + h.slice(0, 8) + ' is not the carrier the event lane wrote from'); }
   return out;
 }
+// O1175 (2026-12-03, with O1152 H3): the competitive endless points board (O825: one row a player a season, the season rewards read
+//   it) and its season twins (`<name>_s<N>`) were never in the closure. Every row there is written by the job from its chain memory
+//   for a player whose competitive runs settled (in signals / xp). Audited from now on, WARN ONLY until a few weeks of live runs show
+//   the closure holds (a violation on these labels is a warning, not a red run) -- then move it onto the red list (RATING_WARN_ONLY).
+const ENDLESS_RATING_LB = v.ENDLESS_RATING_LB;
+const RATING_AUDITED = [[ENDLESS_RATING_LB, 'endless rating']];
+const RATING_WARN_ONLY = true;
+const warnOnlyLabel = (label) => RATING_WARN_ONLY && String(label).indexOf('endless rating') === 0;
+// O1175 class tripwire (test/audit-trusted-boards.js): every trusted board validate.js writes or provisions (a `[NAME, true]`
+//   provision pair, findOrCreateBoard(NAME, true) / findOrCreateBoard(NAME), resolveSeasonBoard(lr, NAME)) is either on the lists
+//   this audit reads (trustedWant / ENDLESS_TRUSTED / ENDLESS_SEASONED / LIKE_TRUSTED / RATING_AUDITED) or here, with the reason it
+//   is not in the foreign-writer closure. A new trusted board must be classified one way or the other.
+const TRUSTED_EXEMPT = Object.freeze({
+  ENDLESS_TIERCUT_LB: 'the pass-line carrier: one row on the ops carrier account (not a player)',
+  ENDLESS_CUP_LB: 'the Gold Rush Cup carrier: rows on the ops carrier account (not players)',
+  TRUST_LEDGER_LB: 'the trust ledger mirror (friends-only reads): rows for players the trust upkeep tracks from its own events (seedcap / sanctions), which need not have a settled match',
+  CHAT_MUTE_LB: 'chat mutes: rows for players the chat moderation lane muted from report snapshots, which need not have a settled match',
+  SUPPORTER_WALL_LB: 'the supporter wall: DLC owners from the ownership probe (supporters.json), which need not have a settled match',
+  RFDUO_LB: 'the couch classic duo ladder: written from guard-signed records of its own box (rfduo_box), never a settled match of the ledger',
+  CAMPAIGN_ENDLESS_OFFENSE_LB: 'campaign endless offenses: accounts whose campaign records were refused (no settled match needed)',
+  CAMPAIGN_STORY_OFFENSE_LB: 'campaign story offenses: accounts whose campaign records were refused (no settled match needed)',
+});
 // O276 (client knife 5.1b, 2026-10-18): every cron-written endless ladder is a trusted board like endless_board (the closure once held only
 //   endless_board and its season twins). Their names are this repo's public defaults (the jobs never override them), and every writer of
 //   one of them enters the state the closure reads (recordEndlessSignals for every own-record seat, xp for every endless settle).
@@ -184,6 +206,7 @@ async function main() {
   if (XP_LB) trustedWant.push([XP_LB, 'xp']);
   for (const n of ENDLESS_TRUSTED) trustedWant.push([n, n]);   // O276: the other cron-written endless ladders (absent ones are skipped below)
   for (const w of LIKE_TRUSTED) trustedWant.push(w);           // O520: like counts (see LIKE_TRUSTED)
+  for (const w of RATING_AUDITED) trustedWant.push(w);         // O1175: the competitive endless points board (warn only, see RATING_WARN_ONLY)
   // seasonal ladders (`<base>_s<N>`, cron-created trusted boards): audit them like their base
   // boards -- the foreign-writer closure applies identically. Discovered from the listing so a
   // new season needs no audit change; test boards are excluded as everywhere else.
@@ -193,6 +216,7 @@ async function main() {
     const n = String(b.name || b.Name);
     if (n.indexOf('test') >= 0) continue;
     if (n.indexOf(LP_LB + '_s') === 0) trustedWant.push([n, 'points_' + n.slice(LP_LB.length + 1)]);
+    else if (/^\d+$/.test(n.slice(ENDLESS_RATING_LB.length + 2)) && n.indexOf(ENDLESS_RATING_LB + '_s') === 0) trustedWant.push([n, 'endless rating_s' + n.slice(ENDLESS_RATING_LB.length + 2)]);   // O1175
     else { const tw = seasonTwinOf(n); if (tw) trustedWant.push([n, tw.base === ENDLESS_LB ? 'endless_s' + tw.season : n]); }
   }
   for (const [name, label] of trustedWant) {
@@ -218,7 +242,12 @@ async function main() {
     console.log('grant closure extra: supporter owners ' + gx.supporter + ', classic probed ' + gx.classic + ', campaign clears ' + gx.campaign + ' (of ' + campaignRows.length + ' campaign box rows)');
   }
   const res = auditTrusted(trusted, state, extraByLabel);
-  for (const v of res.violations) violations.push(v);
+  let warnOnlyN = 0;
+  for (const v of res.violations) {
+    if (warnOnlyLabel(v)) { warnOnlyN++; if (warnOnlyN <= 20) ghWarn('O1175 (warn only): ' + v); continue; }
+    violations.push(v);
+  }
+  if (warnOnlyN) console.log('O1175: ' + warnOnlyN + ' endless rating entries outside cron state (warn only; see RATING_WARN_ONLY)');
   // O1115: the two event boards against the event lane's own state (see EVENT_BOARDS)
   {
     const evRows = {};
@@ -284,4 +313,4 @@ async function main() {
 if (require.main === module) {
   main().catch(e => { ghErr('audit failed: ' + (e && e.stack || e)); process.exit(1); });
 }
-module.exports = { auditTrusted, ENDLESS_TRUSTED, seasonTwinOf, LIKE_BOARDS, LIKE_TRUSTED, GRANT_LANES, grantClosureExtra, campaignRowExplains, EVENT_BOARDS, auditEventBoards };
+module.exports = { auditTrusted, ENDLESS_TRUSTED, seasonTwinOf, LIKE_BOARDS, LIKE_TRUSTED, GRANT_LANES, grantClosureExtra, campaignRowExplains, RATING_AUDITED, TRUSTED_EXEMPT, warnOnlyLabel, EVENT_BOARDS, auditEventBoards };

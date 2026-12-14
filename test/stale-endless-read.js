@@ -35,7 +35,7 @@ const T = (label, cond, detail) => { if (cond) ok(label); else bad(label + (deta
 const eq = (label, got, want) => T(label + ' = ' + JSON.stringify(got), JSON.stringify(got) === JSON.stringify(want), 'EXPECT ' + JSON.stringify(want));
 const SRC = H.SRC, FILE_VARS = H.FILE_VARS;
 
-const S0_NOW = '2026-10-01T12:00:00Z', S1_NOW = '2099-01-10T12:00:00Z', WEEK = v.cupWeekId(Date.parse(S1_NOW));
+const S0_NOW = '2026-10-01T12:00:00Z', S1_NOW = '2027-01-10T12:00:00Z', WEEK = v.cupWeekId(Date.parse(S1_NOW));   // S1_NOW: inside season 1 of the rules-4 season table (2026-12-31 .. 2027-02-02); 2099 is past season 2 there
 const EN = 15, COMP2 = 16, OV_CAS = 31, COMP2_S1 = 24, COMP2_W = 25, BAN = 9;
 const BEST = { [EN]: 'endless_board', [COMP2]: 'endless_comp_duo', [OV_CAS]: 'endless_board_overall', [COMP2_S1]: 'endless_comp_duo_s1', [COMP2_W]: v.cupWeekBoardName('endless_comp_duo', WEEK) };
 const STUB = [

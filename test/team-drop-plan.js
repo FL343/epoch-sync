@@ -153,7 +153,7 @@ function unitChecks(M) {
 }
 console.log('=== O1094: the points of a 2V2 / 3V3 that turned into a brawl (points-plan.js) ===');
 for (const [label, cond, detail] of unitChecks(PP)) T(label, cond, detail);
-T('[6] the rules version and the golden-case hash are not this change\'s to move (RULES_VER 2 here; rank-top moves it once for the package)', PP.RULES_VER === 2 || PP.RULES_VER === 3, String(PP.RULES_VER));
+T('[6] the rules version and the golden-case hash are not this change\'s to move (RULES_VER 2 here; rank-top moved it to 3, rules-073 to 4 for 0.7.3 with this plan in)', PP.RULES_VER === 2 || PP.RULES_VER === 3 || PP.RULES_VER === 4, String(PP.RULES_VER));
 
 // ---- [7] player outcomes ----
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -259,14 +259,14 @@ expectRed('the floor taken on the delta, not on the points',
   [["if (tw) row.floor = { adjDelta: tw.adjDelta, flag: tw.flag === 1 ? 1 : 0, normalDelta: tw.normalDelta, won: true, why: ['team_drop', 'team_floor'].concat(tw.why || []), conv: true };", 'if (tw) row.adjDelta = Math.max(row.adjDelta, tw.adjDelta);']], /^\[4\] the other team's player placed last in the promotion band/, true);
 expectRed('the relegation series kept', [['    if (conv && d < d0) d = d0;\n', '']], /^\[4\] placed last in the relegation band/, true);
 expectRed('the landing under the top tier\'s line kept', [['    if (conv && d < d0) d = d0;\n', '    if (conv && d < d0 && !(soft && (cur | 0) >= LP_SEG[TOP_TIER].min)) d = d0;\n']], /^\[4\] topSoft: a grandmaster at 8005/, true);
-expectRed('the floor line read without the caller\'s mode', [['const fl = settleLine(cur, plan.floor, rank, pc, m);', 'const fl = settleLine(cur, plan.floor, rank, pc, { seeded: seeded, placing: placing });']], /^\[4\] topSoft: the other team's master/, false);   // (the unit check only: that line then lands higher, which no player-outcome check counts as a breach)
+expectRed('the floor line read without the caller\'s mode', [['const fl = settleLine(cur, plan.floor, rank, pc, Object.assign({}, m, { sprint: 0 }));', 'const fl = settleLine(cur, plan.floor, rank, pc, { seeded: seeded, placing: placing });']], /^\[4\] topSoft: the other team's master/, false);   // (the unit check only: that line then lands higher, which no player-outcome check counts as a breach)
 expectRed('a row\'s own mark not read', [['const conv = !!m.conv || !!(plan && plan.conv);', 'const conv = !!m.conv;']], /^\[4\] placed last in the relegation band/, true);
 expectRed('the floor given whatever the job says', [['const opp = cv.floor === false ? -1 : convOppTeam(matchType, cv.mask);', 'const opp = convOppTeam(matchType, cv.mask);']], /^\[3\] floor: false/, true);
 expectRed('seats of both teams still leave a "other team"', [['return (a && !b) ? 1 : ((b && !a) ? 0 : -1);', 'return a >= b ? 1 : 0;']], /^\[1\] the other team/, true);
 expectRed('the win record by first place only', [['return (opp >= 0 && teamOfSeat(seat, teamSizeOfMt(matchType)) === opp) || (rank | 0) === 1;', 'return (rank | 0) === 1;']], /^\[1\] recorded as a winner: the other team/, true);
 expectRed('the brawl read on the team code (no mismatch compensation)', [['const brawlMt = ((matchType | 0) & ~0x7FF) | 2;', 'const brawlMt = matchType | 0;']], /^\[3\] a mismatched table/, false);
-expectRed('matchPlan does not route a turned match', [['if (t.conv && turnsMt(matchType)) return convertedPlan(parts, matchType, t);', '']], /^\[2\]/, true);
-expectRed('a code that cannot turn takes the bag', [['if (t.conv && turnsMt(matchType)) return convertedPlan(parts, matchType, t);', 'if (t.conv) return convertedPlan(parts, matchType, t) || teamLpPlan(parts, matchType, t.scores, t.leaverSeats, t.winTeam, t.absent, t.finished);'],
+expectRed('matchPlan does not route a turned match', [['if (t.conv && turnsMt(matchType)) return convertedPlan(parts, matchType, t, rush);', '']], /^\[2\]/, true);   // (O1152: + the rush argument)
+expectRed('a code that cannot turn takes the bag', [['if (t.conv && turnsMt(matchType)) return convertedPlan(parts, matchType, t, rush);', 'if (t.conv) return convertedPlan(parts, matchType, t, rush) || teamLpPlan(parts, matchType, t.scores, t.leaverSeats, t.winTeam, t.absent, t.finished, rush);'],
   ['if (!anyAppliesLp(matchType) || !turnsMt(matchType) || !parts || !parts.length) return null;', 'if (!anyAppliesLp(matchType) || !isTeamMt(matchType) || !parts || !parts.length) return null;']], /^\[5\] a code that cannot turn/, false);
 
 console.log(failN ? ('=== FAIL -- ' + failN + ' fail (team-drop-plan) ===') : '=== PASS -- 0 fail (team-drop-plan) ===');

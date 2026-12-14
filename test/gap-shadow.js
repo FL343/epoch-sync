@@ -155,9 +155,10 @@ function wiringOff(src, ppSrc) {
   const iLoop = src.indexOf('const sl = settleLine(cur, rs, rankX[r.id], nP, lineMode(r.id));');
   if (!(iPlan > 0 && iOwn > iPlan && iCall > iOwn && iLoop > iCall)) off.push('the call is not after the plan and before the settles');
   const block = src.slice(src.lastIndexOf('if (GAP_SHADOW_ON', iCall), iLoop);
-  if (!/^if \(GAP_SHADOW_ON && lpId && anyLp && rankedNow\) \{\s*try \{/.test(block)) off.push('the call is not behind GAP_SHADOW_ON and a ranked table, inside try');
+  //   (O1152: and only while the season's closing rush is off -- the shadow reads the rules of rush 1, its self-check would differ)
+  if (!/^if \(GAP_SHADOW_ON && lpId && anyLp && rankedNow && RUSH_RUN === 1\) \{[^\n]*\s*try \{/.test(block)) off.push('the call is not behind GAP_SHADOW_ON, a ranked table and the rush off, inside try');
   if (!/\} catch \(eG\) \{ gapRun\.fails\+\+; ghWarn\('gap-shadow /.test(block)) off.push('no catch that warns');
-  const planArg = (/const rsPlan = matchPlan\(planIn, matchType, (\{[^\n]*?\})\);/.exec(src) || [])[1];
+  const planArg = (/const rsPlan = matchPlan\(planIn, matchType, (\{[^\n]*?\}), RUSH_RUN\);/.exec(src) || [])[1];
   const shArg = (/\n\s*team: (\{[^\n]*?\}) \}\);/.exec(block) || [])[1];
   if (!planArg || planArg !== shArg) off.push('the team argument differs: plan ' + planArg + ' / shadow ' + shArg);
   if ((src.match(/\bgapSh\b/g) || []).length !== (block.match(/\bgapSh\b/g) || []).length) off.push('the shadow\'s result is read outside its block');

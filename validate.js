@@ -26,14 +26,10 @@ const pointsPlan = require('./points-plan.js');
 //   guessed around -- a multiplier set to 0 must not read as 1 for a run: the defaults stay configured, main() warns every
 //   run and every couch match WAITS (couch-cfg-hold) until the file is fixed; every other match settles as ever.
 const RULES_CFG_FILE = process.env.RULES_CFG_FILE || require('path').join(__dirname, 'rules-cfg.json');
+// (2026-12-08) the reading itself is rules-cfg-read.js, shared with tools/rules-cfg.js and the canary: one "not usable" everywhere
 function loadRulesCfg(file) {
-  const dflt = () => { const vals = {}; for (const k of pointsPlan.CFG_KEYS) vals[k] = pointsPlan.DEFAULTS[k]; return { rev: 0, vals }; };
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return (e && e.code === 'ENOENT') ? dflt() : Object.assign(dflt(), { bad: 'unreadable (' + (e && e.code) + ')' }); }
-  let o;
-  try { o = JSON.parse(text); } catch (e) { return Object.assign(dflt(), { bad: 'not JSON' }); }
-  if (o && typeof o === 'object' && !Array.isArray(o) && !Object.keys(o).length) return dflt();
-  return pointsPlan.rulesCfgOf(o) || Object.assign(dflt(), { bad: 'rev or a value out of range' });
+  const r = require('./rules-cfg-read.js').readRulesCfg(file, pointsPlan);
+  return r.bad ? Object.assign(r.cfg, { bad: r.bad }) : r.cfg;
 }
 const RULES_CFG = loadRulesCfg(RULES_CFG_FILE);
 const PP_OVERRIDES = pointsPlan.configure(Object.assign({ RS_THRESHOLD: process.env.RS_THRESHOLD, RS_UPSET_BONUS: process.env.RS_UPSET_BONUS,
@@ -66,11 +62,60 @@ const gapShadow = require('./gap-shadow.js');
 const GAP_SHADOW_ON = String(process.env.GAP_SHADOW || '').toLowerCase() !== 'off';
 const eventPass = require('./event-pass.js');   // O1115 the event pass (event-pass.js header: the hooks below, the switch, the knobs; event-plan.js: the rules, shared with the client)
 const EVT_ON = process.env.PT_MODE !== '1' && process.env.EVT_PASS === '1' && eventPass.offMode() !== '1', EVENT_PASS_FILE = process.env.EVENT_PASS_FILE || 'event-pass.json';   // main job only; EVT_PASS '1' on (the workflow's line), EVT_OFF '1' the stop (a repository variable)
+// O1107 shadow (companion FU5 notes rank-top-a98.md; sprint-shadow.js): a ranked versus line in a player's first 20 ranked matches
+//   logs his sprint target and what the new-player sprint at K 3 would add. Log only: nothing applied, written or read back;
+//   points-plan.js untouched. SPRINT_SHADOW=off switches it off; a throw warns and the settle goes on as ever.
+const sprintShadow = require('./sprint-shadow.js');
+const SPRINT_SHADOW_ON = String(process.env.SPRINT_SHADOW || '').toLowerCase() !== 'off';
 // a skill entry's deserved points (0 = none)
 function cuOf(sk) { return (CATCH_UP_ON && sk && Number.isFinite(sk.cu) && sk.cu > 0) ? (sk.cu | 0) : 0; }
+// O1107 (RULES_VER 4; companion KNIFE_O1107_SPRINT_PLAN): a skill entry's new-player sprint target and the ranked matches left in
+//   it, as the end of a run kept them (sprintKeep below; absent = not in his sprint, so the state of a player outside it is byte for
+//   byte what it was). A settle feeds settleLine mode.sprint the target the run FOUND (what the rating row said once the run of his
+//   previous match ended), never a count made mid-run: a void or unrated settle that moved his career count after the row was
+//   written can give him one sprint match more than 20 -- accepted. The client reads the row when the match BEGINS, which in back
+//   to back play can be before the previous match settled (the row one match older than the pair used here); so it takes off its
+//   own unsettled matches of the season from the matches left and shows no sprint at 0 (results.js): it can show less than this
+//   pays, never more -- a receipt only corrects upward.
+function spOf(sk) { return (sk && Number.isFinite(sk.sp) && sk.sp > 0) ? (sk.sp | 0) : 0; }
+function slOf(sk) { return (sk && Number.isFinite(sk.sl) && sk.sl > 0) ? (sk.sl | 0) : 0; }
 // the mode of a versus points line: the soft top tier of points-plan.js (O1093: every versus settleLine call passes it --
 //   test/catch-up.js scans the call sites; the endless settles go through points-plan.js itself and pass none)
-function versusLine(mode) { return Object.assign({}, mode || {}, { topSoft: true }); }
+// O1152 the season's closing rush (companion KNIFE_O1152_SEASON_PLAN sections 3.5 / 4.2; points-plan.js rushLine): the points
+//   multiplier of this run, set once at the start of main() (rushNow): 1 + the rules-cfg's RUSH_X (0..1, at most RUSH_MAX) from
+//   SEASON_RULES.RUSH_DAYS before the close of the season in force until the next season opens -- the break included, so a match
+//   begun before the close and settled in the break doubles too -- else 1. By the job's own clock (a versus record carries no
+//   trusted time): the window opens with the first run past its instant. Every versus settle of the run reads it (versusLine for
+//   the plain path; matchPlan's / reducedStakesPlan's rush argument for the plan rows), a version 8 endless run settled in it too,
+//   and the pulse row publishes it (seasonPulseTail) for the client. 1 = every line bit for bit as before.
+let RUSH_RUN = 1, RUSH_FROM = null;   // RUSH_FROM: the window's first instant (rushFromAt) -- a version 8 endless run takes the rush only when its last segment came in it
+// O1197 R-A, the endless catch-up (companion KNIFE_O1197_ENDLESS_FUN_PLAN sections 3.1 / 4.2; points-plan.js elpCatchK): CATCH_ON = this run
+//   settles it -- ELP_CATCH > 0 (the rules-cfg), not the playtest channel, the version gate at RUSH_MIN_GATE or later (one gate for the
+//   rules of version 4: a package before it has no copy of the catch-up and shows none; under it the run warns and settles none, and
+//   the pulse says ELP_CATCH 0). A run whose last segment came in the closing window of the season in force then, or in the break after
+//   it, catches up nobody (elpCatchOffAt; the season coordinator 2026-12-05: off in the closing rush, back with the next season, by the
+//   clock -- one rules-cfg write turns it on for good). The catch-up never enters the pick of the readings (elpSettleRunLv8).
+let CATCH_ON = false;
+// the version gate of the season package (the first build that shows the rush; main() settles nothing doubled while the gate is under
+//   it). Set to the package's build number in the change that ships with it (12-17 window); RUSH_MIN_GATE in the environment: tests.
+const RUSH_MIN_GATE = Number(process.env.RUSH_MIN_GATE || 2026121701);
+// the first instant of the rush window of the season in force at nowMs (null: no close scheduled)
+// O1197 R-A: no catch-up for a run whose last segment came at t: in the closing window of the season in force at t (RUSH_DAYS before its
+//   close), or in the break after the close (the season clock's table; RUSH_X plays no part: the window is the clock's)
+function elpCatchOffAt(t, rows) { const p = seasonPhaseAt(t, rows); return p.close != null && t >= p.close - pointsPlan.SEASON_RULES.RUSH_DAYS * 86400000; }
+// O1197 R-A: the rules-cfg the pulse carries -- the file's, ELP_CATCH written 0 while the catch-up is not settled at the season clock's
+//   now (CATCH_ON false: off, the gate short; or the closing window / break): a client reads the catch-up a run ending now gets
+function pulseCfgOf(cfg, catchNow) { return (cfg && cfg.vals && !catchNow && cfg.vals.ELP_CATCH) ? { rev: cfg.rev, vals: Object.assign({}, cfg.vals, { ELP_CATCH: 0 }) } : cfg; }
+function rushFromAt(nowMs, rows) { const p = seasonPhaseAt(nowMs, rows); return p.close == null ? null : p.close - pointsPlan.SEASON_RULES.RUSH_DAYS * 86400000; }
+function rushNow(nowMs, rushX, rows) {
+  const p = seasonPhaseAt(nowMs, rows);
+  if (p.close == null || !(nowMs >= p.close - pointsPlan.SEASON_RULES.RUSH_DAYS * 86400000)) return 1;
+  return pointsPlan.rushOf(1 + (Number(rushX) || 0));
+}
+// O1152 shadow (the plan, section 3.5 4th safeguard): while the run's rush is 1, each ranked versus points line also logs what the
+//   rush would settle (x RUSH_SHADOW_X) -- the numbers looked at before RUSH_X is turned on. Log only; RUSH_SHADOW=off switches it off.
+const RUSH_SHADOW_ON = String(process.env.RUSH_SHADOW || '').toLowerCase() !== 'off', RUSH_SHADOW_X = 2;
+function versusLine(mode) { const m = Object.assign({}, mode || {}, { topSoft: true }); if (RUSH_RUN > 1) m.rush = RUSH_RUN; return m; }
 // O480 points receipts: the details of every points-board write = the RS reveal slot (rv = this run's flagged outcome { matchHash,
 //   seed, flag, adjDelta, normalDelta }, else the unread reveal already on the row, kept as before) + the receipt ring (the row's
 //   ring with this run's events of the player applied in order: { mh, change, set, clear }, see points-plan.js receiptPush). Every
@@ -5586,7 +5631,7 @@ function writeRunSummary() {
       '| trust writes / deletes | ' + s('trustW', 0) + ' / ' + s('trustD', 0) + ' |',
       '| shadow pool (reject-window bit on trust_tier) rows / suspects not nameable this run | ' + s('shadow', 0) + ' / ' + s('shadowUnnamed', 0) + ' |',
       '| trust ledger events taken (seedcap / sanctions / flags) / mirror rows written | ' + s('trustLedger', '0/0/0') + ' / ' + s('trustMirror', 0) + ' |',
-      '| endless points (O728): runs settled / rows written / deleted / pass-line table | ' + s('elpSettled', 0) + ' / ' + s('ratingW', 0) + ' / ' + s('ratingD', 0) + ' / ' + s('tiercut', '-') + (RUN.elpError ? ' / SETTLE THREW, lane skipped: ' + RUN.elpError : '') + ' |',
+      '| endless points (O728): runs settled / rows written / deleted / pass-line table | ' + s('elpSettled', 0) + ' / ' + s('ratingW', 0) + ' / ' + s('ratingD', 0) + ' / ' + s('tiercut', '-') + (RUN.elpCatch ? ' / catch-up (O1197): ' + RUN.elpCatch[0] + ' run(s), +' + RUN.elpCatch[1] : '') + (RUN.elpError ? ' / SETTLE THREW, lane skipped: ' + RUN.elpError : '') + ' |',
       '| Gold Rush Cup (O180): settled / honor rows written / deleted / carrier | ' + s('cup', '-') + ' / ' + s('cupHonorW', 0) + ' / ' + s('cupHonorD', 0) + ' / ' + s('cupCarrier', '-') + ' |',
       '| fully banned accounts on the ban board (left off the cup podium / tier cuts / composite ladders, Q338) / their composite rows deleted | ' + s('bans', '-') + ' / ' + s('ovBanD', 0) + ' |',
       '| team-gamble lone / team dissent unsettled / settled | ' + s('t2ld', '0/0') + (RUN.t2ldHold ? ' (' + RUN.t2ldHold + ' due lone dissent(s), the dissenter excused, not convicted: Q443 hold)' : '') + ' |',
@@ -6001,7 +6046,7 @@ function lateShadow(rows, x, moved, seeded, plan, mates, placing) {
   const all = rows.concat([x]), n = all.length, alt = plan(all);
   const deltaOf = (r) => {   // the settle's own line (points-plan.js settleLine)
     const cur = r.lp | 0, rs = alt && alt[r.steamID];
-    return settleLine(cur, rs, r.rank | 0, n, versusLine({ seeded: !!(seeded && seeded.has(r.steamID)), placing: !!(placing && placing.has(r.steamID)) })).nv - cur;
+    return settleLine(cur, rs, r.rank | 0, n, versusLine({ seeded: !!(seeded && seeded.has(r.steamID)), placing: !!(placing && placing.has(r.steamID)), sprint: r.sprint | 0 })).nv - cur;   // O1107: each row's sprint, as the settle read it
   };
   const g = [];
   for (const r of rows) {
@@ -6484,9 +6529,13 @@ const SEASON_UNSCHEDULED = Date.UTC(2099, 0, 1);
 //   no close. A row is scheduled as a pair: both instants under SEASON_UNSCHEDULED or neither (seasonTableOk).
 //   The client mirrors the rows (ranked-config SEASONS.TABLE: startUtc / closePrevUtc, lockstep-pinned) and follows the
 //   job's own reading on its pulse row (seasonPulseTail below), the package table only as its fallback.
+//   O1152 schedule (the user 2026-12-01 / 12-02, companion plan section 3.1 table; Beijing = UTC+8): the founding season (0)
+//   closes 2026-12-31 12:00 Beijing, season 1 opens the same day 20:00 and closes 2027-02-02 12:00, season 2 opens that day
+//   20:00 and has no close yet ("we'll see then"). The client table carries the same instants (lockstep section 21).
 const SEASONS = [
-  { id: 1, start: SEASON_UNSCHEDULED, prevClose: SEASON_UNSCHEDULED },      // season 1: not scheduled (was 2026-12-01)
-  { id: 2, start: Date.UTC(2099, 3, 1), prevClose: Date.UTC(2099, 3, 1) },  // quarterly boundaries from there on
+  { id: 1, start: Date.UTC(2026, 11, 31, 12), prevClose: Date.UTC(2026, 11, 31, 4) },   // 2026-12-31 20:00 / 12:00 Beijing
+  { id: 2, start: Date.UTC(2027, 1, 2, 12), prevClose: Date.UTC(2027, 1, 2, 4) },       // 2027-02-02 20:00 / 12:00 Beijing
+  { id: 3, start: SEASON_UNSCHEDULED, prevClose: SEASON_UNSCHEDULED },                  // season 3: not scheduled
 ];
 // a usable season table: ids 1, 2, .. in order; every row's prevClose <= start, both scheduled or both not; a season opens
 //   before it closes (row k's start < row k+1's prevClose); a scheduled row never follows an unscheduled one
@@ -6520,7 +6569,28 @@ function seasonTableOk(rows) {
 // SEASON_NOW: ISO override of "now" for the season clock (synthetic e2e only; production unset).
 const SEASON_NOW_MS = process.env.SEASON_NOW ? Date.parse(process.env.SEASON_NOW) : null;
 function seasonNowMs() { return (SEASON_NOW_MS != null && isFinite(SEASON_NOW_MS)) ? SEASON_NOW_MS : Date.now(); }
-function seasonAt(nowMs, rows) { let id = 0; for (const s of (Array.isArray(rows) ? rows : SEASONS)) if (nowMs >= s.start) id = s.id; return id; }
+// O1152 (the coordinator 2026-12-04): the opening HOLD -- the repository secret SEASON_OPEN_HOLD (validate.yml passes
+//   secrets.SEASON_OPEN_HOLD -- a secret, not a variable: the disaster-recovery layers refuse a run step with `vars.`; unset = open
+//   by the table). Set on the turn's evening (the job stalled through the break, the final not
+//   said at the duty list's checkpoint), the job stays in the closed season's break past its scheduled opening: SEASON_OPEN_HELD is
+//   the season id held back, set once per run in main (seasonOpenHoldFor), never for a season that already opened in this job
+//   (season-state.json chk). Only the built-in table is held (a table passed in -- the tests, the pure readings -- is not). The
+//   pulse then says the break with the opening time behind it, which the client already shows as "the new season is being
+//   prepared"; settles stay in the closed season, a ranked match begun while held settles as quick (postCloseNote). No code push.
+const SEASON_OPEN_HOLD_ON = /^(1|on|yes|true|hold)$/i.test(String(process.env.SEASON_OPEN_HOLD || '').trim());
+let SEASON_OPEN_HELD = null;
+const seasonHeld = (t, s) => t === SEASONS && SEASON_OPEN_HELD != null && s.id >= SEASON_OPEN_HELD;
+function seasonAt(nowMs, rows) { const t = Array.isArray(rows) ? rows : SEASONS; let id = 0; for (const s of t) if (nowMs >= s.start && !seasonHeld(t, s)) id = s.id; return id; }
+// pure: the season to hold this run, or none -- { held: id | null, warn }: the hold is on, the table has opened season S (>= 1) at
+//   nowMs, and this job has not run in it yet (st.chk[S - 1] is kept by the first run of season S: seasonOpenCheck). A hold set after
+//   the season opened holds nothing (warned: a season never goes back).
+function seasonOpenHoldFor(st, nowMs, on) {
+  if (!on) return { held: null, warn: null };
+  let S = 0; for (const s of SEASONS) if (nowMs >= s.start) S = s.id;
+  if (S < 1) return { held: null, warn: null };
+  if (st && st.chk && st.chk[String(S - 1)] != null) return { held: null, warn: 'SEASON_OPEN_HOLD is set but season ' + S + ' already opened in this job -- nothing held (a season never goes back); unset the variable' };
+  return { held: S, warn: 'season ' + S + ' opening HELD by SEASON_OPEN_HOLD (scheduled ' + new Date(SEASONS.find((s) => s.id === S).start).toISOString() + '): the job stays in season ' + (S - 1) + "'s break; unset the variable to open it (O1152)" };
+}
 // O1152: the season clock's reading at nowMs -- { id, open, close, nextId, nextOpen }: id = seasonAt; close = the instant the
 //   season `id` closes (null = not scheduled); open = false from that instant on (the break; the id stays until the next start);
 //   nextId / nextOpen = the next season and the instant it opens (0 / null = not scheduled)
@@ -6548,10 +6618,11 @@ const SEASON_FINAL = Object.freeze({ GRACE_MS: 60 * 60000, AFTER_MS: 120 * 60000
 function postCloseNote(note, rows) {
   const pv = note ? Number(note.pv) : NaN, t0 = note ? Number(note.t0) : NaN;
   if (!(pv > 0) || !Number.isFinite(t0)) return false;
-  return (Array.isArray(rows) ? rows : SEASONS).some((r) => r.start < SEASON_UNSCHEDULED && pv >= r.prevClose + SEASON_FINAL.GRACE_MS && t0 < r.start);
+  const t = Array.isArray(rows) ? rows : SEASONS;
+  return t.some((r) => r.start < SEASON_UNSCHEDULED && pv >= r.prevClose + SEASON_FINAL.GRACE_MS && (t0 < r.start || seasonHeld(t, r)));   // held: still the break
 }
-// a scheduled close within a day of nowMs, or a break around it (when a note keeps pv)
-function seasonCloseNear(nowMs, rows) { return (Array.isArray(rows) ? rows : SEASONS).some((r) => r.start < SEASON_UNSCHEDULED && nowMs >= r.prevClose - 86400000 && nowMs < r.start + 86400000); }
+// a scheduled close within a day of nowMs, or a break around it (when a note keeps pv); a held opening keeps the break near
+function seasonCloseNear(nowMs, rows) { const t = Array.isArray(rows) ? rows : SEASONS; return t.some((r) => r.start < SEASON_UNSCHEDULED && nowMs >= r.prevClose - 86400000 && (nowMs < r.start + 86400000 || seasonHeld(t, r))); }
 // the quick code of a ranked one: base 2 / 4 / 6 / 9 -> 1 / 3 / 5 / 8, the ranked-seat mask (bits 11-16) cleared; the party and
 //   guest bits stay (a quick code keeps its own)
 function quickOfMt(mt) { const q = { 2: 1, 4: 3, 6: 5, 9: 8 }[baseMt(mt)]; return ((q != null ? (((mt | 0) & ~0xF) | q) : (mt | 0)) & ~(0x3F << 11)); }
@@ -6579,6 +6650,131 @@ function seasonFinalAt(nowMs, notes, settled, rows, elpHist) {
     }
   }
   return { final: !waiting.length || nowMs >= p.close + SEASON_FINAL.CAP_MS, waiting };
+}
+// O1152 H3 piece B (2026-12-03): the season state -- SEASON_STATE_FILE { fin: { season: unix minute the standings were first
+//   final (seasonFinalAt) }, rep: { season: unix minute the pulse first said final = 1 }, chk: { season: unix minute the next
+//   season's first run checked it } } (the season rewards add their own keys, processSeasonGrants). Main app only (the playtest /
+//   demo job publishes no season part: PT_MODE).
+//   - the pulse's final is LATCHED: once it said 1 for a closed season it says 1 until the next season opens (seasonPulseTail
+//     zeroes it then). The interface (season-iface section 2) promises the client the board never goes back to "being settled"
+//     once final -- the rewards' later rounds (a late settle that moves a tier) must not take it back.
+//   - the first run of season N checks that season N - 1 was ever said final; a season that opened without it (the job stalled
+//     through the break, the standings never settled) is a loud warning on the run's first lines (the coordinator 2026-12-03:
+//     no change to the settle for it -- rare, nobody loses points -- but the duty list at the turn watches for it).
+const SEASON_STATE_FILE = process.env.SEASON_STATE_FILE || 'season-state.json';
+function loadSeasonState() {
+  try { const o = JSON.parse(fs.readFileSync(SEASON_STATE_FILE, 'utf8')); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch (e) {}
+  return {};
+}
+function saveSeasonState(s) {
+  if (PT_MODE) return;
+  try { writeStateFile(SEASON_STATE_FILE, JSON.stringify(s, null, 0)); } catch (e) { ghWarn('write ' + SEASON_STATE_FILE + ' failed: ' + (e && e.message)); }
+}
+// pure: the final this run reports for the season the clock sits in at nowMs, and whether `st` changed. v2Final = seasonFinalAt's
+//   reading; hold (optional, the rewards: { on, done }) = while on and not done the report waits for the first round of rewards,
+//   at most until the close + SEASON_FINAL.GRANT_CAP_MS (piece C). Latched: a season once reported stays final.
+function seasonFinalReport(st, nowMs, v2Final, hold, rows) {
+  const p = seasonPhaseAt(nowMs, rows);
+  if (p.open || p.close == null) return { final: false, changed: false };
+  const k = String(p.id), min = Math.floor(nowMs / 60000);
+  st.fin = st.fin || {}; st.rep = st.rep || {};
+  if (st.rep[k] != null) return { final: true, changed: false };
+  let changed = false;
+  if (v2Final && st.fin[k] == null) { st.fin[k] = min; changed = true; }
+  const held = !!(hold && hold.on && !hold.done && nowMs < p.close + SEASON_FINAL_GRANT_CAP_MS);
+  if (st.fin[k] != null && !held) { st.rep[k] = min; return { final: true, changed: true }; }
+  return { final: false, changed };
+}
+// pure: the first run of an opened season (id >= 1) checks the season before it was ever said final -> { warn (text or null), changed };
+//   the same run keeps the season's ranked versus games base (st.base[id] = { pid: games } of xpState, the xp state as the run began,
+//   before any settle of the new season; players with none are left out) -- the season's 'matches' rewards count from it
+function seasonOpenCheck(st, nowMs, rows, xpState) {
+  const p = seasonPhaseAt(nowMs, rows);
+  if (!p.open || p.id < 1) return { warn: null, changed: false };
+  const k = String(p.id - 1);
+  st.chk = st.chk || {}; st.rep = st.rep || {};
+  if (st.chk[k] != null) return { warn: null, changed: false };
+  st.chk[k] = Math.floor(nowMs / 60000);
+  st.base = st.base || {};
+  if (st.base[String(p.id)] == null) { const b = {}; for (const q of Object.keys(xpState || {})) { const n0 = rankedGamesOf(xpState[q]); if (n0 > 0) b[q] = n0; } st.base[String(p.id)] = b; }
+  return { warn: st.rep[k] != null ? null : ('season ' + p.id + ' opened but season ' + k + ' was never said final on the pulse (the job stalled through the break, or its standings never settled): its last matches may settle into season ' + p.id + ' -- check the duty list (O1152)'), changed: true };
+}
+// the rewards' hold on the final (piece C): at most this long after the close (18:00 Beijing on 2026-12-31) the pulse says final anyway
+const SEASON_FINAL_GRANT_CAP_MS = 360 * 60000;
+// ---- O1152 H3 piece C (2026-12-03): the season rewards (points-plan.js SEASON_REWARDS; season-iface section 7; the user 12-02 via
+//   the coordinator: "write what is due when the standings are final, again until the evening's opening, only add") ----
+//   The grant bits of a closed season are written by processSeasonGrants (main) from the season's two boards and match counts:
+//   from the run the standings are final (seasonFinalAt) until the first run of the next season has written its round
+//   (seasonGrantWindow), every run ORs into each player's grant row the bits due by the boards as they stand then -- so the union
+//   of "the standings at the final" and "the boards frozen at the opening" (architecture decision 10: better one bit too many than
+//   one player wronged). After that round the season's bits never move again. Bits only ever added (the floor, piece A).
+//   - two rules of the coordinator (2026-12-02): a failure of this step lets the final go (the pulse holds the final for the first
+//     round at most until the close + SEASON_FINAL_GRANT_CAP_MS), and the step has a switch that needs no code push: the
+//     repository secret SEASON_GRANTS (validate.yml passes secrets.SEASON_GRANTS; a secret so the disaster-recovery layers can read
+//     the run step): 'off' = no round, the final by its plain reading
+//   - a grant-box read that is not complete writes nothing that run (a row on a page not read must never be written over); a
+//     points board read that is not complete writes what it read but does not count the round as done
+const SEASON_GRANTS_ON = !/^(off|0|false|no)$/i.test(String(process.env.SEASON_GRANTS || '').trim());
+// our own accounts (test / ops) on the two boards: the repository SECRET SEASON_GRANT_EXCLUDE (17-digit account ids, comma or space
+//   separated; validate.yml passes secrets.SEASON_GRANT_EXCLUDE) -- they get no reward bit and take no rank (the next real player
+//   moves up into the top 100). Nothing is deleted off the boards; the public log names only how many were left out.
+const SEASON_GRANT_EXCLUDE = new Set(String(process.env.SEASON_GRANT_EXCLUDE || '').split(/[\s,]+/).filter((s) => /^\d{17}$/.test(s)));
+const SEASON_GRANT = Object.freeze({
+  PER_RUN: Math.max(1, Number(process.env.SEASON_GRANTS_PER_RUN) || 200),   // rows a run writes (12-02 13:2xZ one run wrote 215 xp rows, all landed)
+  WRITE_BUDGET_MS: 90000,                                                    // the lane's own time for its writes
+  STOP_AT_MS: 420000,                                                        // no write starts this long after the run began (job limit 600 s)
+});
+// pure: a player's ranked versus games on his xp state entry (the career matrix, O111: careerCellAdd keys a cell '<mode index>:<character
+//   code>', the mode index of CAREER_MODES -- 'ranked' is 1 -- so every '1:<code>' cell; a ranked seat of a mixed table is counted there
+//   too, O716)
+function rankedGamesOf(xpEntry) {
+  const cm = (xpEntry && xpEntry.cm && typeof xpEntry.cm === 'object') ? xpEntry.cm : {};
+  const pre = CAREER_MODES.indexOf('ranked') + ':';
+  let n = 0;
+  for (const k of Object.keys(cm)) if (k.indexOf(pre) === 0 && Array.isArray(cm[k])) n += Math.max(0, cm[k][0] | 0);
+  return n;
+}
+// pure: the word-0 bits due to one player for season S. p = { vsLp, vsRank, elpLp, elpRank, games } (null = no row / not placed);
+//   the tier is the higher of the two boards' (LP_SEG through points-plan.js lpTierIdx, the client's own scale); a 'tier' row is
+//   due from its tier up (a diamond gets gold, platinum and diamond); 'top' by the board's rank (1 = first); 'matches' by the
+//   season's ranked versus games + competitive endless runs
+function seasonGrantDue(S, p, table) {
+  const rows = (table || pointsPlan.SEASON_REWARDS || {})[S] || [];
+  const tierOf = (lp) => (lp == null || !Number.isFinite(Number(lp)) ? -1 : pointsPlan.lpTierIdx(Number(lp) | 0));
+  const tier = Math.max(tierOf(p && p.vsLp), tierOf(p && p.elpLp));
+  let w0 = 0;
+  for (const r of rows) {
+    if (!(r.bit >= 0 && r.bit < 32)) continue;   // word 0 only (the permanent word)
+    let due = false;
+    if (r.kind === 'matches') due = ((p && p.games) | 0) >= r.min;
+    else if (r.kind === 'tier') due = tier >= r.tier;
+    else if (r.kind === 'top') { const rk = r.board === 'versus' ? (p && p.vsRank) : (p && p.elpRank); due = rk != null && rk >= 1 && rk <= r.n; }
+    if (due) w0 |= (1 << r.bit);
+  }
+  return w0 | 0;
+}
+// pure: the round this run writes, or null. { S, round: 'break' (the closed season S, its standings final) | 'last' (the first run
+//   of season S + 1 not yet done with S) }. st = the season state (st.g[S] = { first, last } unix minutes).
+function seasonGrantWindow(st, nowMs, v2Final, rows) {
+  const p = seasonPhaseAt(nowMs, rows), g = (st && st.g) || {};
+  if (!p.open && p.close != null) {
+    const k = String(p.id);
+    return (v2Final || (st && st.fin && st.fin[k] != null)) ? { S: p.id, round: 'break' } : null;
+  }
+  if (p.open && p.id >= 1) {
+    const k = String(p.id - 1);
+    return (g[k] && g[k].last != null) ? null : { S: p.id - 1, round: 'last' };
+  }
+  return null;
+}
+// pure: ranks over rows [{ sid, score, steamRank }]: the score as the job knows it (descending), ties by Steam's own rank, then the
+//   order given -> Map sid -> rank (1 = first)
+function seasonRanks(rows) {
+  const r = rows.map((x, i) => ({ sid: String(x.sid), s: Number(x.score) || 0, k: Number.isFinite(Number(x.steamRank)) && Number(x.steamRank) > 0 ? Number(x.steamRank) : Infinity, i }));
+  r.sort((a, b) => (b.s - a.s) || (a.k - b.k) || (a.i - b.i));
+  const out = new Map();
+  r.forEach((x, i) => out.set(x.sid, i + 1));
+  return out;
 }
 // O1152: the season part of the pulse row (writePulse): [PULSE_SEASON, 1, id, open (1 / 0), close (unix minute, 0 = none),
 //   nextId, nextOpen (unix minute, 0 = none), rush (the points multiplier in force x 1000; 1000 = none), final (1 = the closed
@@ -8297,9 +8493,12 @@ function creditXp(g, matchType, scores, rankOf, xp, changedXp, xpState, leavers,
 // friend-room level; a 20-level run ~= one matchmade game). Client mirror: RANKED_CONFIG.XP.ENDLESS +
 // rating-store computeGameXpEndless -- value-pinned by the companion repo's lockstep test.
 const ENDLESS_XP = { perDepth: 9 };
-function computeXpEndless(startDepth, endDepth, boostMult) {
+// O1197 R-B: xpMul = points-plan.js endlessXpMul() (1 + 2 x ENDLESS_XP_X, the rules-cfg; 1 = none, the default) inside the same rounding,
+//   last (the client's computeGameXpEndless multiplies in the same order: PER_DEPTH x delta x boost x xpMul). The settle of a run reads the
+//   multiplier of the run that settles it (a late one too); the reissue of layers played before (reissueXpGain) passes none (x 1).
+function computeXpEndless(startDepth, endDepth, boostMult, xpMul) {
   const delta = Math.max(0, (endDepth | 0) - (startDepth | 0));
-  return Math.max(0, Math.round(ENDLESS_XP.perDepth * delta * (boostMult == null ? 1 : boostMult)));
+  return Math.max(0, Math.round(ENDLESS_XP.perDepth * delta * (boostMult == null ? 1 : boostMult) * (xpMul == null ? 1 : xpMul)));
 }
 // credit for one settled type-7 group: every record WRITER (seat-deduped) except abandoners; valid and
 // innocent earn the same (no outcome to gate on). xpState is touched only for the pre-credit level read.
@@ -8312,7 +8511,7 @@ function creditXpEndless(g, tail, xp, changedXp, spSet, mult) {   // O216: class
     if (cls === 'abandoner') continue;
     const bm = xpBoostMult(xpLevelOf(xp[sid] | 0), !!(spSet && spSet.has(String(sid))));
     const sd = (typeof tail.startOf === 'function' && tail.startOf(sid) != null) ? (tail.startOf(sid) | 0) : (tail.startDepth | 0);   // cloud audit Q237: the team competitive lane passes each writer's own start
-    const gain = Math.round(computeXpEndless(sd, tail.endDepth, bm) * ((mult > 0 && isFinite(mult)) ? mult : 1));
+    const gain = Math.round(computeXpEndless(sd, tail.endDepth, bm, pointsPlan.endlessXpMul()) * ((mult > 0 && isFinite(mult)) ? mult : 1));   // O1197 R-B
     if (gain > 0) { xp[sid] = (xp[sid] | 0) + gain; changedXp[sid] = xp[sid]; }
     if (EVT_ON && gain > 0) eventPass.note(RUN, 'endless', sid, g, { a: sd, tail, mult });   // O1115: event units by the depth paid (never throws)
     console.log('  xp-endless ' + plog(sid) + ' ' + cls + ' depth ' + sd + '->' + (tail.endDepth | 0)
@@ -9327,6 +9526,15 @@ function elpLinesAt8(st, fam, s, t) {
   const p = at && at.byFam && at.byFam[fam] && at.byFam[fam].pass;
   return (Array.isArray(p) && p.length === LP_SEG.length) ? p : pointsPlan.ELP8.PRIOR[fam];
 }
+// O1197 R-A: the table a run's catch-up reads the place on -- the newest recorded version 8 (or later) table of season s at or before t
+//   (the run's first sight), as { pass, n } of family fam (n = its placed players); null = none recorded (the prior lines: nobody is
+//   caught up until the family's lines are its players', ELP8.CATCH.N_MIN). The same records as elpLinesAt8.
+function elpTabAt8(st, s, t, fam) {
+  let at = null;
+  for (const x of ((st && st.elpTab) || [])) if ((x.season | 0) === (s | 0) && x.ms <= t && (!at || x.ms > at.ms) && elpTabVer(x) >= 8) at = x;
+  const b = at && at.byFam && at.byFam[fam];
+  return (b && Array.isArray(b.pass) && b.pass.length === LP_SEG.length) ? { pass: b.pass, n: b.N | 0 } : null;
+}
 function elpLinesByFam8(st, s, t) { const out = {}; for (const fam of pointsPlan.ELP_FAMS) out[fam] = elpLinesAt8(st, fam, s, t); return out; }
 // the version 8 tables a run's target / points may have read: in force a day before the job first saw it, at that moment, and now
 function elpCandidateTabs8(st, s, firstSeen, nowMs) {
@@ -10200,15 +10408,27 @@ function elpSettleRunLv8(st, p, c, h, r, fam, s, nowMs, ctx) {
   const X8 = elpLvExtra8Before(st, p, c, h, fam, s, rid, at, nowMs, ctx);
   for (const rd of elpLvExtraReads(X8, reads, !!team)) reads.push(rd);   // Q451: the pick and the seed only
   const placing = c.placed ? -1 : Math.min(ELP.MIN_RUNS - 1, c.n | 0);
+  // O1152: the season's closing rush for this run -- only when its last segment came inside the window (r[6], the job's time of it):
+  //   a run that ended before the window and settles in it (idle, a late retry, a parked run) settles as its player saw it end
+  const rushR8 = (RUSH_RUN > 1 && RUSH_FROM != null && Number(r[6]) >= RUSH_FROM) ? RUSH_RUN : 1;
   const off = pointsPlan.targetOffset(seed), cur = Math.max(0, Math.min(LP_MAX, c.lp | 0));
   const val = c.placed
-    ? (a) => { let best = null; for (const tb of tabs8) { const sl = pointsPlan.endlessSettleLv8(cur, depth >= a.t, a.rd.x.Lm, tb[fam], off, fam, pointsPlan.elpLineOfL8(a.rd.L)); if (!best || sl.nv > best.sl.nv) best = { score: sl.nv, sl }; } return best; }
+    ? (a) => { let best = null; for (const tb of tabs8) { const sl = pointsPlan.endlessSettleLv8(cur, depth >= a.t, a.rd.x.Lm, tb[fam], off, fam, pointsPlan.elpLineOfL8(a.rd.L), rushR8); if (!best || sl.nv > best.sl.nv) best = { score: sl.nv, sl, tb }; } return best; }
     : (a) => ({ score: -a.t });
   const ch = elpLvChoose8(reads, depth, seed, quit, placing, resumed8, val), after = ch.carry.after;
   let d = 0, flags = 0, seeded = false;
   const T = ch.pick.t, pass = depth >= T;
+  let catchUp = 0, catchDes = 0;
   if (c.placed) {
-    const pk8 = ch.pick.v.sl;
+    let pk8 = ch.pick.v.sl;
+    // O1197 R-A: the catch-up, once, on the reading the pick took (its level and the table it was picked on: the gain) with the table in
+    //   force when the run began (elpTabAt8: the place) -- a passed run of a catch-up run (CATCH_ON) that did not end in a closing
+    //   window / break (elpCatchOffAt at its last segment, r[6]); points-plan.js says who it reaches (solo, a table of N_MIN players)
+    if (CATCH_ON && pass && !elpCatchOffAt(Number(r[6]) || at)) {
+      const ct = elpTabAt8(st, s, at, fam);
+      const slC = ct ? pointsPlan.endlessSettleLv8(cur, pass, ch.pick.rd.x.Lm, ch.pick.v.tb[fam], off, fam, pointsPlan.elpLineOfL8(ch.pick.rd.L), rushR8, ct) : null;
+      if (slC && (slC.plan.catchUp | 0) > 0) { pk8 = slC; catchUp = slC.plan.catchUp | 0; catchDes = slC.plan.des | 0; }
+    }
     c.lp = pk8.nv; d = pk8.nv - cur;
     flags = (pk8.protect ? ELP.PROTECT_RS : 0) | (pk8.clamped ? RECEIPT_F.SERIES : 0);
   } else if (((c.n | 0) + 1) >= ELP.MIN_RUNS) {
@@ -10225,7 +10445,7 @@ function elpSettleRunLv8(st, p, c, h, r, fam, s, nowMs, ctx) {
   c.n = (c.n | 0) + 1; c.t = nowMs;
   c.ring = receiptPush(c.ring || [], elpRunRk(s, r[8]), d, flags, 0xff);
   const alts = new Set(reads.filter((rd) => !rd.verdictOnly).map((rd) => pointsPlan.elpTargetOfL8(rd.L, seed))).size;
-  return { d, T, pass, seeded, teamH: team ? team.L : undefined, alts, held: false, lv: [ch.carry.rd.x.L, after.L, after.s], v8: true, ...(ch.pick.rd.verdictOnly ? { silver: true } : {}) };
+  return { d, T, pass, seeded, teamH: team ? team.L : undefined, alts, held: false, lv: [ch.carry.rd.x.L, after.L, after.s], v8: true, ...(catchUp ? { catchUp, des: catchDes } : {}), ...(ch.pick.rd.verdictOnly ? { silver: true } : {}) };
 }
 // a conviction took version 8 run `gone` out of entry h: the family's version 8 level is replayed from the state before it through
 //   every later settled version 8 run of the family on its own recorded result (r[10][6]; elpLevelReplay's rule) -- their points stay
@@ -13406,6 +13626,19 @@ async function main() {
   // O1152: a synthetic season clock or a drill table is a test / drill / replay setting, never the live job's (test/season-clock.js
   //   [9]: no workflow sets either) -- said loudly at the top of the log whenever one is set
   if (process.env.SEASON_NOW || process.env.SEASON_TABLE) console.log('!!! season clock overridden: ' + (process.env.SEASON_NOW ? 'SEASON_NOW=' + process.env.SEASON_NOW + ' ' : '') + (process.env.SEASON_TABLE ? 'SEASON_TABLE ' + ((sandboxOn() || process.env.SEASON_NOW) ? 'read' : 'ignored (neither a sandbox run nor a synthetic clock)') + ' ' : '') + '-- a test / drill / replay setting, never the live job (O1152)');
+  // O1152: the season state (loadSeasonState: the pulse's latched final, the opening check, the rewards' rounds) and the opening
+  //   hold (SEASON_OPEN_HOLD, seasonOpenHoldFor) -- first in the run, before any reading of the season clock
+  const seasonState = PT_MODE ? {} : loadSeasonState();
+  if (!PT_MODE) {
+    const oh = seasonOpenHoldFor(seasonState, seasonNowMs(), SEASON_OPEN_HOLD_ON);
+    SEASON_OPEN_HELD = oh.held;
+    if (oh.warn) ghWarn('!!! ' + oh.warn);
+    if (oh.held != null) RUN.seasonOpenHeld = String(oh.held);
+  }
+  RUSH_RUN = PT_MODE ? 1 : rushNow(seasonNowMs(), pointsPlan.RUSH_X);   // O1152 (a bad rules-cfg configures RUSH_X 0: off)
+  RUSH_FROM = RUSH_RUN > 1 ? rushFromAt(seasonNowMs()) : null;
+  CATCH_ON = !PT_MODE && pointsPlan.elpCatchK() > 0;   // O1197 R-A (the version gate below may still turn it off)
+  if (RUSH_RUN > 1) { const p = seasonPhaseAt(seasonNowMs()); console.log('season rush: ranked points x' + RUSH_RUN + ' (season ' + p.id + ' closes ' + new Date(p.close).toISOString() + (p.open ? '' : ', in its break') + '; O1152)'); }
   const missing = [];
   if (!KEY) missing.push('STEAM_PUBLISHER_KEY');
   if (!APPID) missing.push('APPID');
@@ -13427,6 +13660,15 @@ async function main() {
   const lr = await getJson(BASE + '/ISteamLeaderboards/GetLeaderboardsForGame/v2/?key=' + KEY + '&appid=' + APPID + '&format=json');
   if (lr.status === 403) { ghErr('403 (key has no access)'); process.exit(1); }
   if (!lr.ok) { ghErr('GetLeaderboardsForGame HTTP ' + lr.status); process.exit(1); }
+  // O1152 (the coordinator 12-02 14:5x): the rush only once the version gate stands at the season package (RUSH_MIN_GATE) -- the
+  //   packages before it neither show a doubled line nor know the rush; a RUSH_X turned on early (or a gate unreadable) settles
+  //   nothing doubled and warns, whatever the order of the launch steps
+  if (RUSH_RUN > 1 || CATCH_ON) {   // O1197: the catch-up waits for the same gate
+    let gate = null;
+    try { const f = ((lr.json && lr.json.response && lr.json.response.leaderboards) || []).find((x) => String(x.name || x.Name) === 'version_gate'); if (f) { const br = await readBoardAll(f.id || f.ID, 'version gate board'); gate = br.ents.length ? Math.max.apply(null, br.ents.map((e) => e.score | 0)) : null; } } catch (e) { gate = null; }
+    if (RUSH_RUN > 1) { if (!(gate >= RUSH_MIN_GATE)) { ghWarn('season rush: RUSH_X is on but the version gate ' + (gate == null ? 'is unreadable' : 'stands at ' + gate) + ', under the season package ' + RUSH_MIN_GATE + ' -- nothing doubled this run (O1152)'); RUSH_RUN = 1; RUSH_FROM = null; } }
+    if (!(gate >= RUSH_MIN_GATE) && CATCH_ON) { ghWarn('endless catch-up: ELP_CATCH is on but the version gate ' + (gate == null ? 'is unreadable' : 'stands at ' + gate) + ', under the season package ' + RUSH_MIN_GATE + ' -- no catch-up this run, the pulse says 0 (O1197)'); CATCH_ON = false; }
+  }
   // playtest bootstrap: provision the channel's own boards (idempotent -- find-or-create by
   // name is listing-lag immune) and enforce the forbidden set BEFORE anything settles. A
   // forbidden board present is a provisioning error severe enough to stop the whole run: the
@@ -13498,6 +13740,14 @@ async function main() {
     : null;
   const prevLpId = prevLpLb ? (prevLpLb.id || prevLpLb.ID) : null;
   if (seasonId > 0 && !PT_MODE) console.log('season ' + seasonId + ': points -> ' + lpCur.name + (prevLpId ? (' (soft-reset source ' + seasonBoardName(LP_LB, seasonId - 1) + ')') : ' (no previous-season board)'));
+  // O1152 H3 piece B: the first run of a season checks the season before it was said final -- loud on the run's first lines when it
+  //   was not (seasonState is loaded at the top of main, with the opening hold)
+  let SEASON_GRANT_HOLD = null;   // piece C: { on, done } of the season rewards' first round, read by writePulse
+  if (!PT_MODE) {
+    const oc = seasonOpenCheck(seasonState, seasonNowMs(), null, loadXp());   // + the new season's games base (the xp state as the run began)
+    if (oc.changed) saveSeasonState(seasonState);
+    if (oc.warn) { ghWarn('!!! ' + oc.warn); RUN.seasonFinalMissed = String(seasonId - 1); }
+  }
   // ---- O480 points receipts of this run (test/receipt-ring.js) ----
   //   receipts: sid -> the events of the player this run not yet on his row, in order ({ mh, change, set, clear }). They ride his
   //   next points write (writeLpRow: whichever writer comes first this run -- a lone-1V1 payment, a confession fine or refund, the
@@ -13888,7 +14138,7 @@ async function main() {
     if (!sk || !Number.isFinite(sk.mu) || !Number.isFinite(sk.sigma)) return null;
     const disp = ts.displayRating(sk.mu, sk.sigma), rr = rankedRatingOf(sk);
     const plan = rr ? ts.displayRating(rr.mu, rr.sigma) : disp;
-    return { disp, plan, det: ratingDetails(plan, cuOf(sk)), mu: sk.mu, sigma: sk.sigma };   // O1093: + his deserved points (the 4th int)
+    return { disp, plan, det: ratingDetails(plan, cuOf(sk), spOf(sk), slOf(sk)), mu: sk.mu, sigma: sk.sigma };   // O1093: + his deserved points (the 4th int); O1107: + his sprint pair (5th / 6th, in his sprint only)
   };
   // his write of that board waiting for its retry (meant for the board this job writes), or null
   const rowWaiting = (f, sid) => { const e = lpBacklog[pid(String(sid))], w = e && e[f]; return (w && ROW_LB[f] && w.b === ROW_LB[f]) ? w : null; };
@@ -14301,6 +14551,10 @@ async function main() {
       return best;
     } catch (e) { return null; }
   };
+  // O1152: the closed season's standings final by their plain reading (seasonFinalAt: the ranked versus keys first seen before the
+  //   close settled + the competitive endless runs of the closed season, off the chain memory as this run saved it) -- read by the
+  //   pulse (writePulse) and by the season rewards (processSeasonGrants, H3 piece C)
+  const seasonFinalNow = () => (PT_MODE ? { final: false, waiting: [] } : seasonFinalAt(seasonNowMs(), startsPending, (m) => processed.has(m), null, (() => { try { return loadSolo().hist || {}; } catch (e) { return {}; } })()));
   const writePulse = async () => {
     if (!APPLY_MMR) return;
     const name = CRON_PULSE_LB || (sandboxOn() ? 'cron_pulse_test' : 'cron_pulse');
@@ -14317,9 +14571,17 @@ async function main() {
     const minute = Math.floor(Date.now() / 60000);
     // O1152: the closed season's standings final? (seasonFinalAt: the ranked versus keys first seen before the close, settled)
     //   (+ the competitive endless runs of the closed season, off the chain memory as this run saved it)
-    const sFin = PT_MODE ? { final: false, waiting: [] } : seasonFinalAt(seasonNowMs(), startsPending, (m) => processed.has(m), null, (() => { try { return loadSolo().hist || {}; } catch (e) { return {}; } })());
+    const sFin = seasonFinalNow();
+    // O1152 H3 piece B: the pulse says the LATCHED final (seasonFinalReport): once 1 for a closed season, 1 until the next opens;
+    //   held back while the season rewards' first round is still being written (SEASON_GRANT_HOLD, processSeasonGrants)
+    if (!PT_MODE) {
+      const fr = seasonFinalReport(seasonState, seasonNowMs(), sFin.final, SEASON_GRANT_HOLD);
+      if (fr.changed) saveSeasonState(seasonState);
+      if (fr.final !== sFin.final) console.log('season close: final ' + (fr.final ? 1 : 0) + ' on the pulse (standings ' + (sFin.final ? 'final' : 'not final') + ' this run; ' + (fr.final ? 'latched' : 'the rewards\' first round still being written') + ', O1152)');
+      sFin.final = fr.final;
+    }
     if (sFin.waiting.length) console.log('season close: ' + sFin.waiting.length + ' ranked versus match(es) / competitive endless run(s) begun before the close still unsettled' + (sFin.final ? ' -- final anyway (the cap)' : ' -- standings not final yet') + ': ' + sFin.waiting.slice(0, 8).join(' ') + ' (O1152)');
-    const r = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: id, steamid: carrier, score: minute, scoremethod: 'ForceUpdate', format: 'json' }, pulseDetails((RULES_CFG.bad || PT_MODE) ? null : RULES_CFG).concat(PT_MODE ? [] : seasonPulseTail(seasonNowMs(), 1000, null, sFin.final)));   // O989: + the rules-cfg in force (none while the file is unusable: couch matches wait; none on the playtest / demo job: no build of theirs seats a guest)
+    const r = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: id, steamid: carrier, score: minute, scoremethod: 'ForceUpdate', format: 'json' }, pulseDetails((RULES_CFG.bad || PT_MODE) ? null : pulseCfgOf(RULES_CFG, CATCH_ON && !elpCatchOffAt(seasonNowMs()))).concat(PT_MODE ? [] : seasonPulseTail(seasonNowMs(), Math.round(RUSH_RUN * 1000), null, sFin.final)));   // O989: + the rules-cfg in force (none while the file is unusable: couch matches wait; none on the playtest / demo job: no build of theirs seats a guest)
     const ok = r.ok && !(r.json && r.json.result && r.json.result.result && r.json.result.result !== 1);
     if (ok) { RUN.pulse = String(minute); console.log('cron pulse: ' + name + ' = minute ' + minute + ', rules ' + RULES_VER + ((!RULES_CFG.bad && RULES_CFG.rev) ? ', rules-cfg rev ' + RULES_CFG.rev : '') + (PT_MODE ? '' : (() => { const p = seasonPhaseAt(seasonNowMs()); return ', season ' + p.id + (p.open ? '' : ' closed') + (sFin.final ? ', final' : '') + (p.close != null ? ' (close ' + new Date(p.close).toISOString() + ')' : ''); })())); }
     else { RUN.pulse = 'write failed'; ghWarn('cron pulse: write failed HTTP ' + r.status + ' ' + String(r.text).slice(0, 140)); }
@@ -14858,12 +15120,12 @@ async function main() {
         const evs = [];   // O480: one receipt per payment (its match key; a claim queued before O480 carries none)
         for (const p of ps) {
           const so = skillL[p.op] || ts.DEFAULTS;
-          const plan = reducedStakesPlan([{ steamID: sid, seat: 0, mmr, rank: 1, lp: cur, des: cuOf(skillL[pid(sid)]) }, { steamID: '~' + p.op, seat: 1, mmr: ts.displayRating(so.mu, so.sigma), rank: 2, lp: 0 }], 2, 0, 0);   // O1093: his deserved points, as at any settle
+          const plan = reducedStakesPlan([{ steamID: sid, seat: 0, mmr, rank: 1, lp: cur, des: cuOf(skillL[pid(sid)]) }, { steamID: '~' + p.op, seat: 1, mmr: ts.displayRating(so.mu, so.sigma), rank: 2, lp: 0 }], 2, 0, 0, RUSH_RUN);   // O1093: his deserved points, as at any settle; O1152: + the run's rush
           // the settle's own line (points-plan.js settleLine: the winner's row, or lpDelta at place 1 of 2; won either way, so the
           //   series clamp reads a win). O717: the payment is a settled match on his ring like any, so a placement match of the
           //   season settles by its rules (placementMode on the ring before it: the row, his queued receipts, the payments before)
           //   -- for a win only the cap under master can bite.
-          const sl = settleLine(cur, (plan && plan[sid]) || null, 1, 2, versusLine(placementMode(seasonId, seeded, lpPlan(sid, e ? e.det : null, null, evs).det)));
+          const sl = settleLine(cur, (plan && plan[sid]) || null, 1, 2, versusLine(Object.assign(placementMode(seasonId, seeded, lpPlan(sid, e ? e.det : null, null, evs).det), { sprint: spOf(skillL[pid(sid)]) })));   // O1107: + his sprint target
           const before = cur;
           cur = sl.nv;
           if (p.m) evs.push({ mh: mhOfKey(p.m), change: cur - before, clear: 0xff,
@@ -15261,6 +15523,7 @@ async function main() {
     catch (e) {
       const back = JSON.parse(keep);
       RUN.elpSettled = settledBefore;
+      delete RUN.elpCatch;   // O1197: the lane's count goes with its settles
       st.hist = back[0];
       if (back[1] === null) delete st.elpTeam; else st.elpTeam = back[1];
       if (back[2] === null) delete st.elpTab; else st.elpTab = back[2];
@@ -15292,14 +15555,33 @@ async function main() {
       st.elp3.q451 = { at: nowMs, season: seasonId | 0, players: lf.players, runs: lf.runs };
       console.log('endless points: Q451 pass (once a season) -- ' + lf.runs + ' level chain(s) of ' + lf.players + ' player(s) a late segment raised after their run settled, walked again at the depth it holds now: an extra reading each (no points move; it counts for his next verdict and placement only)');
     }
+    // O1197 R-A: the catch-up's switch as this run reads it at the season clock's now (CATCH_ON, outside the closing window / break),
+    //   kept in the chain memory with the instant it last changed, st.elpCatch = [on, ms] (the job's clock; absent = off) -- the log's
+    //   and the drill's record of when it stopped for the closing rush and came back with the next season
+    let catchSw = false;
+    {
+      const on = (CATCH_ON && !elpCatchOffAt(seasonNowMs())) ? 1 : 0, was = Array.isArray(st.elpCatch) ? (st.elpCatch[0] | 0) : 0;
+      if (on !== was) {
+        console.log('endless catch-up: ' + (on ? 'on (K ' + pointsPlan.elpCatchK() + ', up to tier ' + pointsPlan.elpCatchTop() + ')' : 'off (' + (!CATCH_ON ? 'ELP_CATCH 0 or the version gate' : 'the closing window / the break') + ')') + ' from this run' + (Array.isArray(st.elpCatch) ? ' (was ' + (was ? 'on' : 'off') + ' since ' + new Date(Number(st.elpCatch[1]) || 0).toISOString() + ')' : '') + ' (O1197)');
+        st.elpCatch = [on, nowMs]; catchSw = true;
+      }
+    }
     const done = elpSettleAll(st, seasonId, nowMs);
     if (done.bad && done.bad.length) ghWarn('endless points: ' + done.bad.length + ' damaged history entr' + (done.bad.length === 1 ? 'y' : 'ies') + ' left alone (first ' + String(done.bad[0]).slice(0, 8) + ') -- their runs settle nothing until the state is repaired');
-    for (const x of done) console.log('  endless points ' + x.k.split('|')[1] + ' ' + x.k.slice(0, 8) + ': run ' + (x.runId >>> 0).toString(16) + (x.noRun ? ' seeded without a new run (three settled runs or more, no placement)' : ' target ' + x.T + (x.pass ? ' passed' : ' missed')) + ' -> ' + (x.d >= 0 ? '+' : '') + x.d + (x.seeded && !x.noRun ? ' (placement done: seeded)' : '') + (x.held ? ' (a miss inside the old-client window, fewer than ' + ELP.MIN_RUNS_OLD + ' settled runs: no points taken)' : '') + (x.teamH !== undefined ? ' (team level ' + (x.teamH == null ? 'none' : x.teamH) + ')' : '') + (x.alts > 1 ? ' (best of ' + x.alts + ' targets his client may have shown)' : '') + (x.v8 ? ' [v8]' : ''));
+    for (const x of done) console.log('  endless points ' + x.k.split('|')[1] + ' ' + x.k.slice(0, 8) + ': run ' + (x.runId >>> 0).toString(16) + (x.noRun ? ' seeded without a new run (three settled runs or more, no placement)' : ' target ' + x.T + (x.pass ? ' passed' : ' missed')) + ' -> ' + (x.d >= 0 ? '+' : '') + x.d + (x.seeded && !x.noRun ? ' (placement done: seeded)' : '') + (x.held ? ' (a miss inside the old-client window, fewer than ' + ELP.MIN_RUNS_OLD + ' settled runs: no points taken)' : '') + (x.teamH !== undefined ? ' (team level ' + (x.teamH == null ? 'none' : x.teamH) + ')' : '') + (x.alts > 1 ? ' (best of ' + x.alts + ' targets his client may have shown)' : '') + (x.catchUp ? ' [catch-up +' + x.catchUp + ' toward ' + x.des + ', O1197]' : '') + (x.v8 ? ' [v8]' : ''));
     // Q402 / Q403: whose pass settled in another order than the job's own (the one that leaves him the most, of the orders his play may have had)
     for (const [p, i, n] of (done.picks || [])) console.log('  endless points ' + String(p).slice(0, 8) + ': the order of this pass taken among ' + n + ' his play may have had (#' + i + '; the job\'s own is #0)');
     if (done.dropped) console.log('  endless points: ' + done.dropped + ' picked order(s) given up -- somebody would have ended below what the job\'s own orders leave him; the pass settled in the job\'s own orders');
     RUN.elpSettled = (RUN.elpSettled | 0) + done.length;
+    // O1197 R-A (the season coordinator 2026-12-07, for the days after it is turned on): while the catch-up is on, one line a run -- the
+    //   runs it reached and the points it added in all. Counting only: nothing reads it back.
+    if (CATCH_ON) {
+      const cs = done.filter((x) => (x.catchUp | 0) > 0);
+      RUN.elpCatch = [cs.length, cs.reduce((a, x) => a + (x.catchUp | 0), 0)];
+      console.log('endless catch-up: ' + RUN.elpCatch[0] + ' run(s) caught up this run, +' + RUN.elpCatch[1] + ' points in all (K ' + pointsPlan.elpCatchK() + ', up to tier ' + pointsPlan.elpCatchTop() + '; counting only, O1197)');
+    }
     let ch = done.length > 0 || stamped;
+    if (catchSw) ch = true;   // O1197: the switch's record is state too
     const day = tiercutDay(seasonNowMs());
     if (tiercutDue(st, seasonId, day)) {
       const bans = await banSetOnce();   // Q338: null (not read) = the lines over everyone
@@ -16121,6 +16403,127 @@ async function main() {
     } catch (e) { ghWarn('classic owner lane failed: ' + (e && e.message)); }
     grantFloorSave();
   };
+  // O1152 H3 piece C: the season rewards (see SEASON_GRANTS_ON / seasonGrantDue / seasonGrantWindow). Runs on every exit path before
+  //   the pulse (the break runs mostly take the quiet exits) and before the classic lane (the last grant-box writer, which ORs this
+  //   run's writes). Sets SEASON_GRANT_HOLD for the pulse: the first round of a closed season not yet written -> { on, done }.
+  //   The scores are this job's own where it knows better than the board (versusScore / the chain memory, below): the last round has
+  //   no later round to catch a copy behind a write. A copy ahead of a later loss gives a bit that stays (only added -- architecture
+  //   decision 10). Self rows: cleared off the two boards by the ops duty list before the close (not filtered here).
+  //   Every failure lets the final go (SEASON_GRANT_HOLD = null) and writes what it can; nothing here throws out of the lane.
+  const processSeasonGrants = async () => {
+    RUN.seasonGrantLeft = 0;
+    if (PT_MODE) return;
+    if (!SEASON_GRANTS_ON) { SEASON_GRANT_HOLD = null; if (!processSeasonGrants._off) { processSeasonGrants._off = true; console.log('season grants: off (SEASON_GRANTS) -- no round, the final by its plain reading'); } return; }
+    let S = null;
+    try {
+      const nowS = seasonNowMs(), win = seasonGrantWindow(seasonState, nowS, seasonFinalNow().final);
+      if (!win) { SEASON_GRANT_HOLD = null; return; }
+      S = win.S;
+      const g = (seasonState.g = seasonState.g || {})[String(S)] = (seasonState.g[String(S)] || {});
+      SEASON_GRANT_HOLD = (win.round === 'break' && g.first == null) ? { on: true, done: false } : null;
+      const table = (pointsPlan.SEASON_REWARDS || {})[S] || [];
+      if (!table.length) {   // a season without rewards: nothing to write, the window closes at once (no log every run of the next season)
+        SEASON_GRANT_HOLD = null;
+        if (win.round === 'last' && g.last == null && APPLY_MMR) { g.last = Math.floor(nowS / 60000); saveSeasonState(seasonState); }
+        if (win.round === 'break' && !processSeasonGrants._noTable) { processSeasonGrants._noTable = true; console.log('season grants: season ' + S + ' has no reward table -- nothing to write'); }
+        return;
+      }
+      const list = (lr.json && lr.json.response && lr.json.response.leaderboards) || [];
+      const byName = (nm) => { const f = list.find((x) => String(x.name || x.Name) === nm); return f ? (f.id || f.ID) : null; };
+      const vsName = seasonBoardName(LP_LB, S), elName = seasonBoardName(ENDLESS_RATING_LB, S);
+      const vsId = byName(vsName), elId = byName(elName), gtId = byName(GRANT_LB) || await findOrCreateBoard(GRANT_LB, true);
+      // the coordinator's rule (2026-12-02): anything short of "rows still owed within this run's budget" lets the final go --
+      //   a grant box not resolved, a board missing or read incomplete never holds the pulse (the round stays open all the same)
+      if (!gtId) { SEASON_GRANT_HOLD = null; ghWarn('season grants: grant box unresolved -- no round this run, the final not held'); return; }
+      // a board not on the listing reads as empty and keeps the round open (never counted done on a board not read)
+      const vs = vsId ? await readBoardAll(vsId, 'season ' + S + ' points board') : { ents: [], complete: false };
+      const el = elId ? await readBoardAll(elId, 'season ' + S + ' endless points board') : { ents: [], complete: false };
+      if (!vsId || !elId) ghWarn('season grants: ' + (!vsId ? vsName : elName) + ' not on the listing -- read as empty, the round stays open, the final not held');
+      if (!vs.complete || !el.complete) SEASON_GRANT_HOLD = null;
+      // the scores as this run knows them (the advisor's review 12-03: the last round has no later round to catch a lagging copy):
+      //   versus -- the break (S = this run's season): written this run (lpWritten), else his failed write waiting (lpWaiting), else a
+      //   read behind his last write of this job (lpLast + lpReadStale) takes that write; the last round (S = the season before):
+      //   landed this run on last season's board (lpPrevWritten), else waiting for it (lpPrevWaiting), else the same stale-read rule
+      //   on that board. Endless -- the job's own chain memory (elpAllOf: placed with points) wins over the board row (it writes the
+      //   row from it). Players known only through such a write join the candidates when this run can name them (sidByPid).
+      const breakRound = S === seasonId, prevRound = S === seasonId - 1;
+      const versusScore = (sid, row) => {
+        if (breakRound) {
+          const w = lpWritten[sid]; if (w) return w.score | 0;
+          const lw = lpWaiting(sid); if (lw) return lw.v | 0;
+          const l = lpLast(sid); if (l && lpReadStale(row, l)) return l.v | 0;
+        } else if (prevRound) {
+          if (lpPrevWritten[sid] != null) return lpPrevWritten[sid] | 0;
+          const pw = lpPrevWaiting(sid); if (pw) return pw.v | 0;
+          const e = lpBacklog[pid(sid)], l = e && e.l;
+          if (l && prevLpName && l.b === prevLpName && lpLastLive(l, Date.now()) && lpReadStale(row, l)) return l.v | 0;
+        }
+        return row ? (row.score | 0) : null;
+      };
+      const vsSids = new Set(vs.ents.map((e) => String(e.steamID)));
+      if (breakRound) for (const s of Object.keys(lpWritten)) vsSids.add(String(s));
+      if (prevRound) for (const s of Object.keys(lpPrevWritten)) vsSids.add(String(s));
+      for (const k of Object.keys(lpBacklog)) { const e = lpBacklog[k]; if (((breakRound && e && e.w) || (prevRound && e && e.wp)) && sidByPid.has(k)) vsSids.add(String(sidByPid.get(k))); }
+      const vsRead = new Map(vs.ents.map((e) => [String(e.steamID), e]));
+      const vsRows = [...vsSids].map((sid) => {
+        const e = vsRead.get(sid), row = e ? { score: e.score | 0, det: decodeDetails(e.detailData) } : null, sc = versusScore(sid, row);
+        return sc == null ? null : { sid, score: sc, steamRank: e ? e.rank : undefined };
+      }).filter(Boolean);
+      const xpSt = loadXp(), soloSt = (() => { try { return loadSolo(); } catch (e) { return {}; } })();
+      const elRows = el.ents.map((e) => {
+        const sid = String(e.steamID), c = elpAllOf(soloSt, pid(sid), S);
+        if (c && c.placed && c.lp != null) return { sid, score: c.lp | 0, steamRank: e.rank };
+        const r = pointsPlan.elpRowOf(decodeDetails(e.detailData));
+        return (r && r.placed) ? { sid, score: e.score | 0, steamRank: e.rank } : null;
+      }).filter(Boolean);
+      // our own accounts (SEASON_GRANT_EXCLUDE) leave both lists before the ranks: no bit, no rank taken (the log names a count only)
+      const exN = [vsRows, elRows].map((rows) => { const n0 = rows.length; for (let i = rows.length - 1; i >= 0; i--) if (SEASON_GRANT_EXCLUDE.has(rows[i].sid)) rows.splice(i, 1); return n0 - rows.length; });
+      if (exN[0] + exN[1]) console.log('season grants: ' + (exN[0] + exN[1]) + ' rows of our own accounts left out (SEASON_GRANT_EXCLUDE)');
+      const vsRank = seasonRanks(vsRows), elRank = seasonRanks(elRows);
+      const vsLp = new Map(vsRows.map((r) => [r.sid, r.score])), elLp = new Map(elRows.map((r) => [r.sid, r.score]));
+      const base = ((seasonState.base || {})[String(S)]) || {};   // ranked versus games at the season's opening (season 0: none)
+      const gb = await readBoardAll(gtId, 'grant box (season ' + S + ')');
+      if (!gb.complete) { SEASON_GRANT_HOLD = null; ghWarn('season grants: grant box read incomplete -- no round this run (a row on a page not read is never written over), the final not held'); return; }
+      const onBoard = {};
+      for (const e of gb.ents) { const m = decodeGrantMask(decodeDetails(e.detailData)); if (m) { onBoard[String(e.steamID)] = m; grantNote(e.steamID, m); } }
+      const cands = [...new Set(vsRows.map((r) => r.sid).concat(elRows.map((r) => r.sid)))].sort();
+      const need = [];
+      for (const sid of cands) {
+        const p = pid(sid), c = elpAllOf(soloSt, p, S);
+        const games = Math.max(0, rankedGamesOf(xpSt[p]) - (base[p] | 0)) + (c ? (c.n | 0) : 0);
+        const due = seasonGrantDue(S, { vsLp: vsLp.has(sid) ? vsLp.get(sid) : null, vsRank: vsRank.get(sid), elpLp: elLp.has(sid) ? elLp.get(sid) : null, elpRank: elRank.get(sid), games }, null);
+        const have = grantMaskOf(sid, onBoard[sid]);
+        if ((due & ~(have[0] | 0)) !== 0) need.push({ sid, due, have });
+      }
+      const t0 = Date.now(), late = () => Date.now() - t0 >= SEASON_GRANT.WRITE_BUDGET_MS || Date.now() - (Number(RUN.t0) || Date.now()) >= SEASON_GRANT.STOP_AT_MS;
+      let nW = 0, nFail = 0;
+      for (const n of need) {
+        if (nW + nFail >= SEASON_GRANT.PER_RUN || late()) break;
+        const newMask = [((n.have[0] | 0) | n.due) | 0, n.have[1] | 0];
+        if (!APPLY_MMR) { nW++; continue; }
+        const det = [(GRANT_MAGIC | (GRANT_VER << 8)) | 0, Math.floor(nowMs / 60000) | 0, newMask[0] | 0, newMask[1] | 0];
+        const gw = await postFormDetails('/ISteamLeaderboards/SetLeaderboardScore/v1/', { key: KEY, appid: APPID, leaderboardid: gtId, steamid: n.sid, score: popcountWords(newMask), scoremethod: 'ForceUpdate', format: 'json' }, det);
+        const gOk = gw.ok && !(gw.json && gw.json.result && gw.json.result.result && gw.json.result.result !== 1);
+        if (gOk) { grantSeen[n.sid] = newMask; grantNote(n.sid, newMask); nW++; } else { nFail++; ghWarn('season grant write failed ' + plog(n.sid) + ': HTTP ' + gw.status + ' (next run)'); }
+      }
+      const left = need.length - (APPLY_MMR ? nW : 0);
+      RUN.seasonGrantLeft = left;
+      const whole = vs.complete && el.complete && left === 0;
+      const min = Math.floor(nowS / 60000);
+      if (APPLY_MMR && whole) {
+        if (win.round === 'break' && g.first == null) g.first = min;
+        if (win.round === 'last') g.last = min;   // (the season S + 1's games base is kept by seasonOpenCheck at its first run)
+        saveSeasonState(seasonState);
+      }
+      if (SEASON_GRANT_HOLD) SEASON_GRANT_HOLD.done = g.first != null;
+      console.log('season grants: season ' + S + ' (' + win.round + ' round) -- ' + cands.length + ' players on the two boards, ' + need.length + ' owed bits, '
+        + (APPLY_MMR ? ('written ' + nW + (nFail ? ', failed ' + nFail : '') + ', left ' + left) : ('dry run: would write ' + nW)) + (whole ? ' -- round done' : '') + ' (O1152 H3)');
+      RUN.seasonGrants = S + ':' + win.round + ':' + nW + '/' + need.length;
+    } catch (e) {
+      SEASON_GRANT_HOLD = null;   // a failure never holds the final
+      ghWarn('season grants failed (season ' + S + '): ' + (e && e.message) + ' -- the final is not held, the next run tries again');
+    } finally { grantFloorSave(); }
+  };
   // ---- chat moderation lane (public channel, knife 3.13c): harvest report snapshots -> automatic mutes + expiry sweep + private digest ----
   //   Rides every tick (idempotent: reporter watermark + per-window auto memory); boards are per app id (this job's APPID) so the
   //   playtest / demo channels get their own lane. Manual mutes are written straight onto the mute board by the ops tool (no repo list).
@@ -16368,7 +16771,7 @@ async function main() {
   };
 
   RUN.consistent = consistentMatches.length;
-  if (consistentMatches.length === 0) { console.log('no consistent matches'); await passQuiet('ahead'); await ebRetry(); await lpRetry(); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); await passQuiet('rows'); writeRunSummary(); return; }
+  if (consistentMatches.length === 0) { console.log('no consistent matches'); await passQuiet('ahead'); await ebRetry(); await lpRetry(); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await processSeasonGrants(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); await passQuiet('rows'); writeRunSummary(); return; }
   // cloud audit Q245: the solo chain memory is read before the fresh list -- a processed solo key the done memory remembers
   //   per owner comes back for a writer the lane never processed under it (soloReopenOwners); every other processed key
   //   stays out as before
@@ -16393,7 +16796,7 @@ async function main() {
     for (const [m, L] of seq.lag) if (L > 0) byMh.set(mhOfKey(m), m);
     for (const ev of streakEarly) { const m = byMh.get(ev.mh | 0); if (m != null) ev.t0 = seqStartMs(seq, m, ev.t0); }
   }
-  if (fresh.length === 0) { console.log('no fresh matches, skip'); await passQuiet('ahead'); await ebRetry(); await lpRetry(); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); await passQuiet('rows'); writeRunSummary(); return; }
+  if (fresh.length === 0) { console.log('no fresh matches, skip'); await passQuiet('ahead'); await ebRetry(); await lpRetry(); await rowRetry(); persistStartsSide(); await classicRepackQuiet(); await maintainTrust(); { const st0 = loadSolo(); const elpCh = await elpUpkeep(st0); await maintainRating(st0, new Set()); if ((await maintainCup(st0, null) || elpCh) && APPLY_MMR) saveSolo(st0, nowMs); } await processRedeems(null); await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo(); await processLikes([], null); await processChatMute(); await processSeasonGrants(); await writePulse(); await processSupporters(null, []); await processClassicOwners(null, []); await passQuiet('rows'); writeRunSummary(); return; }
 
   // playtest channel: no rating board exists (and must not -- lock layer 3); the TrueSkill
   // update block below is skipped wholesale, so the id is never consulted.
@@ -16944,7 +17347,9 @@ async function main() {
   // ===== O93 solo competitive segment settle (COMP block above) =====
   //   (soloState is read before the fresh list -- cloud audit Q245)
   const catchRun = { n: 0, pts: 0, lowN: 0, lowPts: 0 };   // O1093: the lines the catch-up raised this run and by how much (low: what it would have added under the floor -- shadow only, counted apart)
+  const rushShRun = { lines: 0, held: 0, alt: 0, trim: 0, tier: 0, fails: 0 };   // O1152 shadow: the versus points lines it read at RUSH_SHADOW_X, of them held / trimmed / ending in another tier than the line (always 0: the trim), throws
   const gapRun = { tables: 0, lines: 0, diffs: 0, fails: 0 };   // O1122 shadow: the tables / diamond-and-up lines it logged this run, self-check differences, throws
+  const sprintRun = { lines: 0, under: 0, won: 0, add: 0, fails: 0 };   // O1107 shadow: sprint lines this run, under the target, won under it, what K 3 would add, throws
   const ratingTouched = new Set();   // O103: sids whose competitive run history moved this run (settled segment / conviction) -> their rating row is redone in maintainRating
   const soloGapTick = { seen: {} };   // cloud audit Q428: soloChainPlan opts.gapSettle -- the solo lane's segments open this run, per chain key
   const elpHeldRuns = new Set();   // cloud audit Q433: the competitive runs (chain keys) the solo lane held back from settling this run (elpHoldNote)
@@ -18922,7 +19327,7 @@ async function main() {
           if (pm.placing) { placingNow.add(id); placedN[id] = pm.n | 0; }
         }
       }
-      const lineMode = (id) => versusLine({ seeded: seededNow.has(id), placing: placingNow.has(id) });   // O1093: + the soft top tier
+      const lineMode = (id) => versusLine({ seeded: seededNow.has(id), placing: placingNow.has(id), sprint: spOf(skill[pid(id)]) });   // O1093: + the soft top tier; O1107: + his sprint target as the run found it
       // repeat-group decay: advance streak memory for the WHOLE consensus roster (writers + leavers)
       //   and fetch each rated player's update weight. Applied to the TrueSkill delta below;
       //   points/XP/CP untouched (real play is not zero-sum -- only rating farming is sealed).
@@ -19046,6 +19451,7 @@ async function main() {
         const row = { steamID: t.id, seat: parts[i].seat | 0, mmr: ts.displayRating(asPlayed[i].mu, asPlayed[i].sigma), rank: t.rank, lp: (lp[t.id] == null ? 0 : lp[t.id]) };
         const des = (rankedNow && seatLp(t.id)) ? cuOf(skill[pid(t.id)]) : 0;
         if (des > 0) row.des = des;
+        { const spr = (rankedNow && seatLp(t.id)) ? spOf(skill[pid(t.id)]) : 0; if (spr > 0) row.sprint = spr; }   // O1107: his sprint target as the run found it (lateShadow reads every row's)
         return row;
       });
       // O989: a guest's row of the ranked update = his main's ranked rating (the stored one until he has one), a newcomer's uncertainty
@@ -19153,20 +19559,30 @@ async function main() {
       }
       // O1094: a match that turned into a brawl takes the brawl plan inside its bounds, the other team on its team-win floor
       //   (points-plan.js convertedPlan; turnedFloor: see the loss side above)
-      const rsPlan = matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map(x => x.seat), winTeam: t2Win, absent: absentIn, finished: finishedIn });   // Q69: named-only seats still shield their teammates
+      const rsPlan = matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map(x => x.seat), winTeam: t2Win, absent: absentIn, finished: finishedIn }, RUSH_RUN);   // Q69: named-only seats still shield their teammates; O1152: + the run's rush
       //   (rsPlan = the plan of every match that is neither; the lines below read rsPlanT)
       const rsPlanT = turned
-        ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat), absent: absentIn, finished: finishedIn, conv: { mask: turned.mask, floor: turnedFloor } })
+        ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat), absent: absentIn, finished: finishedIn, conv: { mask: turned.mask, floor: turnedFloor } }, RUSH_RUN)
         : (absSeats.length
-          ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat).concat(absSeats), winTeam: t2Win, absent: absentIn, finished: finishedIn })
+          ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat).concat(absSeats), winTeam: t2Win, absent: absentIn, finished: finishedIn }, RUSH_RUN)
           : rsPlan);
       // Q264: the points plan of a player who settles as before Q227: the players rated here at their places there
       const ownRows = stoodOwn.size ? planIn.filter((q) => !stoodIds.has(String(q.steamID))).map((q) => Object.assign({}, q, { rank: rankNo[q.steamID] })) : null;
-      const rsPlanOwn = ownRows ? reducedStakesPlan(ownRows, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType)) : null;
+      const rsPlanOwn = ownRows ? reducedStakesPlan(ownRows, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType), RUSH_RUN) : null;
+      // O1152 shadow (RUSH_SHADOW_ON): the same plans at RUSH_SHADOW_X, read by the points lines' log below and nowhere else
+      const rushSh = (RUSH_SHADOW_ON && RUSH_RUN === 1 && lpId && anyLp && rankedNow) ? (() => {
+        try {
+          const base = matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map(x => x.seat), winTeam: t2Win, absent: absentIn, finished: finishedIn }, RUSH_SHADOW_X);
+          const T = turned
+            ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat), absent: absentIn, finished: finishedIn, conv: { mask: turned.mask, floor: turnedFloor } }, RUSH_SHADOW_X)
+            : (absSeats.length ? matchPlan(planIn, matchType, { scores, leaverSeats: leavers0.concat(namedOnly).map((x) => x.seat).concat(absSeats), winTeam: t2Win, absent: absentIn, finished: finishedIn }, RUSH_SHADOW_X) : base);
+          return { T, own: ownRows ? reducedStakesPlan(ownRows, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType), RUSH_SHADOW_X) : null };
+        } catch (eR) { rushShRun.fails++; ghWarn('rush-shadow ' + c.m + ': ' + String((eR && eR.message) || eR).slice(0, 120) + ' -- the match settled as ever (O1152)'); return null; }
+      })() : null;
       // O1122 shadow (gap-shadow.js, see GAP_SHADOW_ON): the table's spread and its diamond-and-up lines, logged -- the plan
       //   above is what settles; this reads copies of its inputs and its rows, never changes them, and a throw only warns.
       //   The team argument is the plan's own, written out again (test/gap-shadow.js holds the two the same).
-      if (GAP_SHADOW_ON && lpId && anyLp && rankedNow) {
+      if (GAP_SHADOW_ON && lpId && anyLp && rankedNow && RUSH_RUN === 1) {   // O1152: not while the rush is on (it reads the rules of rush 1)
         try {
           const guestIds = new Set(guests.map((x) => String(x.steamID))), kinds = {};
           for (const q of planIn) {
@@ -19208,7 +19624,8 @@ async function main() {
           // O716: ... and at a quick seat of a mixed table too (his seat settles as a quick one: a quick seat moving it was Q160's hole)
           const prevR = rankedRatingOf(skill[pid(r.id)]), po = playedOut && seatLp(r.id) && playedOut.find((x) => x.id === r.id);
           const ent = { mu: r.mu, sigma: r.sigma };
-          { const cu0 = skill[pid(r.id)] && skill[pid(r.id)].cu; if (Number.isFinite(cu0) && cu0 > 0) ent.cu = cu0 | 0; }   // O1093: his deserved points stay as the run found them (refreshed after the run's settles)
+          { const cu0 = skill[pid(r.id)] && skill[pid(r.id)].cu; if (Number.isFinite(cu0) && cu0 > 0) ent.cu = cu0 | 0; }
+          { const sk0 = skill[pid(r.id)]; if (spOf(sk0) > 0) { ent.sp = spOf(sk0); ent.sl = slOf(sk0); } }   // O1107: his sprint pair stays as the run found it (refreshed at the run's end, sprintKeep)   // O1093: his deserved points stay as the run found them (refreshed after the run's settles)
           if (po) { ent.rm = po.mu; ent.rv = po.sigma; }
           else if (prevR) { ent.rm = prevR.mu; ent.rv = prevR.sigma; }
           skill[pid(r.id)] = ent;
@@ -19225,6 +19642,20 @@ async function main() {
           //   a placement match of the season (O717, lineMode) has no relegation series and stays under master.
           //   One composition with the client and lateShadow (points-plan.js settleLine, O480).
           const sl = settleLine(cur, rs, rankX[r.id], nP, lineMode(r.id));
+          // O1152 shadow: the same line at RUSH_SHADOW_X (rushSh: the plans at that rush) -- logged on lpLine below, never applied
+          let rushShTag = '';
+          if (rushSh) {
+            try {
+              const rs2 = own ? (rushSh.own && rushSh.own[r.id]) : (rushSh.T && rushSh.T[r.id]);
+              const sl2 = settleLine(cur, rs2, rankX[r.id], nP, Object.assign(lineMode(r.id), { rush: RUSH_SHADOW_X }));
+              const held2 = !!(rs2 && (rs2.why || []).indexOf('rush_held') >= 0);
+              const q2 = planIn.find((x) => String(x.steamID) === String(r.id)), mm2 = planIn.map((x) => x.mmr | 0), mean2 = mm2.reduce((x, y) => x + y, 0) / (mm2.length || 1);
+              const alt2 = !!(q2 && (q2.lp | 0) >= pointsPlan.CATCH_FLOOR && !((q2.des | 0) > (q2.lp | 0)) && (q2.mmr | 0) > mean2);   // the other reading of the strong side: over the table's mean (no spread line) -- logged, never applied
+              rushShRun.lines++; if (held2) rushShRun.held++; if (sl2.rushTrim) rushShRun.trim++; if (alt2) rushShRun.alt++;
+              if (pointsPlan.lpTierIdx(sl2.nv) !== pointsPlan.lpTierIdx(sl.nv)) rushShRun.tier++;
+              rushShTag = ' [rush-shadow x' + RUSH_SHADOW_X + ': ' + (sl2.d >= 0 ? '+' : '') + sl2.d + (held2 ? ' held' : '') + (alt2 ? ' alt-held' : '') + (sl2.rushTrim ? ' trimmed' : '') + ']';
+            } catch (eR) { rushShRun.fails++; ghWarn('rush-shadow line: ' + String((eR && eR.message) || eR).slice(0, 120) + ' (O1152)'); }
+          }
           const d0 = sl.d0, wonLike = sl.won, d = sl.d, nv = sl.nv;
           const rsR = (sl.floor && rs && rs.floor) ? rs.floor : rs;   // O1094: the row his line settled on (the other team's floor when it landed higher)
           lp[r.id] = nv; changedLp[r.id] = nv; lpMoved[r.id] = nv - cur;
@@ -19234,6 +19665,21 @@ async function main() {
           //   wants; nothing is applied).
           const caught = (rsR && rsR.catchUp) | 0;   // (O1094: the row the line settled on)
           if (caught > 0) { catchRun.n++; catchRun.pts += caught; }
+          // O1107 shadow (sprint-shadow.js, see SPRINT_SHADOW_ON): his ranked matches before this one (the career matrix already
+          //   counts this one: creditCareerMatch ran above), his stored rating before it (tsIn) -> his sprint target and what K 3
+          //   would add to d0. Reads copies, writes nothing; a throw only warns.
+          let sprintNote = '';
+          if (SPRINT_SHADOW_ON) {
+            try {
+              const pre = tsIn.find((t) => String(t.id) === String(r.id));
+              const sp = pre ? sprintShadow.lineOf(Math.max(0, catchTab.rankedGamesOf(xpState[pid(r.id)]) - 1), pre.mu, pre.sigma, cur, d0 - (sl.sprint | 0)) : null;
+              if (sp) {
+                sprintRun.lines++; if (sp.under) sprintRun.under++; if (sp.under && d0 > 0) sprintRun.won++; sprintRun.add += sp.add;
+                sprintNote = ' [sprint shadow: match ' + sp.game + '/' + sprintShadow.SPRINT.GAMES + ', target ' + sp.target + ' (t1 ' + sp.t1 + ' t2 ' + sp.t2 + ')'
+                  + (sp.add > 0 ? ', K ' + sprintShadow.SPRINT.K + ' would add +' + sp.add : '') + ', nothing applied (O1107)]';
+              }
+            } catch (eS) { sprintRun.fails++; ghWarn('sprint shadow ' + c.m + ': ' + String((eS && eS.message) || eS).slice(0, 120) + ' -- the line settled as ever (O1107)'); }
+          }
           try {
             const desIn = cuOf(skill[pid(r.id)]);
             if (desIn > 0 && rs && !turned && cur < catchTab.CATCH_FLOOR) {
@@ -19253,7 +19699,10 @@ async function main() {
             + (turned ? (' [BRAWL' + (sl.floor ? ', team-win floor' : ((rs && (rs.why || []).indexOf('conv_cap') >= 0) ? ', held at ' + (d0 < 0 ? pointsPlan.CONV_MIN : pointsPlan.CONV_MAX) : '')) + ']') : '')
             + (series ? (' [SERIES ' + (wonLike ? 'PROMOTED' : 'RELEGATED') + ' from ' + d0 + ']') : '')
             + (sl.held ? ' [HELD at the top tier\'s line: a protected loss]' : '')
-            + (placingNow.has(r.id) ? (' [PLACEMENT ' + ((placedN[r.id] | 0) + 1) + '/' + PLACEMENT_TARGET + (sl.capped ? ', held under master' : '') + ']') : '');
+            + (placingNow.has(r.id) ? (' [PLACEMENT ' + ((placedN[r.id] | 0) + 1) + '/' + PLACEMENT_TARGET + (sl.capped ? ', held under master' : '') + ']') : '')
+            + sprintNote   // O1107 shadow (empty unless a sprint line)
+            + (sl.sprint ? (' [SPRINT +' + sl.sprint + ' toward ' + spOf(skill[pid(r.id)]) + ']') : '')   // O1107: the sprint the rule added
+            + (sl.rush ? (' [RUSH x' + sl.rush + (sl.rushTrim ? ', held under the tier line' : '') + ']') : ((rsR && (rsR.why || []).indexOf('rush_held') >= 0) ? ' [RUSH held: the strong side at diamond and up]' : '')) + rushShTag;   // O1152: the rush applied / held, then its shadow (last: the tags before keep their places)
         }
         console.log('  settle ' + c.m + ': ' + plog(r.id) + ' rank' + rankX[r.id] + ' mu' + r.mu.toFixed(2) + ' sigma' + r.sigma.toFixed(2) + ' -> ' + ts.displayRating(r.mu, r.sigma) + (turned ? ' (rating not moved, O1094)' : '') + lpLine);
       }
@@ -19285,7 +19734,8 @@ async function main() {
           if (confState[hx + '|' + c.m] || t2ex.has(hx)) continue;   // not convicted below
           if (!seatAppliesLp(matchType, x.seat)) continue;   // O716: a quick leaver of a mixed table takes no fine and no points (D9)
           const xr = Object.assign({ steamID: x.steamID }, await planRow(x));
-          { const desX = cuOf(skill[pid(x.steamID)]); if (desX > 0) xr.des = desX; }   // O1093: his would-be line reads his deserved points like any settled line
+          { const desX = cuOf(skill[pid(x.steamID)]); if (desX > 0) xr.des = desX; }
+          { const spX = spOf(skill[pid(x.steamID)]); if (spX > 0) xr.sprint = spX; }   // O1107: his would-be line reads his sprint target like any settled line   // O1093: his would-be line reads his deserved points like any settled line
           // O989: a couch main who left took his guest with him -- with his record there the guest would have played too (his main's rows)
           const gx = guestSeatOfMain(matchType, x.seat) >= 0 ? [{ steamID: guestIdOf((x.seat | 0) + 1), seat: (x.seat | 0) + 1, mmr: xr.mmr, lp: xr.lp }] : [];
           const rk = rankWith(planIn.concat([xr], gx).map((q) => ({ steamID: q.steamID, seat: q.seat | 0, score: scores[q.seat | 0] | 0 })));
@@ -19293,7 +19743,7 @@ async function main() {
           const xs = x.seat | 0;
           const planX = (all) => matchPlan(all, matchType, Object.assign(
             { scores, leaverSeats: lSeats.filter((s) => (s | 0) !== xs), winTeam: t2Win, absent: absentIn.filter((a) => (a.seat | 0) !== xs), finished: finishedIn },
-            turned ? { conv: { mask: turned.mask, floor: turnedFloor } } : null));   // O1094: the plan of the settle
+            turned ? { conv: { mask: turned.mask, floor: turnedFloor } } : null), RUSH_RUN);   // O1094: the plan of the settle (O1152: + the run's rush)
           lateSh[x.steamID] = lateShadow(planIn.concat(gx).map(withRank), withRank(xr), lpMoved, seededNow, planX, unitMates(xs), placingNow);
           if (ownRows) {   // Q264: the gain of a mate who settled as before Q227, read the same way without the stand-ins
             const rk2 = rankWith(ownRows.concat([xr]).map((q) => ({ steamID: q.steamID, seat: q.seat | 0, score: scores[q.seat | 0] | 0 })));
@@ -19651,7 +20101,7 @@ async function main() {
     if (!c) return ratingRowOf(skill[pid(sid)]);
     const disp = ts.displayRating(c.mu, c.sigma), rr = rankedRatingOf(skill[pid(sid)]);
     const plan = rr ? ts.displayRating(rr.mu, rr.sigma) : disp;
-    return { disp, plan, det: ratingDetails(plan, cuOf(skill[pid(sid)])), mu: c.mu, sigma: c.sigma };   // O1093: + his deserved points (the 4th int)
+    return { disp, plan, det: ratingDetails(plan, cuOf(skill[pid(sid)]), spOf(skill[pid(sid)]), slOf(skill[pid(sid)])), mu: c.mu, sigma: c.sigma };   // O1093: + his deserved points (the 4th int); O1107: + his sprint pair
   };
   const ratingSids = Object.keys(changed);
   for (const sid of goneHoldList(rowPendingSids('rw', ratingSids), 'rw', changed)) {   // O775: not one answered 27 less than a day ago
@@ -19705,8 +20155,33 @@ async function main() {
       }
     } catch (eC) { ghWarn('catch-up: the table could not be built (' + String((eC && eC.message) || eC).slice(0, 120) + ') -- the deserved points stay as they were'); }
   }
+  // O1107 (sprintKeep): the sprint target and the matches left of each player whose rating row this run writes -- the stored rating
+  //   as the run leaves it (sprint-shadow.js targetOf), his ranked matches from the career matrix; under SPRINT.GAMES and a target
+  //   over 0 they are kept on his entry (and go out on his row), else the pair is dropped. Before the rows are laid ahead and the
+  //   state is saved; a throw warns and leaves the pairs as they were (the rule then reads the numbers of before).
+  //   While the rule is off (SPRINT_X 0, the factory value) no pair is kept and the pair of every row this run writes is dropped:
+  //   off = the state and the rating rows of the shadow build byte for byte (only RULES_VER differs) and a 0.7.2 client never sees
+  //   a row of six. The cost: after the rules-cfg turns it on, a player's next match finds no target yet (one match late, never a
+  //   correction downward).
+  if (!PT_MODE) {
+    try {
+      let inSprint = 0;
+      const sprintOn = Number(pointsPlan.SPRINT_X) > 0;
+      for (const sid of ratingSids) {
+        const k = pid(sid), sk = skill[k];
+        if (!sk) continue;
+        const games = catchTab.rankedGamesOf(xpState[k]);
+        const t = (sprintOn && games < sprintShadow.SPRINT.GAMES && Number.isFinite(sk.mu) && Number.isFinite(sk.sigma)) ? sprintShadow.targetOf(sk.mu, sk.sigma).target : 0;
+        if (t > 0) { sk.sp = t; sk.sl = sprintShadow.SPRINT.GAMES - games; inSprint++; } else { if (sk.sp != null) delete sk.sp; if (sk.sl != null) delete sk.sl; }
+      }
+      if (inSprint) console.log('sprint: ' + inSprint + ' of ' + ratingSids.length + ' rating row(s) this run carry a sprint target (O1107; SPRINT_X ' + pointsPlan.SPRINT_X + ')');
+    } catch (eK) { ghWarn('sprint: the targets could not be kept (' + String((eK && eK.message) || eK).slice(0, 120) + ') -- the pairs stay as they were (O1107)'); }
+  }
+  if (rushShRun.lines || rushShRun.fails) console.log('rush-shadow: ' + rushShRun.lines + ' ranked versus points line(s) read at x' + RUSH_SHADOW_X + ', ' + rushShRun.held + ' held (the strong side at diamond and up), ' + rushShRun.alt + ' held by the other reading (over the table\'s mean), ' + rushShRun.trim + ' trimmed under a tier line, ' + rushShRun.tier + ' in another tier than the line (0 = the trim holds), ' + rushShRun.fails + ' throw(s) (O1152, nothing applied)');
   if (gapRun.tables || gapRun.fails) console.log('gap-shadow: ' + gapRun.tables + ' ranked versus table(s) with a diamond-and-up points line, ' + gapRun.lines + ' such line(s), '
     + gapRun.diffs + ' self-check difference(s), ' + gapRun.fails + ' throw(s) (O1122, shadow: nothing applied)');
+  if (sprintRun.lines || sprintRun.fails) console.log('sprint-shadow: ' + sprintRun.lines + ' ranked versus line(s) in a player\'s first ' + sprintShadow.SPRINT.GAMES + ' ranked matches, '
+    + sprintRun.under + ' under the target, ' + sprintRun.won + ' of them a gain, K ' + sprintShadow.SPRINT.K + ' would add ' + sprintRun.add + ' in all, ' + sprintRun.fails + ' throw(s) (O1107, shadow: nothing applied)');
   for (const sid of ratingSids) rowLayAhead('rw', sid, ratingWriteOf(sid).disp);
   goneReport();   // O775: the settle's line (every fold of the backlog into this run's writes is behind it)
   // the points writes, each with the details it will carry (its receipts ride it on disk from here); the rest of the receipts
@@ -20157,6 +20632,7 @@ async function main() {
   // above (passing the map avoids re-reading scores that global reads may still serve stale).
   await processRedeems(cp);
   await processCampaignGrants(); await processCampaignEndless(); await processCampaignStory(); await processRfduo();
+  await processSeasonGrants();   // O1152 H3: the season rewards (before the classic lane and the pulse)
   await processClassicOwners(xp, spSids);   // last grant-box writer of the run (classic.js header)
   console.log('written: rating ' + rOk + '/' + wRating.length + ', points ' + pOk + '/' + wPoints.length + ', xp ' + xOk + '/' + wXp.length + ', cp ' + cOk + '/' + wCp.length + ', endless ' + eOk + '/' + wEndless.length + (wEndlessSeason.length ? (' (+season ' + esOk + '/' + wEndlessSeason.length + ')') : '') + (wEndlessTrio.length ? (' (+trio ' + etOk + '/' + wEndlessTrio.length + ')') : '') + (wEndlessTrioSeason.length ? (' (+trio-season ' + etsOk + '/' + wEndlessTrioSeason.length + ')') : '') + (wEndlessQuad.length ? (' (+quad ' + eqOk + '/' + wEndlessQuad.length + ')') : '') + (wEndlessQuadSeason.length ? (' (+quad-season ' + eqsOk + '/' + wEndlessQuadSeason.length + ')') : '') + (wEndlessSolo.length ? (' (+solo ' + esoOk + '/' + wEndlessSolo.length + ')') : '') + (wEndlessSoloSeason.length ? (' (+solo-season ' + esosOk + '/' + wEndlessSoloSeason.length + ')') : '') + ', state updated (idempotent)');
   RUN.writes = rOk + '/' + wRating.length + ' ' + pOk + '/' + wPoints.length + ' ' + xOk + '/' + wXp.length;
@@ -20173,7 +20649,7 @@ async function main() {
 if (require.main === module) {
   main().catch(e => { ghErr('run failed: ' + (e && e.stack || e)); process.exit(1); });
 }
-module.exports = { ED_MAGIC, ED_VER, ED_LEN, EAC_EXCUSE, EAC_NOTE_DISP, MIG_NOTE_DISP, migHostLeft, eacDropMaskOf, eacDropSeats, eacExcusePlan, eacExcuseUsed, noteEacExcuse, earlyEndVerdict, earlySeatOf, SUPPORTER: supporters.SUPPORTER, SUPPORTERS_FILE, CLASSIC_OWNERS: classicOwners.CLASSIC, CLASSIC_FILE, CHAT_MUTE: chatMute.CHAT_MUTE, CHAT_MUTE_FILE, CHAT_MUTE_LB, CHAT_REPORT_LB, isVoidDisp, voidByConsensus, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, RS_SOLO_VS_TRIO, RS_TRIO_WIN, lpDelta, lpSeg, eloDeltas, decodeDetails, encodeDetails, dispName, decodeSid, decodeRoster, detectLeavers, appliesLp, isTeamMt, isSubScoreMt, team2WinTeamOf, team2RankOf, TEAM2, baseMt, premadeMaskOf, teamRankOf, leaverLpPenalty, dispClassOf, effectiveLeaverFactor, computeXpGain, creditXp, xpProgressFrac, matchProgressOf, careerWon, xpLevelCost, xpLevelOf, xpBoostMult, CAREER_MAGIC, CAREER_VER, pid, XP_CFG, LEAVER_XP, LP_SEG, LP_SEED, seedLp, reducedStakesPlan, teamLpPlan, RS_MAGIC, readBoardAll, readUserEntry, PAGE_SIZE, PAGE_CAP, PAGE_WARN_AT, boundaryOf, crosslineDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, reconcileStarts, START_MAGIC, STARTS_MATURITY_MS, CONSOLATION_XP, DISPUTE_FLOOR, disputeFloorOf, disputeFloorAdmit, disputeFloorXp, CONSOLE_OWED, owedTag, owedItem, owedItemXp, owedRefund, owedUnsent, consoleOwedTake, consoleOwedPlan, consoleOwedRebase, CONFESS_MAGIC, NOTE_MAGIC, NOTE_DISP, reconcileConfessions, SANITY, sanityFlags, sanitySplit, recordSanityFlags, SANITY_RECORD_SLUGS, SANITY_ROSTER_SLUGS, sidPlausible, pacingDefer, recordFlag, recordMatchSignals, sigDay, sigPlayer, pruneSignals, pairKey, harvestReports, rekeyReports, repKeysReady, REP_KEYS, REP_KEYS_VER, CHAT_KEYS, REPORT_MAGIC, REPORT_DAILY_CAP, trustTierOf, trustPlan, verifiedUniqueReporters, trustIndex, TRUST_T, TRUST_LB, TRUST_REJ_BIT, SHADOW_POOL, getJson, BASE, REPORT_LB, ENDLESS, isEndlessMt, endlessTail, endlessAbstention, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, CP_LB, ENDLESS_LB, ENDLESS_LB_TRIO, groupDecayPlan, GROUP_DECAY, SEASONS, seasonAt, seasonBoardName, seasonTableOk, seasonPhaseAt, seasonPulseTail, PULSE_SEASON, PULSE_SEASON_VER, SEASON_FINAL, seasonFinalAt, postCloseNote, seasonCloseNear, quickOfMt, SOFT_RESET, softResetLp, seasonSeedLp, seasonNowMs, resolveSeasonBoard, REDEEM_LB, GRANT_LB, REDEEM_MAGIC, GRANT_MAGIC, GRANT_WORDS, REDEEM_CATALOG, decodeRedeemWant, decodeGrantMask, grantBit, setGrantBit, popcountWords, redeemPlan, postForm, postFormDetails, findOrCreateBoard, isTestBoardName, sandboxOn, ghWarn, ghErr, PT_MODE, PT_MT_ALLOWED, PT_SEED_CP, PT_SHARD_COUNT, PT_MIRROR_LB, ACTIVE_MATCH_LB, seedStarterCp, ptBoardPlan, PRIVATE_XP, isPrivateMt, privateProgressOf, creditXpPrivate, BOT_XP, isBotMt, botTierOf, botTierMult, botSeatSplit, botRanksOf, botRankEffOf, botXpGain, botProgressOf, creditXpBot, DEMO_APPID, ENDLESS_XP, computeXpEndless, creditXpEndless, CAMPAIGN_LB, SEEDCAP_REJECT_LADDER_MIN, seedcapRejectWindowMin, seedcapRejectUntilMin, seedcapRejectActive, seedcapNEff,
+module.exports = { elpTabAt8, elpCatchOffAt, pulseCfgOf, ED_MAGIC, ED_VER, ED_LEN, EAC_EXCUSE, EAC_NOTE_DISP, MIG_NOTE_DISP, migHostLeft, eacDropMaskOf, eacDropSeats, eacExcusePlan, eacExcuseUsed, noteEacExcuse, earlyEndVerdict, earlySeatOf, SUPPORTER: supporters.SUPPORTER, SUPPORTERS_FILE, CLASSIC_OWNERS: classicOwners.CLASSIC, CLASSIC_FILE, CHAT_MUTE: chatMute.CHAT_MUTE, CHAT_MUTE_FILE, CHAT_MUTE_LB, CHAT_REPORT_LB, isVoidDisp, voidByConsensus, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, RS_SOLO_VS_TRIO, RS_TRIO_WIN, lpDelta, lpSeg, eloDeltas, decodeDetails, encodeDetails, dispName, decodeSid, decodeRoster, detectLeavers, appliesLp, isTeamMt, isSubScoreMt, team2WinTeamOf, team2RankOf, TEAM2, baseMt, premadeMaskOf, teamRankOf, leaverLpPenalty, dispClassOf, effectiveLeaverFactor, computeXpGain, creditXp, xpProgressFrac, matchProgressOf, careerWon, xpLevelCost, xpLevelOf, xpBoostMult, CAREER_MAGIC, CAREER_VER, pid, XP_CFG, LEAVER_XP, LP_SEG, LP_SEED, seedLp, reducedStakesPlan, teamLpPlan, RS_MAGIC, readBoardAll, readUserEntry, PAGE_SIZE, PAGE_CAP, PAGE_WARN_AT, boundaryOf, crosslineDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND, reconcileStarts, START_MAGIC, STARTS_MATURITY_MS, CONSOLATION_XP, DISPUTE_FLOOR, disputeFloorOf, disputeFloorAdmit, disputeFloorXp, CONSOLE_OWED, owedTag, owedItem, owedItemXp, owedRefund, owedUnsent, consoleOwedTake, consoleOwedPlan, consoleOwedRebase, CONFESS_MAGIC, NOTE_MAGIC, NOTE_DISP, reconcileConfessions, SANITY, sanityFlags, sanitySplit, recordSanityFlags, SANITY_RECORD_SLUGS, SANITY_ROSTER_SLUGS, sidPlausible, pacingDefer, recordFlag, recordMatchSignals, sigDay, sigPlayer, pruneSignals, pairKey, harvestReports, rekeyReports, repKeysReady, REP_KEYS, REP_KEYS_VER, CHAT_KEYS, REPORT_MAGIC, REPORT_DAILY_CAP, trustTierOf, trustPlan, verifiedUniqueReporters, trustIndex, TRUST_T, TRUST_LB, TRUST_REJ_BIT, SHADOW_POOL, getJson, BASE, REPORT_LB, ENDLESS, isEndlessMt, endlessTail, endlessAbstention, endlessGoalBase, endlessGoalFor, endlessCpGain, endlessContinueCost, endlessNib, endlessDebits, packEndlessScore, unpackEndlessScore, endlessRequiredMs, rosterConsensus, recordEndlessSignals, creditCp, CP_LB, ENDLESS_LB, ENDLESS_LB_TRIO, groupDecayPlan, GROUP_DECAY, SEASONS, seasonAt, seasonBoardName, seasonTableOk, seasonPhaseAt, seasonPulseTail, PULSE_SEASON, PULSE_SEASON_VER, rushNow, rushFromAt, RUSH_MIN_GATE, SEASON_FINAL, seasonFinalAt, postCloseNote, seasonCloseNear, quickOfMt, SOFT_RESET, softResetLp, seasonSeedLp, seasonNowMs, resolveSeasonBoard, REDEEM_LB, GRANT_LB, REDEEM_MAGIC, GRANT_MAGIC, GRANT_WORDS, REDEEM_CATALOG, decodeRedeemWant, decodeGrantMask, grantBit, setGrantBit, popcountWords, redeemPlan, postForm, postFormDetails, findOrCreateBoard, isTestBoardName, sandboxOn, ghWarn, ghErr, PT_MODE, PT_MT_ALLOWED, PT_SEED_CP, PT_SHARD_COUNT, PT_MIRROR_LB, ACTIVE_MATCH_LB, seedStarterCp, ptBoardPlan, PRIVATE_XP, isPrivateMt, privateProgressOf, creditXpPrivate, BOT_XP, isBotMt, botTierOf, botTierMult, botSeatSplit, botRanksOf, botRankEffOf, botXpGain, botProgressOf, creditXpBot, DEMO_APPID, ENDLESS_XP, computeXpEndless, creditXpEndless, CAMPAIGN_LB, SEEDCAP_REJECT_LADDER_MIN, seedcapRejectWindowMin, seedcapRejectUntilMin, seedcapRejectActive, seedcapNEff,
   ENDLESS_COMP_LB, SAVE_BOX_LB, SOLO_FILE, COMP, soloSanity, soloChainPlan, rerollChain, soloMilestones, soloAdvance, soloRunKey, soloRunKind, soloRunKept, soloRunSeason, seasonEndMs, pruneSolo, soloStartAttested, loadSolo, saveSolo, segOrderOf, segStartOf, freshOrder, freshOrderPaced, freshSeqPlan, seqStartMs, seqKeptLag, seqKeep, seqAddKept, SEQ_KEPT_MAX, writerReadyAt, writerClaim,
   ENDLESS_COMP_LB_DUO, ENDLESS_COMP_LB_TRIO, SAVE_BOX_LB_DUO, SAVE_BOX_LB_TRIO, teamRunKey, soloMsSlot, groupRecords, nosumVerdict, DISP_NOSUMMARY, isFinishDisp,
   ENDLESS_COMP_LB_QUAD, SAVE_BOX_LB_QUAD, ENDLESS_LB_QUAD, ENDLESS_MAX_PC, compFamKeyOf,   // client knife 3.7a (O178 four seats)
@@ -20288,3 +20764,6 @@ Object.assign(module.exports, { GRANT_FLOOR_FILE, loadGrantFloor, grantMaskFrom 
 Object.assign(module.exports, { EB_LAST_HOLD_MS, ebLastLive });   // O1224 the endless bests' last write against a lagging read (test/stale-endless-read.js)
 Object.assign(module.exports, { laneLastKeep, laneLastLay, laneLastPrune });   // O1224 the campaign ladders' last write against a lagging read (test/stale-campaign-read.js)
 Object.assign(module.exports, { TD_MAGIC, TD_VER, TD_LEN, T2_CONV, teamDropBlockOf, teamDropSays, teamDropRead, teamDropTally, teamDropStamp, teamDropOf, teamDropOpp, TEAM_ABS_SHIELD, TEAM_ABS_MIN, teamAbsSeats, T2_WON_OF, wonAt });   // O1094 a 2V2 / 3V3 that turned into a brawl (test/team-drop.js)
+Object.assign(module.exports, { SEASON_STATE_FILE, loadSeasonState, seasonFinalReport, seasonOpenCheck, SEASON_FINAL_GRANT_CAP_MS });   // O1152 H3 piece B: the latched final + the opening check (test/season-final-latch.js)
+Object.assign(module.exports, { SEASON_GRANTS_ON, SEASON_GRANT, rankedGamesOf, seasonGrantDue, seasonGrantWindow, seasonRanks });   // O1152 H3 piece C: the season rewards (test/season-grants.js)
+Object.assign(module.exports, { SEASON_OPEN_HOLD_ON, seasonOpenHoldFor, setSeasonOpenHeld: (id) => { SEASON_OPEN_HELD = id == null ? null : (id | 0); } });   // O1152: the opening hold (test/season-open-hold.js)

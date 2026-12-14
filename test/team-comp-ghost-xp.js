@@ -398,7 +398,7 @@ console.log('-- [7] wiring pins --');
   T('[7] XP from each writer\'s own start; floors marked after every settle', /creditXpEndless\(catchUp \? g\.filter\(\(r\) => catchUp\.has\(String\(r\.steamID\)\)\) : g, \{ startDepth: f\.startDepth \| 0, endDepth: f\.endDepth \| 0, startOf: \(sid\) => xpFrom\[String\(sid\)\] \}, xp, changedXp, spSet\)/.test(lane)
     && lane.indexOf('teamXpMark(soloState.runs[key], g, f, headT0);') > lane.indexOf('creditXpEndless('));
   T('[7] creditXpEndless takes a per-writer start from the tail (one signature for every lane)', /const sd = \(typeof tail\.startOf === 'function' && tail\.startOf\(sid\) != null\) \? \(tail\.startOf\(sid\) \| 0\) : \(tail\.startDepth \| 0\);/.test(SRC)
-    && /computeXpEndless\(sd, tail\.endDepth, bm\)/.test(SRC));
+    && /computeXpEndless\(sd, tail\.endDepth, bm, pointsPlan\.endlessXpMul\(\)\)/.test(SRC));   // O1197 R-B: + the endless XP multiplier
   T('[7] the team classic and solo lanes are untouched (old XP start rule, no rollback plan)', /creditXpEndless\(g, \{ startDepth: Math\.max\(f\.startDepth \| 0, plan\.proven \| 0\), endDepth: f\.endDepth \| 0 \}, xp, changedXp, spSet, CLASSIC\.XP_MUL\)/.test(SRC)
     && (SRC.match(/teamRollbackPlan\(/g) || []).length === 2 && (SRC.match(/teamXpMark\(/g) || []).length === 2);
 }

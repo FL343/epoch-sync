@@ -24,25 +24,38 @@ const eq = (label, got, exp) => {
 const t = (label, cond) => cond ? ok(label) : bad(label);
 
 console.log('=== season clock (table lookup, id 0 = preseason) ===');
-eq('table rows', SEASONS.map(s => s.id), [1, 2]);
-eq('O844: season 1 is not scheduled -- its row starts at SEASON_UNSCHEDULED (2099-01-01 UTC)', [SEASONS[0].start, V.SEASON_UNSCHEDULED], [Date.UTC(2099, 0, 1), Date.UTC(2099, 0, 1)]);
-eq('season 2 follows a quarter later (2099-04-01 UTC)', SEASONS[1].start, Date.UTC(2099, 3, 1));
-eq('O844: no season turn on 2026-12-01, nor on any day a job will see -- season 0 on 2026-12-01, 2027-03-01, 2030, 2060 and one ms before the placeholder', [Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 2), Date.UTC(2027, 2, 1), Date.UTC(2030, 0, 1), Date.UTC(2060, 0, 1), V.SEASON_UNSCHEDULED - 1].map(seasonAt), [0, 0, 0, 0, 0, 0]);
-t('O844: every row of the table is unscheduled (a row with a real date must come with the client table, the lockstep and a version gate)', SEASONS.every((s) => s.start >= V.SEASON_UNSCHEDULED));
+// O1152 schedule (the user 2026-12-01 / 12-02; companion KNIFE_O1152_SEASON_PLAN section 3.1): the instants written a second way,
+//   as Beijing wall clock (+08:00), so a month index or a UTC / Beijing slip in the table's Date.UTC(...) cannot pass
+const BJ = (s) => Date.parse(s + '+08:00');
+const C0 = BJ('2026-12-31T12:00:00'), O1 = BJ('2026-12-31T20:00:00'), C1 = BJ('2027-02-02T12:00:00'), O2 = BJ('2027-02-02T20:00:00');
+eq('table rows', SEASONS.map(s => s.id), [1, 2, 3]);
+eq('O1152: season 1 = the founding season closes 2026-12-31 12:00 Beijing, season 1 opens 20:00 the same day', [SEASONS[0].prevClose, SEASONS[0].start], [C0, O1]);
+eq('O1152: season 2 = season 1 closes 2027-02-02 12:00 Beijing, season 2 opens 20:00 the same day', [SEASONS[1].prevClose, SEASONS[1].start], [C1, O2]);
+eq('O1152: season 3 is not scheduled (both instants at SEASON_UNSCHEDULED, 2099-01-01 UTC)', [SEASONS[2].prevClose, SEASONS[2].start], [V.SEASON_UNSCHEDULED, V.SEASON_UNSCHEDULED]);
+t('O1152: the table is usable (seasonTableOk)', V.seasonTableOk(SEASONS));
+eq('O1152: season 0 until season 1 opens (12-02, the close, inside the break, 1 ms before the opening), 1 from the opening to season 2\'s, then 2 (season 3 never reached by a job: 2098)',
+  [Date.UTC(2026, 11, 2), C0 - 1, C0, O1 - 1, O1, C1 - 1, C1, O2 - 1, O2, Date.UTC(2060, 0, 1), Date.UTC(2098, 11, 31)].map(seasonAt), [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2]);
+eq('O1152: the break -- closed from the close to the opening, the id stays the season before', [C0 - 1, C0, O1 - 1, O1, C1 - 1, C1, O2].map((x) => { const p = V.seasonPhaseAt(x); return p.id + (p.open ? 'o' : 'c'); }), ['0o', '0c', '0c', '1o', '1o', '1c', '2o']);
 {
-  // mutation: season 1 back on its old date -> the two O844 checks above turn red (a copy of validate.js, loaded in-process)
+  // mutations (a copy of validate.js, loaded in-process): the two slips a Date.UTC table invites -- the hour written as Beijing
+  //   (12 / 4 swapped for 20 / 12) and the month as a calendar month (12 for December rolls into the next year) -- and the
+  //   O844 placeholder back on row 1: each turns the pins above red
   const fs = require('fs'), path = require('path'), os = require('os');
-  const ROOT = path.join(__dirname, '..').replace(/\\/g, '/'), GOOD = '{ id: 1, start: SEASON_UNSCHEDULED, prevClose: SEASON_UNSCHEDULED },';   // (O1152: + the close of the season before)
+  const ROOT = path.join(__dirname, '..').replace(/\\/g, '/'), GOOD = '{ id: 1, start: Date.UTC(2026, 11, 31, 12), prevClose: Date.UTC(2026, 11, 31, 4) },';
   const src = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
-  let red = false;
-  if (src.indexOf(GOOD) < 0) bad('O844 mutation anchor missing: ' + GOOD);
+  const load = (to) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'season-o1152-')), p = path.join(dir, 'validate.js');
+    fs.writeFileSync(p, src.split(GOOD).join(to).replace(/require\('\.\//g, "require('" + ROOT + '/').replace(/__dirname/g, JSON.stringify(ROOT)));
+    try { return require(p); } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} }
+  };
+  const pinned = (m) => m.SEASONS[0].prevClose === C0 && m.SEASONS[0].start === O1 && m.seasonAt(O1) === 1 && m.seasonAt(O1 - 1) === 0;
+  if (src.indexOf(GOOD) < 0) bad('O1152 mutation anchor missing: ' + GOOD);
   else {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'season-o844-')), p = path.join(dir, 'validate.js');
-    fs.writeFileSync(p, src.split(GOOD).join('{ id: 1, start: Date.UTC(2026, 11, 1), prevClose: Date.UTC(2026, 11, 1) },').replace(/require\('\.\//g, "require('" + ROOT + '/').replace(/__dirname/g, JSON.stringify(ROOT)));
-    try { const m = require(p); red = m.seasonAt(Date.UTC(2026, 11, 2)) === 1 && !m.SEASONS.every((s) => s.start >= m.SEASON_UNSCHEDULED); }
-    finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} }
+    t('O1152 mutation: the Beijing hours written as UTC (20 / 12) -> the pins turn red', !pinned(load('{ id: 1, start: Date.UTC(2026, 11, 31, 20), prevClose: Date.UTC(2026, 11, 31, 12) },')));
+    t('O1152 mutation: the calendar month (12) for December -> the pins turn red', !pinned(load('{ id: 1, start: Date.UTC(2026, 12, 31, 12), prevClose: Date.UTC(2026, 12, 31, 4) },')));
+    t('O1152 mutation: row 1 back on the O844 placeholder -> the pins turn red', !pinned(load('{ id: 1, start: SEASON_UNSCHEDULED, prevClose: SEASON_UNSCHEDULED },')));
+    t('O1152 mutation: the copy with the good row passes (the harness itself)', pinned(load(GOOD)));
   }
-  t('O844 mutation: season 1 back on 2026-12-01 turns both checks red (the season would turn by itself on that day)', red);
 }
 {
   let increasing = true;
@@ -50,11 +63,11 @@ t('O844: every row of the table is unscheduled (a row with a real date must come
   t('rows strictly increasing (start + contiguous ids)', increasing);
 }
 eq('before season 1 -> preseason 0', seasonAt(Date.UTC(2026, 7, 1)), 0);
-eq('one ms before season 1 -> 0', seasonAt(Date.UTC(2099, 0, 1) - 1), 0);
-eq('exact season-1 boundary -> 1', seasonAt(Date.UTC(2099, 0, 1)), 1);
-eq('mid season 1 -> 1', seasonAt(Date.UTC(2099, 1, 15)), 1);
-eq('exact season-2 boundary -> 2', seasonAt(Date.UTC(2099, 3, 1)), 2);
-eq('past the last row stays 2 (append a row to change seasons)', seasonAt(Date.UTC(2100, 1, 1)), 2);
+eq('one ms before season 1 opens -> 0', seasonAt(O1 - 1), 0);
+eq('exact season-1 opening -> 1', seasonAt(O1), 1);
+eq('mid season 1 -> 1', seasonAt(Date.UTC(2027, 0, 15)), 1);
+eq('exact season-2 opening -> 2', seasonAt(O2), 2);
+eq('past the last scheduled row stays 2 (schedule a row to change seasons)', seasonAt(Date.UTC(2090, 1, 1)), 2);
 
 console.log('=== board naming ===');
 eq('preseason 0 -> base board', seasonBoardName('x', 0), 'x');

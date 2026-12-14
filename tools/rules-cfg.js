@@ -17,6 +17,12 @@
 //       --pair-win=X    COUCH_PAIR_WIN   the couch pair's win in a brawl is multiplied by X                    (default 0.85)
 //       --duo-mult=X    COUCH_DUO_MULT   a couch main's whole delta at a table of two accounts, both couch    (default 1)
 //       --lp-mult=X     COUCH_LP_MULT    every couch main's whole delta (0 = a couch match moves no points)    (default 1)
+//       --sprint=X      SPRINT_X         O1107 the new-player sprint: K = 1 + 10 x X (0 = off; 0.2 = K 3; read at most 0.3) (default 0)
+//       --rush=X        RUSH_X           O1152 the season's closing rush: ranked points x (1 + X) in the window before a season closes (0 = off; 1 = x2) (default 0)
+//       --gap-from=X / --gap-to=X / --gap-both=X / --gap-catch=X / --gap-even=X   O1122 the gap slope (defaults 1 / 1 / 0 / 0 / 0 = the one cut at 400; points-plan.js gapW)
+//       --elp-catch=X     ELP_CATCH      O1197 the endless catch-up: K = 10 x X (0 = off; 0.2 = K 2; read at most 0.5) (default 0)
+//       --elp-catch-top=X ELP_CATCH_TOP  O1197 the tier the catch-up reaches at most: round(10 x X), 4 diamond / 5 master / 6 grandmaster (default 0.4)
+//       --endless-xp=X    ENDLESS_XP_X   O1197 the endless XP multiplier: 1 + 2 x X (0 = x1; 0.5 = x2) (default 0)
 //     each X in 0..1, at most three decimals
 //   --file=PATH  another file than rules-cfg.json beside validate.js (tests)
 // Exit: 0 done · 1 not usable / a bad number · 2 usage
@@ -24,19 +30,16 @@
 const fs = require('fs'), path = require('path');
 const PP = require(path.join(__dirname, '..', 'points-plan.js'));
 
-const ARGS = { 'solo-loss': 'COUCH_SOLO_LOSS', 'pair-win': 'COUCH_PAIR_WIN', 'duo-mult': 'COUCH_DUO_MULT', 'lp-mult': 'COUCH_LP_MULT' };
+const ARGS = { 'solo-loss': 'COUCH_SOLO_LOSS', 'pair-win': 'COUCH_PAIR_WIN', 'duo-mult': 'COUCH_DUO_MULT', 'lp-mult': 'COUCH_LP_MULT', 'sprint': 'SPRINT_X', 'rush': 'RUSH_X', 'gap-from': 'GAP_FROM', 'gap-to': 'GAP_TO', 'gap-both': 'GAP_BOTH', 'gap-catch': 'GAP_CATCH', 'gap-even': 'GAP_EVEN', 'elp-catch': 'ELP_CATCH', 'elp-catch-top': 'ELP_CATCH_TOP', 'endless-xp': 'ENDLESS_XP_X' };
 const LOG_CAP = 126;
 const defaults = () => { const vals = {}; for (const k of PP.CFG_KEYS) vals[k] = PP.DEFAULTS[k]; return { rev: 0, vals }; };
-// { cfg, log, bad } of a file: no file / an empty object = the defaults; bad = why the job could not use it
+// { cfg, log, bad } of a file: no file / an empty object = the defaults; bad = why the job could not use it. The reading is
+//   rules-cfg-read.js, the job's own (2026-12-08: one "not usable" for the job, this check, O1247's push gate and the canary)
 function read(file) {
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return (e && e.code === 'ENOENT') ? { cfg: defaults(), log: [] } : { cfg: defaults(), log: [], bad: 'unreadable (' + (e && e.code) + ')' }; }
-  let o;
-  try { o = JSON.parse(text); } catch (e) { return { cfg: defaults(), log: [], bad: 'not JSON' }; }
-  if (o && typeof o === 'object' && !Array.isArray(o) && !Object.keys(o).length) return { cfg: defaults(), log: [] };
-  const cfg = PP.rulesCfgOf(o);
-  if (!cfg) return { cfg: defaults(), log: [], bad: 'rev or a value out of range' };
-  return { cfg, log: Array.isArray(o.log) ? o.log.filter((x) => !!PP.rulesCfgOf(x)).map((x) => Object.assign(PP.rulesCfgOf(x), x.until ? { until: String(x.until) } : {})) : [] };
+  const r = require(path.join(__dirname, '..', 'rules-cfg-read.js')).readRulesCfg(file, PP);
+  if (r.bad) return { cfg: r.cfg, log: [], bad: r.bad };
+  const o = r.obj;
+  return { cfg: r.cfg, log: (o && Array.isArray(o.log)) ? o.log.filter((x) => !!PP.rulesCfgOf(x)).map((x) => Object.assign(PP.rulesCfgOf(x), x.until ? { until: String(x.until) } : {})) : [] };
 }
 function render(cfg, log) {
   const line = (x) => JSON.stringify(x);

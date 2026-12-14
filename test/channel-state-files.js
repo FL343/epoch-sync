@@ -24,6 +24,7 @@ const VALIDATE = path.join(__dirname, '..', 'validate.js');
 const SRC = fs.readFileSync(VALIDATE, 'utf8');
 const FILE_VARS = Array.from(new Set(Array.from(SRC.matchAll(/process\.env\.([A-Z0-9_]+_FILE)\b/g), m => m[1])));
 for (const k of FILE_VARS) delete process.env[k];
+process.env.RULES_CFG_FILE = path.join(require('os').tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data; tools/run-tests.js)
 const v = require(VALIDATE);
 
 let failN = 0;

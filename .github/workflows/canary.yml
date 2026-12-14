@@ -17,6 +17,7 @@ on:
         default: '10800'
 permissions:
   actions: read
+  contents: read   # the rules-cfg step checks out four files of main (2026-12-08)
 jobs:
   canary:
     if: github.repository == 'FL343/epoch-sync'
@@ -45,3 +46,22 @@ jobs:
           done
           echo "::error::reconcile has no success within ${MAX_AGE}s on three reads -- external dispatch timer, its token, or the workflow itself is dead"
           exit 1
+      # The remote numbers (2026-12-08, the season coordinator after the rules-season review): a rules-cfg.json on main the job
+      #   cannot use makes every run fall back to the defaults (and hold every couch match) with only a warning in the run log.
+      #   This turns it red where a person sees it. Not on the settle path: the reconcile run itself goes on as before. The same
+      #   reading as the job and O1247's push gate (rules-cfg-read.js through tools/rules-cfg.js check); runs even when the
+      #   freshness step failed. test/rules-cfg-canary.js pins the step and the four files it checks out.
+      - name: checkout the remote numbers
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            rules-cfg-read.js
+            tools/rules-cfg.js
+            points-plan.js
+            rules-cfg.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: rules-cfg
+        if: ${{ !cancelled() }}
+        run: node tools/rules-cfg.js check

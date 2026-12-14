@@ -1,4 +1,5 @@
 'use strict';
+const { SEASON_TABLE: LEGACY_TABLE } = require('./lib/legacy-season-table.js');   // O1152: the 2099 turn these tests were written against
 // O717 placement matches of a season (companion mvp/KNIFE_O717_SEASON_PLACEMENT_PLAN.md of the client repo, sections 3.1-3.3, 7):
 //   from season 1 on every player's first PLACEMENT_TARGET (3 since 2026-11-18) settled matches of a season are placement matches -- the promotion
 //   series as ever, NO relegation series, the points held under the master line (PLACE_CAP 5999) -- counted on his row's receipt
@@ -145,7 +146,7 @@ T('[6] the count: VOID / LEAVE do not count, a confession fine (LEAVE | SEEDED) 
 // [8] the real job
 const MIN = 60000;
 const POINTS = 7, S1B = 9;
-const PRE = { SEASON_NOW: '2098-12-31T20:00:00Z' }, S1 = { SEASON_NOW: '2099-01-01T00:10:00Z' };
+const PRE = { SEASON_NOW: '2098-12-31T20:00:00Z', SEASON_TABLE: LEGACY_TABLE }, S1 = { SEASON_NOW: '2099-01-01T00:10:00Z', SEASON_TABLE: LEGACY_TABLE };
 const ents = (rows) => Object.keys(rows || {}).map((s) => ({ steamID: s, score: rows[s].score, details: rows[s].details || [] }));
 const boardsOf = (recs, rows) => H.shardBoards(recs, [{ id: 5, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] },
   { id: POINTS, name: 'points', entries: ents(rows.points) }, { id: S1B, name: 'points_s1', entries: ents(rows.s1) }, { id: 8, name: 'cp_bank', entries: [] }]);

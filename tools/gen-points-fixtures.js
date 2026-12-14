@@ -28,6 +28,8 @@
 //     elpTableDetails / elpTableOf) at fixed inputs. The endless rules carry their own version (ELP.VER on the published table), not RULES_VER: an endless
 //     case that moves bumps ELP.VER. O825 (ELP v4): the cases of version 3 keep their inputs and their values (endlessDelta's result gained the field team,
 //     false for them; fixtures/points-plan/elp-v3-solo.json freezes them, test/endless-lp.js [11]); the row cases moved to the v2 layout.
+//   cfg (O1197): { cfg, fn, args } -> PP[fn](...args) with configure(cfg) for the case (the rules-cfg's numbers: ELP_CATCH /
+//     ELP_CATCH_TOP / ENDLESS_XP_X), the defaults back after. The client's lockstep replay reads this kind the same way.
 // ============================================================
 const fs = require('fs');
 const path = require('path');
@@ -169,6 +171,22 @@ const CASES = [
   { name: 'line, versus: diamond 5900 top half -> master line + 150 as ever', kind: 'line', cur: 5900, plan: null, rank: 1, pc: 4, mode: { topSoft: true } },
   { name: 'line, versus: master 6100 bottom half -> the relegation series as ever (5850)', kind: 'line', cur: 6100, plan: null, rank: 4, pc: 4, mode: { topSoft: true } },
   { name: 'line, versus: a still row in the top tier moves nothing', kind: 'line', cur: 8010, plan: { adjDelta: 0, flag: 0, normalDelta: -20, won: false, still: true }, rank: 4, pc: 4, mode: { topSoft: true } },
+  // ---- O1107 the new-player sprint (RULES_VER 4; kind sprint: settleLine's whole result with SPRINT_X = x configured for the case,
+  //   then back to the default -- the client replays it the same way) ----
+  { name: 'sprint off (x 0): bronze 400 first of 4, target 900 -> the line of v3', kind: 'sprint', x: 0, cur: 400, plan: null, rank: 1, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: bronze 400 first of 4, target 900 -> +50 x 3 = 150 (550, still under the band of 600)', kind: 'sprint', x: 0.2, cur: 400, plan: null, rank: 1, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: bronze 470 first of 4 (outside the band) -> stops at 599, one under silver', kind: 'sprint', x: 0.2, cur: 470, plan: null, rank: 1, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: bronze 500 first of 4 (inside the band) -> no sprint, the promotion series lands 750', kind: 'sprint', x: 0.2, cur: 500, plan: null, rank: 1, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 4: bronze 570 first of 4 (inside the band; K x the gain would end at 770) -> no sprint, the series lands 750 as at K 1', kind: 'sprint', x: 0.3, cur: 570, plan: null, rank: 1, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 4: a PROTECTED end 30 under silver (no series clamp) -> no sprint, it stays under the line', kind: 'sprint', x: 0.3, cur: 570, plan: { adjDelta: 20, flag: 2, normalDelta: -10, won: false }, rank: 3, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: a gain the plan marks not won takes nothing', kind: 'sprint', x: 0.2, cur: 300, plan: { adjDelta: 12, flag: 1, normalDelta: -8, won: false }, rank: 3, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: silver 880 second of 4, target 900 -> at most up to the target (+20)', kind: 'sprint', x: 0.2, cur: 880, plan: null, rank: 2, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: a loss takes nothing', kind: 'sprint', x: 0.2, cur: 400, plan: null, rank: 4, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: at the target takes nothing', kind: 'sprint', x: 0.2, cur: 900, plan: null, rank: 1, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: no target (out of the sprint) takes nothing', kind: 'sprint', x: 0.2, cur: 400, plan: null, rank: 1, pc: 4, mode: { topSoft: true } },
+  { name: 'sprint K 3: a still row moves nothing', kind: 'sprint', x: 0.2, cur: 400, plan: { adjDelta: 0, flag: 0, normalDelta: 30, won: true, still: true }, rank: 1, pc: 4, mode: { topSoft: true, sprint: 900 } },
+  { name: 'sprint K 3: a seeded first match (no series clamp), silver 1200 first of 2, target 2100 -> +44 x 3 (+88)', kind: 'sprint', x: 0.2, cur: 1200, plan: null, rank: 1, pc: 2, mode: { topSoft: true, seeded: true, sprint: 2100 } },
+  { name: 'sprint x 0.9 is read as 0.3 (K 4): bronze 100 first of 4, target 2000 -> +150', kind: 'sprint', x: 0.9, cur: 100, plan: null, rank: 1, pc: 4, mode: { topSoft: true, sprint: 2000 } },
   // ---- O1093 the skill catch-up: a part's deserved points (des) ----
   { name: 'catch-up: ffa4 mismatch, a diamond wins on the strong side under his deserved points (the full win)', kind: 'match', mt: 2, parts: [PD('a', 0, 2300, 1, 4500, 6400), P('b', 1, 1500, 2, 2400), P('c', 2, 1600, 3, 2600), P('d', 3, 1400, 4, 2000)] },
   { name: 'catch-up: the same match, 7 points under his deserved points (he stops there)', kind: 'match', mt: 2, parts: [PD('a', 0, 2300, 1, 4500, 4507), P('b', 1, 1500, 2, 2400), P('c', 2, 1600, 3, 2600), P('d', 3, 1400, 4, 2000)] },
@@ -224,6 +242,12 @@ const CASES = [
   //   Added at the end, every name starting with "couch": the cases above are the file of before O989, byte for byte
   //   (test/guest-seat-rules.js [2]). No settled delta of a table without a guest moves, so RULES_VER stays.
   ...couchCases(),
+  // ---- O1152 the season's closing rush (matchPlan's 4th argument, settleLine mode.rush, endlessSettleLv8's 8th): added at the end,
+  //   every name starting with "rush" -- the cases above stay byte for byte (a case without rush settles as ever) ----
+  ...rushCases(),
+  // ---- O1197 R-A / R-B (the endless catch-up, endlessSettleLv8's 9th argument with ELP_CATCH / ELP_CATCH_TOP; the endless XP multiplier):
+  //   added at the end, every name starting with "o1197" -- the cases above stay byte for byte (the knobs' defaults move nothing) ----
+  ...o1197Cases(),
 ];
 // the couch cases (O989): one account + his guest (g*) as one unit of a brawl, a full member of his team
 function couchCases() {
@@ -686,12 +710,81 @@ function onePointsCases(E, SOLO, DUO, TRIO, QUAD, LINES) {
   return out;
 }
 
+// O1152: the season's closing rush -- who doubles (a fair table, the weak side, the strong side under diamond; held: the strong side at
+//   diamond and up not catching up; a strong side catching up doubles up to his deserved points), the trims (a doubled line never
+//   ends in another tier than its line of rush 1), a team table, a turned brawl (its bounds do not double), x 1.5, the endless delta
+//   and points line x 2 (the swing cap doubles too)
+function rushCases() {
+  const SOLO8 = [3, 9, 14, 21, 29, 36, 40];
+  const E8 = (name, fn, args) => ({ name: 'rush ' + name, kind: 'elpLevel8', fn, args });
+  return [
+    { name: 'rush x2: ffa4 fair gold (no plan: lpDelta x 2 on the plain path)', kind: 'match', rush: 2, mt: 2, parts: [P('a', 0, 1500, 1, 2200), P('b', 1, 1450, 2, 2500), P('c', 2, 1600, 3, 2800), P('d', 3, 1550, 4, 2400)] },
+    { name: 'rush x1.5: ffa3 fair silver', kind: 'match', rush: 1.5, mt: 2, parts: [P('a', 0, 1200, 1, 900), P('b', 1, 1250, 2, 1500), P('c', 2, 1100, 3, 900)] },
+    { name: 'rush x2: ffa2 mismatch, the strong side at diamond wins (held: his line of rush 1), the weak side loses (doubled)', kind: 'match', rush: 2, mt: 2, parts: [P('s', 0, 1800, 1, 4500), P('w', 1, 1000, 2, 300)] },
+    { name: 'rush x2: ffa2 mismatch, the strong side at diamond catching up wins (doubled, up to his deserved points)', kind: 'match', rush: 2, mt: 2, parts: [PD('s', 0, 1800, 1, 4500, 4530), P('w', 1, 1000, 2, 300)] },
+    { name: 'rush x2: ffa2 mismatch, the strong side at diamond catching up far wins (doubled with his catch-up)', kind: 'match', rush: 2, mt: 2, parts: [PD('s', 0, 1800, 1, 4500, 6400), P('w', 1, 1000, 2, 300)] },
+    { name: 'rush x2: ffa2 mismatch, the strong side at diamond not catching up is upset (held: the mild loss of rush 1)', kind: 'match', rush: 2, mt: 2, parts: [P('s', 0, 1800, 2, 4500), P('w', 1, 1000, 1, 300)] },
+    { name: 'rush x2: ffa2 mismatch, the strong side at gold wins (under diamond: doubled)', kind: 'match', rush: 2, mt: 2, parts: [P('s', 0, 1800, 1, 2500), P('w', 1, 1000, 2, 300)] },
+    { name: 'rush x2: team 2v2 ranked (6), the strong team at diamond wins (held), the weak team loses (doubled)', kind: 'match', rush: 2, mt: 6,
+      parts: [P('a0', 0, 2000, 1, 4400), P('a1', 1, 1950, 2, 4600), P('b2', 2, 1300, 3, 1500), P('b3', 3, 1350, 4, 1700)], team: { scores: [60, 40, 30, 20], leaverSeats: [], winTeam: 0 } },
+    { name: 'rush x2: a turned 2V2 (6), the bounds -10 / +30 do not double', kind: 'match', rush: 2, mt: 6,
+      parts: [P('a0', 0, 1500, 1, 2300), P('b2', 2, 1500, 2, 2400), P('b3', 3, 1500, 3, 2200)], team: { scores: [700, 0, 500, 300], leaverSeats: [1], winTeam: null, conv: { mask: 0b10, floor: true } } },
+    { name: 'rush line x2: grandmaster 8030 last of 4 (rush 1 stays: the doubled loss stops on the line, no landing under it)', kind: 'line', cur: 8030, plan: null, rank: 4, pc: 4, mode: { topSoft: true, rush: 2 } },
+    { name: 'rush line x2: bronze 470 with a plan line of +70 (stops one under silver)', kind: 'line', cur: 470, plan: { adjDelta: 140, flag: 0, won: true, normalDelta: 140, rush: 2, d1: 70 }, rank: 1, pc: 4, mode: { topSoft: true } },
+    { name: 'rush line x2: diamond 4150 with a plan line of -80 (stops on the diamond line)', kind: 'line', cur: 4150, plan: { adjDelta: -160, flag: 0, won: false, normalDelta: -160, rush: 2, d1: -80 }, rank: 4, pc: 4, mode: { topSoft: true } },
+    { name: 'rush line x2: silver 1990 first of 4 in the promotion band (the series lands it as at rush 1)', kind: 'line', cur: 1990, plan: null, rank: 1, pc: 4, mode: { topSoft: true, rush: 2 } },
+    E8('delta x2, gold 2500 pass, Lm 26, line 26', 'endlessDeltaLv8', [2500, true, 2600, SOLO8, 0, 'solo', 26, 2]),
+    E8('delta x2, platinum 3500 pass at line 40 (the swing cap doubles too)', 'endlessDeltaLv8', [3500, true, 3400, SOLO8, 2, 'solo', 40, 2]),
+    E8('settle x2, gold 2500 pass, Lm 26, line 26', 'endlessSettleLv8', [2500, true, 2600, SOLO8, 0, 'solo', 26, 2]),
+    E8('settle x2, platinum 3880 pass at line 40 (in the promotion band: the series lands it as at rush 1)', 'endlessSettleLv8', [3880, true, 3400, SOLO8, 2, 'solo', 40, 2]),
+    E8('settle x2, platinum 3870 pass at line 40 (outside the band: stops one under diamond)', 'endlessSettleLv8', [3870, true, 3400, SOLO8, 2, 'solo', 40, 2]),
+    E8('settle x2, relegation band gold 2050 miss (forced down as at rush 1)', 'endlessSettleLv8', [2050, false, 2400, SOLO8, 0, 'solo', 24, 2]),
+  ];
+}
+// O1197 (kind cfg: the knobs of the case configured, one function called, the defaults back after): R-A on the 2026-12-05 solo lines
+//   (LIVE; a table of 783 placed players unless named) -- the place, one under a line, the diamond top (the default 0.4), the master gate,
+//   the promotion band, the rush (the catch-up reads d1, the row's d1 kept), the tables too small / a team / a miss / none handed, the place
+//   read on another table than the gain, a level whose place is under 2800, ELP_CATCH read at most 0.5; R-B: endlessXpMul
+function o1197Cases() {
+  const LIVE = [13, 29, 33, 37, 44, 67, 104], YDAY = [13, 28, 32, 36, 42, 63, 98], DUO8 = [25, 29, 32, 35, 38, 43, 48];
+  const K2 = { ELP_CATCH: 0.2, ELP_CATCH_TOP: 0.6 }, T = (pass, n) => ({ pass, n: n == null ? 783 : n });
+  const C = (name, cfg, fn, args) => ({ name: 'o1197 ' + name, kind: 'cfg', cfg, fn, args });
+  return [
+    C('catch K 2: Lm 47, gold 2800 pass -> one under platinum (2999)', K2, 'endlessSettleLv8', [2800, true, 4700, LIVE, 0, 'solo', 47, 1, T(LIVE)]),
+    C('catch K 2: Lm 60, diamond 5100 pass -> up to the place 5391', K2, 'endlessSettleLv8', [5100, true, 6000, LIVE, 0, 'solo', 60, 1, T(LIVE)]),
+    C('catch K 3, top grandmaster: Lm 90, diamond 5700 pass -> one under master (5999)', { ELP_CATCH: 0.3, ELP_CATCH_TOP: 0.6 }, 'endlessSettleLv8', [5700, true, 9000, LIVE, 0, 'solo', 90, 1, T(LIVE)]),
+    C('catch K 3, top diamond (the default 0.4): Lm 90, diamond 5700 pass -> 5879', { ELP_CATCH: 0.3 }, 'endlessSettleLv8', [5700, true, 9000, LIVE, 0, 'solo', 90, 1, T(LIVE)]),
+    C('catch K 5: Lm 68 under the master gate (103 %), diamond 5700 pass -> 5879', { ELP_CATCH: 0.5, ELP_CATCH_TOP: 0.6 }, 'endlessSettleLv8', [5700, true, 6800, LIVE, 0, 'solo', 68, 1, T(LIVE)]),
+    C('catch K 2: in the promotion band (diamond 5900 pass) -> none, the series lands it', K2, 'endlessSettleLv8', [5900, true, 9000, LIVE, 0, 'solo', 90, 1, T(LIVE)]),
+    C('catch K 2 x rush 2: Lm 60, diamond 4150 pass -> the catch-up reads the gain at rush 1', K2, 'endlessSettleLv8', [4150, true, 6000, LIVE, 0, 'solo', 60, 2, T(LIVE)]),
+    C('catch K 2 x rush 2, the delta row: catchUp and des on it, d1 kept', K2, 'endlessDeltaLv8', [4150, true, 6000, LIVE, 0, 'solo', 60, 2, T(LIVE)]),
+    C('catch K 2: a table of 199 placed players -> none', K2, 'endlessSettleLv8', [2800, true, 4700, LIVE, 0, 'solo', 47, 1, T(LIVE, 199)]),
+    C('catch K 2: a duo run -> none', K2, 'endlessSettleLv8', [2800, true, 4700, DUO8, 0, 'duo', 47, 1, T(DUO8)]),
+    C('catch K 2: a miss -> none', K2, 'endlessSettleLv8', [2800, false, 4700, LIVE, 0, 'solo', 47, 1, T(LIVE)]),
+    C('catch K 2: the place read on the table the run began under (YDAY), the gain on the picked one (LIVE)', K2, 'endlessSettleLv8', [2800, true, 4700, LIVE, 0, 'solo', 47, 1, T(YDAY)]),
+    C('catch K 2: no catch table handed -> as before', K2, 'endlessSettleLv8', [2800, true, 4700, LIVE, 0, 'solo', 47, 1]),
+    C('catch K 2: Lm 36, a place under 2800 -> none', K2, 'endlessSettleLv8', [2800, true, 3600, LIVE, 0, 'solo', 36, 1, T(LIVE)]),
+    C('catch x 0.9 is read as 0.5 (K 5): Lm 90, platinum 3000 pass', { ELP_CATCH: 0.9, ELP_CATCH_TOP: 0.6 }, 'endlessSettleLv8', [3000, true, 9000, LIVE, 0, 'solo', 90, 1, T(LIVE)]),
+    C('endless XP x 1 (ENDLESS_XP_X 0)', { ENDLESS_XP_X: 0 }, 'endlessXpMul', []),
+    C('endless XP x 2 (ENDLESS_XP_X 0.5)', { ENDLESS_XP_X: 0.5 }, 'endlessXpMul', []),
+    C('endless XP x 3 (ENDLESS_XP_X 1)', { ENDLESS_XP_X: 1 }, 'endlessXpMul', []),
+    C('endless XP x 1.666 (ENDLESS_XP_X 0.333)', { ENDLESS_XP_X: 0.333 }, 'endlessXpMul', []),
+  ];
+}
 // the out of one case, from a points-plan module (this repo's file, or the client's vendored copy)
 function replay(PP, c) {
   if (c.kind === 'seed') return PP.seasonSeedLp(c.prev, c.display, c.hasPrev === true);
   if (c.kind === 'leave') return PP.leaverLpPenalty(c.cur, PP.LEAVER_LP_PENALTY);
   if (c.kind === 'boundary') return c.topSoft ? PP.boundaryOf(c.lp, { topSoft: true }) : PP.boundaryOf(c.lp);   // O1093: topSoft = a versus banner
   if (c.kind === 'line') return PP.settleLine(c.cur, c.plan, c.rank, c.pc, c.mode);   // O1093: one points line, the mode as the case writes it
+  if (c.kind === 'sprint') {   // O1107: one points line with SPRINT_X = x for the case, the knobs back to the defaults after
+    PP.configure({ SPRINT_X: c.x });
+    try { return PP.settleLine(c.cur, c.plan, c.rank, c.pc, c.mode); } finally { PP.configure({}); }
+  }
+  if (c.kind === 'cfg') {   // O1197: one function with the case's knobs configured (the rules-cfg's numbers), the defaults back after
+    PP.configure(c.cfg);
+    try { return PP[c.fn].apply(null, c.args); } finally { PP.configure({}); }
+  }
   if (c.kind === 'seat') return { mask: PP.rankedSeatMaskOf(c.mt), sans: PP.mtSansSeats(c.mt), base: PP.baseMt(c.mt), any: PP.anyAppliesLp(c.mt), seats: [0, 1, 2, 3, 4, 5].map((s) => PP.seatAppliesLp(c.mt, s)) };
   if (c.kind === 'endless') return PP[c.fn].apply(null, c.args);   // O728: one endless points function at fixed inputs
   if (c.kind === 'elpLevel8') return PP[c.fn].apply(null, c.args);   // O991: one version 8 level function at fixed inputs (in = { fn, args }, as endless)
@@ -699,7 +792,7 @@ function replay(PP, c) {
   if (c.kind !== 'match') throw new Error('unknown case kind ' + c.kind);
   // O1093: a part's deserved points ride its row (absent = the row of before)
   const parts = c.parts.map((p) => Object.assign({ steamID: p.id, seat: p.seat, mmr: p.mmr, rank: p.rank, lp: p.lp }, p.des != null ? { des: p.des } : {}));
-  const plan = PP.matchPlan(parts, c.mt, c.team || null);
+  const plan = c.rush ? PP.matchPlan(parts, c.mt, c.team || null, c.rush) : PP.matchPlan(parts, c.mt, c.team || null);   // O1152: a rush case passes its multiplier
   const out = {};
   for (const p of c.parts) {
     if (!PP.seatAppliesLp(c.mt, p.seat)) { out[p.id] = null; continue; }   // O716: a quick seat of a mixed table settles no points
@@ -707,10 +800,12 @@ function replay(PP, c) {
     // O717: a placing part's out names what the series clamp / the placement cap did.
     // O1093: a match case is a VERSUS settle, so every line passes topSoft, as the job's settle and the client's results page
     //   do (the boolean mode of the calls written before O717 and the reading without topSoft stay pinned by the `line` cases).
-    const line = PP.settleLine(p.lp, row, p.rank, parts.length, Object.assign(p.placing ? { seeded: !!p.seeded, placing: true } : { seeded: !!p.seeded }, { topSoft: true }));
+    const line = PP.settleLine(p.lp, row, p.rank, parts.length, Object.assign(p.placing ? { seeded: !!p.seeded, placing: true } : { seeded: !!p.seeded }, { topSoft: true }, c.rush ? { rush: c.rush } : {}));
     out[p.id] = { plan: row, d0: line.d0, d: line.d, won: line.won, nv: line.nv };
     if (p.placing) { out[p.id].clamped = line.clamped; out[p.id].capped = line.capped; }
     if (line.held) out[p.id].held = true;
+    if (line.rush) out[p.id].rush = line.rush;   // O1152 (only on a doubled line)
+    if (line.rushTrim) out[p.id].rushTrim = true;
   }
   return out;
 }

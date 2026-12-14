@@ -17,6 +17,14 @@
 //   3: the next run picks up the rest. Every run that gets that far moves forward, so a suite of any length converges
 //   in a few runs. Exit 0 still means every file passed (now or before, for this code); a red file is never written to
 //   the done-file, so red code still never settles.
+// O1247 (2026-12-08): the suite proves the CODE; the remote numbers (rules-cfg.json, written by tools/rules-cfg.js set) are
+//   data that operations change without a build. A test that loads validate.js in its own process gets points-plan.js
+//   configured from the rules-cfg.json beside the code at load time, so with live numbers off the defaults (a legal write)
+//   catch-up / guest-seat-settle / points-plan-fixtures went red (found 2026-12-08 by a full run with legally changed data):
+//   a remote-number write could never get a green proof, and the proof hung on the data. So every file runs
+//   with RULES_CFG_FILE pointing at a file that does not exist (= revision 0, the defaults: loadRulesCfg reads ENOENT as "no
+//   file", never as bad), unless the caller set RULES_CFG_FILE itself; a test that wants numbers writes its own file and
+//   points RULES_CFG_FILE at it (test/guest-seat-settle.js does). A file run directly (node test/x.js) still reads the live one.
 // Usage: node tools/run-tests.js [--jobs=N] [--timeout-min=M] [--done-file=F] [--budget-min=B] test/*.js
 //   --jobs         parallel files (default: the machine's CPU count, at most 8)
 //   --timeout-min  a single file running longer than this is killed and counted red (default 8)
@@ -49,6 +57,10 @@ if (DONE_FILE) {
 const files = given.filter((f) => !done.has(f));
 if (DONE_FILE) console.log('run-tests: ' + (given.length - files.length) + ' of ' + given.length + ' file(s) already passed for this code (' + DONE_FILE + '), ' + files.length + ' to run');
 
+// O1247: no test reads the live remote numbers (see the header). The dir is never created: the read is ENOENT = the defaults.
+const CHILD_ENV = Object.assign({}, process.env);
+if (!CHILD_ENV.RULES_CFG_FILE) CHILD_ENV.RULES_CFG_FILE = require('path').join(os.tmpdir(), 'run-tests-no-live-data-' + process.pid + '-' + Date.now(), 'rules-cfg.json');
+
 const t0 = Date.now();
 const failed = [];
 let next = 0, running = 0, passedNow = 0;
@@ -57,7 +69,7 @@ function runOne(file) {
   return new Promise((resolve) => {
     const start = Date.now();
     const chunks = [];
-    const child = cp.spawn(process.execPath, [file], { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = cp.spawn(process.execPath, [file], { env: CHILD_ENV, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (d) => chunks.push(d));
     child.stderr.on('data', (d) => chunks.push(d));
     let timedOut = false;

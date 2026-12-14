@@ -31,9 +31,13 @@ const J = JSON.stringify;
 console.log('=== the rating row carries the rating the points plan reads (O480) ===');
 // ---- [1] codec ----
 T('[1] ratingDetails = [0xCB, rating, RULES_VER, 0]', J(PP.ratingDetails(1234)) === J([0xCB, 1234, PP.RULES_VER, 0]) && PP.RATING_MAGIC === 0xCB);
-T('[1] round trip (O1093: the 4th int = the deserved points, 0 = none)', J(PP.ratingDetailsOf(PP.ratingDetails(987))) === J({ rating: 987, rulesVer: PP.RULES_VER, des: 0 })
+T('[1] round trip (O1093: the 4th int = the deserved points, 0 = none)', J(PP.ratingDetailsOf(PP.ratingDetails(987))) === J({ rating: 987, rulesVer: PP.RULES_VER, des: 0, sprint: 0, left: 0 })
   && J(PP.ratingDetails(987, 6400)) === J([0xCB, 987, PP.RULES_VER, 6400]) && PP.ratingDetailsOf(PP.ratingDetails(987, 6400)).des === 6400
-  && PP.ratingDetails(987, -5)[3] === 0 && PP.ratingDetailsOf([0xCB, 987, 2]).des === 0 && PP.ratingDetailsOf([0xCB, 987, 2, -9]).des === 0);
+  && PP.ratingDetails(987, -5)[3] === 0 && PP.ratingDetailsOf([0xCB, 987, 2]).des === 0 && PP.ratingDetailsOf([0xCB, 987, 2, -9]).des === 0
+  // O1107 (RULES_VER 4): the sprint pair rides ints 5 / 6 only while he is in his sprint; a row of four reads 0 / 0
+  && J(PP.ratingDetails(987, 0, 2256, 19)) === J([0xCB, 987, PP.RULES_VER, 0, 2256, 19]) && PP.ratingDetailsOf(PP.ratingDetails(987, 0, 2256, 19)).sprint === 2256
+  && PP.ratingDetailsOf(PP.ratingDetails(987, 0, 2256, 19)).left === 19 && J(PP.ratingDetails(987, 6400, 0, 5)) === J([0xCB, 987, PP.RULES_VER, 6400])
+  && PP.ratingDetailsOf([0xCB, 987, 3, 0]).sprint === 0 && PP.ratingDetailsOf([0xCB, 987, 4, 0, 2256]).sprint === 0);
 T('[1] a row from before (no details) decodes to null', PP.ratingDetailsOf([]) === null && PP.ratingDetailsOf(null) === null && PP.ratingDetailsOf(undefined) === null);
 T('[1] another magic decodes to null', PP.ratingDetailsOf([0xC5, 1, 2, 3, 4, 5]) === null && PP.ratingDetailsOf([0xCB, 5]) === null && PP.ratingDetailsOf([0xCD, 1, 2, 3]) === null);
 
@@ -71,7 +75,7 @@ const A = H.SID(4801), B = H.SID(4802), C = H.SID(4803), D = H.SID(4804), E = H.
   for (const [sid, nm] of [[A, 'A'], [B, 'B']]) {
     const w = ratingWrites(m, sid), s = skillOf(m.last, sid);
     T('[2] ' + nm + ': one rating write, score = his stored rating, details [0xCB, the plan rating, RULES_VER, 0]', w.length === 1
-      && w[0].score === disp(s.mu, s.sigma) && J(w[0].details) === J([0xCB, planOf(m.last, sid), PP.RULES_VER, 0]), J(w) + ' skill ' + J(s));
+      && w[0].score === disp(s.mu, s.sigma) && J(w[0].details) === J([0xCB, planOf(m.last, sid), PP.RULES_VER, 0].concat(s.sp > 0 ? [s.sp, s.sl] : [])), J(w) + ' skill ' + J(s));   // O1107: a player in his sprint (under 20 ranked matches) adds his pair
     T('[2] ' + nm + ': the plan rating is his RANKED rating after the update (moved by this ranked settle)', Number.isFinite(s.rm) && w.length === 1 && w[0].details[1] === disp(s.rm, s.rv), J(s));
   }
   T('[2] A\'s published plan rating differs from his row score (the two numbers the client must not mix up)', ratingWrites(m, A)[0] && ratingWrites(m, A)[0].details[1] !== ratingWrites(m, A)[0].score, J(ratingWrites(m, A)));
@@ -99,8 +103,8 @@ const A = H.SID(4801), B = H.SID(4802), C = H.SID(4803), D = H.SID(4804), E = H.
 // ---- [5] wiring ----
 T('[5] the plan reads rankedRatingOf(skill) at a ranked settle, the writer publishes the same (else the stored display)',
   /const rIn = \(sid, base\) => \{ const rr = rankedNow \? rankedRatingOf\(skill\[pid\(sid\)\]\) : null;/.test(H.SRC)
-  && /const disp = ts\.displayRating\(c\.mu, c\.sigma\), rr = rankedRatingOf\(skill\[pid\(sid\)\]\);\n\s*const plan = rr \? ts\.displayRating\(rr\.mu, rr\.sigma\) : disp;\n\s*return \{ disp, plan, det: ratingDetails\(plan, cuOf\(skill\[pid\(sid\)\]\)\)/.test(H.SRC)
-  && /const disp = ts\.displayRating\(sk\.mu, sk\.sigma\), rr = rankedRatingOf\(sk\);\n\s*const plan = rr \? ts\.displayRating\(rr\.mu, rr\.sigma\) : disp;\n\s*return \{ disp, plan, det: ratingDetails\(plan, cuOf\(sk\)\)/.test(H.SRC)   // Q334: a rating write that waits, from the skill state (O1093: both carry the deserved points on the 4th int -- test/catch-up.js)
+  && /const disp = ts\.displayRating\(c\.mu, c\.sigma\), rr = rankedRatingOf\(skill\[pid\(sid\)\]\);\n\s*const plan = rr \? ts\.displayRating\(rr\.mu, rr\.sigma\) : disp;\n\s*return \{ disp, plan, det: ratingDetails\(plan, cuOf\(skill\[pid\(sid\)\]\), spOf\(skill\[pid\(sid\)\]\), slOf\(skill\[pid\(sid\)\]\)\)/.test(H.SRC)
+  && /const disp = ts\.displayRating\(sk\.mu, sk\.sigma\), rr = rankedRatingOf\(sk\);\n\s*const plan = rr \? ts\.displayRating\(rr\.mu, rr\.sigma\) : disp;\n\s*return \{ disp, plan, det: ratingDetails\(plan, cuOf\(sk\), spOf\(sk\), slOf\(sk\)\)/.test(H.SRC)   // Q334: a rating write that waits, from the skill state (O1093: both carry the deserved points on the 4th int -- test/catch-up.js)
   && /score: disp, scoremethod: 'ForceUpdate', format: 'json' \}, rw\.det\);/.test(H.SRC));
 
 console.log(failN ? ('rating-details: ' + failN + ' FAIL') : 'rating-details: all ok');

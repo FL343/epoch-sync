@@ -323,7 +323,7 @@ function firstOff(m) {
   const wa = ratingWrites(m, A), sa = skillOf(m, A), wb = ratingWrites(m, B), sb = skillOf(m, B);
   if (!(wa.length === 1 && J(wa[0].details) === J([0xCB, planOf(sa), PP.RULES_VER, 6400]))) off.push('A\'s rating row: ' + J(wa) + ' (plan ' + (sa && planOf(sa)) + ')');
   if (!(sa && sa.cu === 6400)) off.push('A\'s skill entry: ' + J(sa));
-  if (!(wb.length === 1 && J(wb[0].details.slice(2)) === J([PP.RULES_VER, 0]))) off.push('B\'s rating row: ' + J(wb));
+  if (!(wb.length === 1 && J(wb[0].details.slice(2)) === J([PP.RULES_VER, 0]))) off.push('B\'s rating row: ' + J(wb));   // (O1107: SPRINT_X 0 here, so no sprint pair follows)
   if (!(sb && !('cu' in sb))) off.push('B\'s skill entry: ' + J(sb));
   return off;
 }
@@ -441,18 +441,19 @@ function lineCalls(src) {
 }
 function wiringOff(code) {
   const off = [], calls = lineCalls(code);
-  if (calls.length !== 3) off.push('settleLine( is called ' + calls.length + ' times in validate.js (the settle, lateShadow, the lone-1V1 payment: 3) -- a new call site must be a versus line too, then raise this count');
-  for (const c of calls) if (!/, versusLine\(/.test(c) && !/, lineMode\(r\.id\)\)$/.test(c)) off.push('a settleLine( call that is not a versus line: ' + c.slice(0, 120));
-  if (!/const lineMode = \(id\) => versusLine\(\{ seeded: seededNow\.has\(id\), placing: placingNow\.has\(id\) \}\);/.test(code)) off.push('lineMode is not a versus line');
-  if (!/function versusLine\(mode\) \{ return Object\.assign\(\{\}, mode \|\| \{\}, \{ topSoft: true \}\); \}/.test(code)) off.push('versusLine does not set topSoft');
+  if (calls.length !== 4) off.push('settleLine( is called ' + calls.length + ' times in validate.js (the settle, lateShadow, the lone-1V1 payment, the O1152 rush shadow: 4) -- a new call site must be a versus line too, then raise this count');
+  for (const c of calls) if (!/, versusLine\(/.test(c) && !/, lineMode\(r\.id\)\)$/.test(c) && !/, Object\.assign\(lineMode\(r\.id\), \{ rush: RUSH_SHADOW_X \}\)\)$/.test(c)) off.push('a settleLine( call that is not a versus line: ' + c.slice(0, 120));
+  if (!/const lineMode = \(id\) => versusLine\(\{ seeded: seededNow\.has\(id\), placing: placingNow\.has\(id\), sprint: spOf\(skill\[pid\(id\)\]\) \}\);/.test(code)) off.push('lineMode is not a versus line (with the sprint target the run found, O1107)');
+  if (!/function versusLine\(mode\) \{ const m = Object\.assign\(\{\}, mode \|\| \{\}, \{ topSoft: true \}\); if \(RUSH_RUN > 1\) m\.rush = RUSH_RUN; return m; \}/.test(code)) off.push('versusLine does not set topSoft (O1152: and the run\'s rush)');
   // the plan rows of a settle carry the deserved points: the settle's own rows, a convicted leaver's would-be row, the lone-1V1 winner's
   if (!/const des = \(rankedNow && seatLp\(t\.id\)\) \? cuOf\(skill\[pid\(t\.id\)\]\) : 0;\s*if \(des > 0\) row\.des = des;/.test(code)) off.push('the settle\'s plan rows carry no deserved points');
   if (!/const desX = cuOf\(skill\[pid\(x\.steamID\)\]\); if \(desX > 0\) xr\.des = desX;/.test(code)) off.push('a leaver\'s would-be row carries no deserved points');
   if (!/reducedStakesPlan\(\[\{ steamID: sid, seat: 0, mmr, rank: 1, lp: cur, des: cuOf\(skillL\[pid\(sid\)\]\) \}/.test(code)) off.push('the lone-1V1 winner\'s row carries no deserved points');
   // (O1094 raised matchPlan( from 2 to 4: the settle also plans a match that turned into a brawl and one under the
   //   absent-teammate shield -- both from planIn, the rows that carry the deserved points; pinned on the line after)
-  if ((code.match(/\bmatchPlan\(/g) || []).length !== 4 || (code.match(/\breducedStakesPlan\(/g) || []).length !== 2) off.push('matchPlan( / reducedStakesPlan( call sites changed (4 + 2 known: the settle\'s three -- any match, a turned one, the absent-teammate shield -- and lateShadow\'s planX; the Q264 rows, the lone-1V1 payment) -- a new one must carry the deserved points, then raise these counts');
-  if ((code.match(/\? matchPlan\(planIn, matchType, \{ scores, leaverSeats: /g) || []).length !== 2) off.push('the turned match\'s plan or the absent-teammate plan is no longer built from planIn (O1094)');
+  //   (O1152 raised them to 7 + 3: the rush shadow plans the same three settle plans and the Q264 rows at x 2, from planIn too)
+  if ((code.match(/\bmatchPlan\(/g) || []).length !== 7 || (code.match(/\breducedStakesPlan\(/g) || []).length !== 3) off.push('matchPlan( / reducedStakesPlan( call sites changed (7 + 3 known: the settle\'s three -- any match, a turned one, the absent-teammate shield -- the same three of the O1152 rush shadow, and lateShadow\'s planX; the Q264 rows and the shadow\'s, the lone-1V1 payment) -- a new one must carry the deserved points, then raise these counts');
+  if ((code.match(/\? matchPlan\(planIn, matchType, \{ scores, leaverSeats: /g) || []).length !== 4) off.push('the turned match\'s plan or the absent-teammate plan (the settle\'s and the rush shadow\'s) is no longer built from planIn (O1094)');
   if (!(/const rsPlan = matchPlan\(planIn, /.test(code) && /const ownRows = stoodOwn\.size \? planIn\.filter\(/.test(code) && /lateShadow\(planIn\.concat\(gx\)\.map\(withRank\), withRank\(xr\)/.test(code))) off.push('a plan is no longer built from planIn / xr');
   if (!(code.indexOf('const table = catchTab.tableOf(') > code.indexOf('const ratingSids = Object.keys(changed);')
     && code.indexOf('const table = catchTab.tableOf(') < code.indexOf("for (const sid of ratingSids) rowLayAhead('rw', sid, ratingWriteOf(sid).disp);")
@@ -463,7 +464,7 @@ function wiringOff(code) {
   return off;
 }
 { const off = wiringOff(VCODE); T('[T9] wiring: every settleLine( call is a versus line, every plan row of a settle carries the deserved points, the table sits between the settles and the rating rows', off.length === 0, off.join(' | ')); }
-T('[T9] the rule is the module\'s: RULES_VER 3, the 4th int of the rating row, the constants the client mirrors', PP.RULES_VER === 3 && J(PP.ratingDetails(1234, 6400)) === J([0xCB, 1234, 3, 6400]) && PP.TOP_LAND === 20 && PP.CATCH_FLOOR === 4000);
+T('[T9] the rule is the module\'s: RULES_VER 4 (O1107 + O1094, 0.7.3), the 4th int of the rating row, the constants the client mirrors', PP.RULES_VER === 4 && J(PP.ratingDetails(1234, 6400)) === J([0xCB, 1234, 4, 6400]) && PP.TOP_LAND === 20 && PP.CATCH_FLOOR === 4000);
 T('[T9] the labels are never read by the rule (points-plan.js names why only to push and to copy)', !/why\w*\.(indexOf|includes|some|find)\(/.test(PSRC.replace(/\/\/.*$/gm, '')));
 
 // ---- [M] mutations ----
@@ -499,7 +500,7 @@ T('[T9] the labels are never read by the rule (points-plan.js names why only to 
   }
   // validate.js: the wiring scan on mutated source, then the real main() of a mutated copy
   const scanM = [
-    ['[T9] the lone-1V1 payment is not a versus line', [['1, 2, versusLine(placementMode(', '1, 2, (placementMode(']]],
+    ['[T9] the lone-1V1 payment is not a versus line', [['1, 2, versusLine(Object.assign(placementMode(', '1, 2, (Object.assign(placementMode(']]],
     ['[T9] lateShadow is not a versus line', [['n, versusLine({ seeded: !!(seeded && seeded.has(r.steamID))', 'n, ({ seeded: !!(seeded && seeded.has(r.steamID))']]],
     ['[T9] a leaver\'s would-be row without the deserved points', [['if (desX > 0) xr.des = desX;', '']]],
   ];
@@ -509,10 +510,10 @@ T('[T9] the labels are never read by the rule (points-plan.js names why only to 
     T('[M] "' + name + '" turns the wiring scan red', !!src && wiringOff(src.replace(/\/\/.*$/gm, '')).length > 0);
   }
   const e2e = [
-    ['the rating row no longer carries the number', [['det: ratingDetails(plan, cuOf(skill[pid(sid)]))', 'det: ratingDetails(plan, 0)']], (p) => firstOff(play(0xE101, files0(), LP0(), null, p)).length > 0],
+    ['the rating row no longer carries the number', [['det: ratingDetails(plan, cuOf(skill[pid(sid)]), spOf(', 'det: ratingDetails(plan, 0, spOf(']], (p) => firstOff(play(0xE101, files0(), LP0(), null, p)).length > 0],
     ['the table reads the stored rating (the rating board\'s score) instead of the plan rating', [['const rr = rankedRatingOf(sk) || ((sk && Number.isFinite(sk.mu)', 'const rr = ((sk && Number.isFinite(sk.mu)']], (p) => firstOff(play(0xE101, files0(), LP0(), null, p)).length > 0],
     ['[T9] the settle feeds the plan no deserved points', [['if (des > 0) row.des = des;', '']], (p) => secondOff(second(null, p)).length > 0],
-    ['[T9] the settle\'s line is not a versus line', [['const lineMode = (id) => versusLine({ seeded: seededNow.has(id), placing: placingNow.has(id) });', 'const lineMode = (id) => ({ seeded: seededNow.has(id), placing: placingNow.has(id) });']], (p) => topOff(playTop(p)).length > 0],
+    ['[T9] the settle\'s line is not a versus line', [['const lineMode = (id) => versusLine({ seeded: seededNow.has(id), placing: placingNow.has(id), sprint: spOf(skill[pid(id)]) });', 'const lineMode = (id) => ({ seeded: seededNow.has(id), placing: placingNow.has(id), sprint: spOf(skill[pid(id)]) });']], (p) => topOff(playTop(p)).length > 0],
   ];
   for (const [name, pairs, isRed] of e2e) {
     const mu = mutant(pairs);

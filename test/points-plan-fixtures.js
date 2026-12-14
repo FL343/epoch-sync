@@ -50,7 +50,7 @@ T('[3] the settle\'s exported rules are the module\'s own (identity)', ['LP_SEG'
 const VSRC = fs.readFileSync(path.join(ROOT, 'validate.js'), 'utf8');
 T('[3] the settle composes its plan and its points line through the module (matchPlan / settleLine; O717: the line\'s mode = lineMode, seeded or a placement match)',
   /const rsPlan = matchPlan\(planIn, matchType, \{/.test(VSRC) && /const sl = settleLine\(cur, rs, rankX\[r\.id\], nP, lineMode\(r\.id\)\);/.test(VSRC)
-  && /const lineMode = \(id\) => versusLine\(\{ seeded: seededNow\.has\(id\), placing: placingNow\.has\(id\) \}\);/.test(VSRC)   // O1093: + the soft top tier of a versus line (test/catch-up.js scans every call site)
+  && /const lineMode = \(id\) => versusLine\(\{ seeded: seededNow\.has\(id\), placing: placingNow\.has\(id\), sprint: spOf\(skill\[pid\(id\)\]\) \}\);/.test(VSRC)   // O1093: + the soft top tier of a versus line (test/catch-up.js scans every call site)
   && /return settleLine\(cur, rs, r\.rank \| 0, n, /.test(VSRC));
 // [4]
 {

@@ -239,9 +239,10 @@ console.log('=== a losing-side leaver counts at his pre-match rating for the win
     /for \(const o of full\) if \(gIds\.has\(o\.id\)\) ghostRanked\.push\(o\);/.test(SRC)
     && /skill\[k\] = Object\.assign\(\{\}, sk, \{ rm: o\.mu, rv: o\.sigma \}\);/.test(SRC));
   T('[0] only with the winners present (a whole absent winning team filled by Q62 does not count)', /if \(sides\[winTeam\]\.length && empty !== winTeam\) \{/.test(SRC));
-  T('[0] the points plan reads the leavers in the mismatch of an expected win only', /matchPlan\(planIn, matchType, \{ scores, leaverSeats: [^\n]*, winTeam: t2Win, absent: absentIn(, finished: finishedIn)? \}\)/.test(SRC)
-    && /teamLpPlan\(parts, matchType, t\.scores, t\.leaverSeats, t\.winTeam, t\.absent, t\.finished\)/.test(SRC)
-    && /\} else if \(\(mismatch && tAvgMmr > mean\) \|\| \(won && mismatchA && tAvgMmr > meanA\)\) \{/.test(SRC));
+  T('[0] the points plan reads the leavers in the mismatch of an expected win only', /matchPlan\(planIn, matchType, \{ scores, leaverSeats: [^\n]*, winTeam: t2Win, absent: absentIn(, finished: finishedIn)? \}(, RUSH_RUN)?\)/.test(SRC)   // (O1152: + the run's rush)
+    && /teamLpPlan\(parts, matchType, t\.scores, t\.leaverSeats, t\.winTeam, t\.absent, t\.finished(, rush)?\)/.test(SRC)
+    && /\} else if \(\(\(swT > 0 && tAvgMmr > mean\) \|\| \(won && swA > 0 && tAvgMmr > meanA\)\) && \(won \|\| mismatch \|\| clamp01\(GAP_BOTH\) >= 0\.5\)\) \{/.test(SRC)   // O1122: the cut by the slope (the one cut at RS_THRESHOLD by default)
+    && /strong = \(mismatch && tAvgMmr > mean\) \|\| \(won && mismatchA && tAvgMmr > meanA\);/.test(SRC));
 }
 
 const X = SID(1), Y = SID(2), Z0 = SID(3), Z1 = SID(4);

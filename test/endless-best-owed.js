@@ -1,4 +1,5 @@
 'use strict';
+const { SEASON_TABLE: LEGACY_TABLE } = require('./lib/legacy-season-table.js');   // O1152: the 2099 turn these tests were written against
 // cloud audit Q319: an endless BEST write of the settle that failed (Steam down, a 5xx, a network error) was logged and forfeited --
 //   the match processed all the same, the board kept the best before it, a later run between the two went up as a "new best" over
 //   it, and the composite rows read from these boards missed it too. Now such a write waits in the O480 backlog (PENDING_WRITES_FILE,
@@ -293,7 +294,7 @@ for (const [tag, flags, bid, ov, out, ref, want] of [
   eq('[2] summary rows across the runs (queued / landed or found / dropped)', sumQ319(w), [1, 1, 0]);
 }
 {   // season 1 (S1 = 2026-12-01), the cup open: a competitive duo run writes the lifetime, season and this week's boards; all three fail
-  const env = { SEASON_NOW: S1_NOW };
+  const env = { SEASON_NOW: S1_NOW, SEASON_TABLE: LEGACY_TABLE };
   const ref = world({ env }); course(ref, SEG_COMP, null, null, { season: 1, env });
   const w = world({ env });
   course(w, SEG_COMP, merge(inj(COMP2, A, [FAIL(500)]), inj(COMP2_S1, A, [FAIL(502)]), inj(COMP2_W, A, [FAIL('throw')])), null, { season: 1, env });

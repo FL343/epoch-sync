@@ -34,7 +34,11 @@ const f = path.join(dir, 'rules-cfg.json');
   const r = run(f, ['set', '--pair-win=0.8', '--lp-mult=0']);
   const c = v.loadRulesCfg(f);
   T('[1] set from no file: revision 1, the two numbers given, the others at their defaults; the job reads it', r.code === 0 && !c.bad && c.rev === 1
-    && J(c.vals) === J({ COUCH_SOLO_LOSS: D.COUCH_SOLO_LOSS, COUCH_PAIR_WIN: 0.8, COUCH_DUO_MULT: D.COUCH_DUO_MULT, COUCH_LP_MULT: 0 }), r.out + J(c));
+    && J(c.vals) === J({ COUCH_SOLO_LOSS: D.COUCH_SOLO_LOSS, COUCH_PAIR_WIN: 0.8, COUCH_DUO_MULT: D.COUCH_DUO_MULT, COUCH_LP_MULT: 0, SPRINT_X: D.SPRINT_X, RUSH_X: D.RUSH_X, GAP_FROM: D.GAP_FROM, GAP_TO: D.GAP_TO, GAP_BOTH: D.GAP_BOTH, GAP_CATCH: D.GAP_CATCH, GAP_EVEN: D.GAP_EVEN, ELP_CATCH: D.ELP_CATCH, ELP_CATCH_TOP: D.ELP_CATCH_TOP, ENDLESS_XP_X: D.ENDLESS_XP_X }), r.out + J(c));
+  // O1197: the three new numbers (R-A the catch-up and its top tier, R-B the endless XP) set by their options, read back as written
+  { const g = path.join(dir, 'o1197.json'); const r2 = run(g, ['set', '--elp-catch=0.2', '--elp-catch-top=0.6', '--endless-xp=0.5']); const c2 = v.loadRulesCfg(g);
+    T('[1] O1197: --elp-catch / --elp-catch-top / --endless-xp set ELP_CATCH / ELP_CATCH_TOP / ENDLESS_XP_X (the others at their defaults); the job reads it', r2.code === 0 && !c2.bad && c2.rev === 1
+      && c2.vals.ELP_CATCH === 0.2 && c2.vals.ELP_CATCH_TOP === 0.6 && c2.vals.ENDLESS_XP_X === 0.5 && c2.vals.COUCH_PAIR_WIN === D.COUCH_PAIR_WIN && c2.vals.RUSH_X === D.RUSH_X, r2.out + J(c2)); }
   T('[1] the log holds revision 0 (the defaults)', (() => { const o = JSON.parse(fs.readFileSync(f, 'utf8')); return o.log.length === 1 && o.log[0].rev === 0 && o.log[0].vals.COUCH_PAIR_WIN === D.COUCH_PAIR_WIN && !!o.log[0].until; })());
 }
 // [2]

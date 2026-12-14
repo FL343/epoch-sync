@@ -22,12 +22,14 @@
   if (cjs) module.exports = api;
   else if (root) root.POINTS_PLAN = api;
 })(typeof module === 'object' && !!module && typeof exports === 'object' && this === exports, typeof window !== 'undefined' ? window : null, function () {
-  const RULES_VER = 3;   // 3 (O1093): the skill catch-up (catchUpOf) + the soft top tier of a versus line (topSoft)
-  const FIXTURES_HASH = 'fb2e5042961c4880';
+  const RULES_VER = 4;   // 3 (O1093): the skill catch-up (catchUpOf) + the soft top tier of a versus line (topSoft); 4 (0.7.3): the new-player sprint (sprintAddOf, settleLine mode.sprint; off until the rules-cfg turns SPRINT_X on) + the O1094 brawl plan (convertedPlan) + the O1152 closing rush (rushLine / rushTrim, matchPlan's 4th argument, settleLine mode.rush; off until the job's season clock and the rules-cfg RUSH_X turn it on)
+  const FIXTURES_HASH = '4684338843d38a40';   // O1197: + 19 cases (kind cfg), the cases before byte for byte
   // the knobs configure() can move (production runs these defaults)
   const DEFAULTS_0 = Object.freeze({ RS_THRESHOLD: 400, RS_UPSET_BONUS: 1.0, RS_STRONG_UPSET_LOSS: 0.5, RS_SOLO_VS_TRIO: 0.6, RS_TRIO_WIN: 0.7, LEAVER_LP_PENALTY: 100 });
   // ... plus the couch-pair four (O989, see the couch-pair note below): the job moves these through its rules-cfg, not the environment
-  const DEFAULTS = Object.freeze(Object.assign({}, DEFAULTS_0, { COUCH_SOLO_LOSS: 0.8, COUCH_PAIR_WIN: 0.85, COUCH_DUO_MULT: 1, COUCH_LP_MULT: 1 }));
+  //   ... and the sprint knob (O1107, sprintAddOf below), through the rules-cfg too: 0 = off
+  //   ... and O1197's three (the endless catch-up ELP_CATCH / ELP_CATCH_TOP, the endless XP ENDLESS_XP_X; see elpCatchK below)
+  const DEFAULTS = Object.freeze(Object.assign({}, DEFAULTS_0, { COUCH_SOLO_LOSS: 0.8, COUCH_PAIR_WIN: 0.85, COUCH_DUO_MULT: 1, COUCH_LP_MULT: 1, SPRINT_X: 0, RUSH_X: 0, GAP_FROM: 1, GAP_TO: 1, GAP_BOTH: 0, GAP_CATCH: 0, GAP_EVEN: 0, ELP_CATCH: 0, ELP_CATCH_TOP: 0.4, ENDLESS_XP_X: 0 }));
   const LP_MAX = 9999;
   let LEAVER_LP_PENALTY = DEFAULTS.LEAVER_LP_PENALTY;   // ranked leaver authoritative LP deduction (pairs the client optimistic -100)
   // `rs` = mismatch retention coefficient (fraction of the win/loss component applied to EXPECTED outcomes in a
@@ -246,6 +248,93 @@
     if (lp < CATCH_FLOOR || des <= lp || full <= adj) return 0;
     return Math.min(full - adj, des - lp);
   }
+  // O1122 the gap slope (the user, 2026-11-29: "the bigger the hidden-rating gap of a match, the fewer points diamond and up gain
+  //   -- a ratio, not a cut"; 2026-12-02 via the coordinator: "ship it, off"). Five rules-cfg numbers, each 0..1, whose defaults are
+  //   the rules of before (a strong side cut only over RS_THRESHOLD, to its tier's rs) -- every line bit for bit as before until
+  //   the rules-cfg moves one:
+  //     GAP_FROM / GAP_TO: the strong side's cut starts at a spread of GAP_FROM x RS_THRESHOLD and reaches the floor (its tier's rs,
+  //       unchanged) at GAP_TO x RS_THRESHOLD, straight between (gapW); never past RS_THRESHOLD, so over it every table reads as before
+  //       and under it a strong side's win only ever shrinks: no line gains more than before (test/gap-slope.js). GAP_FROM over
+  //       GAP_TO reads GAP_TO (one cut there).
+  //     GAP_BOTH (>= 0.5 = on): the strong side's upset LOSS slides too (from the full loss to RS_STRONG_UPSET_LOSS) -- off, a loss
+  //       under RS_THRESHOLD is the full loss as before. (On, such a loss is smaller than before: the one knob that can give a line
+  //       more, by the user's "wins and losses both".)
+  //     GAP_CATCH: the part of the strong side's cut a player catching up (O1093) keeps -- his catch-up reads the line with that part
+  //       of the cut still in (0: the catch-up gives the whole cut back, as before).
+  //     GAP_EVEN: in an even table (spread at most GAP_EVEN_SPREAD) a diamond-and-up player catching up who wins takes GAP_EVEN x
+  //       half his gain more, never past his deserved points, never past a tier line by itself (outside the promotion band at
+  //       most one point under the next line, none inside it -- the sprint's rule); not in the season's rush window.
+  //   The season's rush never reads these: who is held there is the strong side of the one cut at RS_THRESHOLD (the coordinator
+  //   12-02 15:3x; companion KNIFE_O1152 section 3.9) -- a slope turned on later moves nobody in or out of the rush.
+  let GAP_FROM = DEFAULTS.GAP_FROM, GAP_TO = DEFAULTS.GAP_TO, GAP_BOTH = DEFAULTS.GAP_BOTH, GAP_CATCH = DEFAULTS.GAP_CATCH, GAP_EVEN = DEFAULTS.GAP_EVEN;
+  const GAP_EVEN_SPREAD = 100;
+  const clamp01 = (x) => Math.max(0, Math.min(1, Number(x) || 0));
+  // the strong side's share of its cut at a spread: 0 = no cut, 1 = the floor (exactly 1 over the slope's end)
+  function gapW(spread) {
+    const to = RS_THRESHOLD * clamp01(GAP_TO), from = Math.min(to, RS_THRESHOLD * clamp01(GAP_FROM));
+    if (spread > to) return 1;
+    if (spread <= from) return 0;
+    return (spread - from) / (to - from);
+  }
+  // a factor sliding from 1 (w 0) to floor (w 1); exactly floor at w 1 (the rules of before, bit for bit)
+  function gapFactor(w, floor) { return w >= 1 ? floor : 1 - w * (1 - floor); }
+  // the line his catch-up reads: full less GAP_CATCH of the cut (full - adj)
+  function gapCatchFull(adj, full) { const c = clamp01(GAP_CATCH); return c > 0 && full > adj ? full - Math.round(c * (full - adj)) : full; }
+  // the even table's extra for one line: cur = his points, d = his line's delta, des = his deserved points
+  function gapEvenAdd(cur, d, des) {
+    const e = clamp01(GAP_EVEN), c = cur | 0;
+    if (!(e > 0) || !(d > 0) || c < CATCH_FLOOR || !((des | 0) > c)) return 0;
+    let add = Math.min(Math.round(e * 0.5 * d), (des | 0) - c - d);
+    let i = 0; for (let k = 0; k < LP_SEG.length; k++) if (c >= LP_SEG[k].min) i = k;
+    if (i < LP_SEG.length - 1) {
+      const gap = LP_SEG[i + 1].min - c;
+      if (gap <= BOUNDARY_MARGIN) return 0;
+      add = Math.min(add, gap - 1 - d);
+    }
+    return Math.max(0, add);
+  }
+  // O1152 the season's closing rush (companion KNIFE_O1152_SEASON_PLAN sections 3.5 / 3.9; the user, 2026-12-01: "in the last
+  //   countdown ranked gains and losses double -- not for the AMA kind, the big-gap matches", then "1" = diamond and up's strong
+  //   side does not double, and "the ones catching up do double"): `rush` = the points multiplier of the settle (the job: its
+  //   season clock and its rules-cfg RUSH_X, see the job; the client: the multiplier on the job's pulse row). 1 (or none, or
+  //   anything under 1) = off: every output bit for bit as before; read at most RUSH_MAX.
+  //   In a plan (matchPlan's 4th argument) every rated player's line -- the cut, the uncut and the drip of his unit's delta --
+  //   is multiplied BEFORE his catch-up, which then reads the multiplied numbers, except the line of a player who is HELD:
+  //     the strong side of a mismatch (the branch that cuts an expected win or softens an upset loss: rushStrong), his points
+  //     before the match at or over CATCH_FLOOR (diamond), and his deserved points not over them (not catching up)
+  //       -> his line of rush 1, a win or a loss (why 'rush_held').
+  //   A strong-side player at diamond and up who IS catching up doubles both ways, but a doubled gain stops at his deserved points
+  //   (never under his line of rush 1). Every other player doubles both ways. A doubled row carries rush (the multiplier), d1 (its
+  //   line of rush 1) and why 'rush'; a `still` row (a couch multiplier of 0) does not take it.
+  //   Not here, so never doubled: the leaver's fine, a confession's fine, refunds (the job's own paths) -- and the bounds of a
+  //   turned brawl (convertedPlan holds a doubled line inside CONV_MIN .. CONV_MAX), the deserved points, the sprint target.
+  //   settleLine: the plain path (no plan row) multiplies lpDelta by mode.rush; a doubled line never ends in another tier than its
+  //   line of rush 1 would (before the series clamp): it stops one point under the next line or on its own tier's line, so a
+  //   line change still goes through a series (rushTrim, below).
+  const RUSH_MAX = 2;
+  function rushOf(x) { const r = Number(x); return (r > 1) ? Math.min(RUSH_MAX, r) : 1; }
+  function rushMul(d, r) { return r === 1 ? d : Math.round(d * r); }
+  // the delta d of a doubled line, held to the tier its line of rush 1 (dRef) ends in: one point under the next line, or on its line
+  function rushTrim(cur, d, dRef) {
+    const c = cur | 0, to = (x) => lpTierIdx(Math.max(0, Math.min(LP_MAX, c + x)));
+    const t1 = to(dRef), t2 = to(d);
+    if (t2 > t1) return LP_SEG[t1 + 1].min - 1 - c;
+    if (t2 < t1) return LP_SEG[t1].min - c;
+    return d;
+  }
+  // the line of one rated player under the rush: adj / full = his unit's delta and the same without the strong side's cut (before
+  //   his catch-up), cu = the catch-up may apply (an expected win, not a `still` row), strong = his unit is the strong side,
+  //   r = rushOf(rush). Returns { d: his delta, more: the catch-up in it, d1: his delta at rush 1, tag: 'rush' / 'rush_held' / null }
+  function rushLine(p, strong, adj, full, cu, r) {
+    const more1 = cu ? catchUpOf(p, adj, full) : 0, d1 = adj + more1;
+    if (r === 1) return { d: d1, more: more1, d1, tag: null };
+    const lp = p.lp | 0, catching = (p.des | 0) > lp;
+    if (strong && lp >= CATCH_FLOOR && !catching) return { d: d1, more: more1, d1, tag: 'rush_held' };
+    const adj2 = rushMul(adj, r), full2 = rushMul(full, r), more2 = cu ? catchUpOf(p, adj2, full2) : 0;
+    let d = adj2 + more2;
+    if (strong && lp >= CATCH_FLOOR && d > 0) d = Math.max(d1, Math.min(d, (p.des | 0) - lp));   // catching up: up to his deserved points
+    return { d, more: Math.max(0, d - adj2), d1, tag: 'rush' };
+  }
   // O989 couch pair (the user, 2026-11-23: "count the two as one, and keep it fair to the others"; starting values, half
   //   the trio numbers, every one of them movable without a build -- rules-cfg below):
   //   - the pair is ONE unit of the brawl: the main's points move by the average place of his two seats (the premade-pair
@@ -263,6 +352,42 @@
   let COUCH_LP_MULT = DEFAULTS.COUCH_LP_MULT;
   // the multiplier of a couch main's whole delta at a table where `accounts` account rows are rated, `mains` of them couch mains
   function couchMult(accounts, mains) { return COUCH_LP_MULT * (((accounts | 0) === 2 && (mains | 0) === 2) ? COUCH_DUO_MULT : 1); }
+  // O1107 new-player sprint (cloud A98; the user, 2026-11-28: "a low placement but a high bonus", "no back pay", "then three
+  //   times, ship it and watch two weeks of real numbers"; companion KNIFE_O1107_SPRINT_PLAN): in a player's first 20 ranked
+  //   versus matches, a win's gain while his points are under his sprint target is multiplied by K -- at most up to the target. The job
+  //   computes the target (the lower of the placement of his displayed rating and that of his mean skill at
+  //   sigma 3.8 less 200, on the stored rating; capped 3200 by seedLp) and the matches left at the end of a run, keeps them in his
+  //   skill entry and publishes them on his rating row (ratingDetails ints 5 / 6); a settle feeds settleLine mode.sprint = the
+  //   target as the run found it (0 = not in his sprint). Never past a tier line by itself: the series clamp assumes the largest
+  //   natural swing (about 50) is under BOUNDARY_MARGIN, and a K x 50 gain is not -- so a player OUTSIDE the promotion band
+  //   before the match ends at most one point under the next line, and a player INSIDE it gets no sprint at all (his win there
+  //   is the promotion series, landing PROMO_LAND over the line, exactly as at K 1). Every line thus ends in the tier, and with
+  //   the series outcome, of the same line at K 1 (test/sprint-rule.js walks every start around every line). A brawl that
+  //   turned (O1094) keeps its CONV_MAX. Not a win (a loss, a PROTECTED end, a gain the plan marks not won), a `still` row, a
+  //   player at or over his target: nothing.
+  //   SPRINT_X = (K - 1) / 10 on the rules-cfg's 0..1 grid (0 = off, the default; 0.2 = K 3); read at most SPRINT_X_MAX (K 4,
+  //   the two settings the simulation compared).
+  let SPRINT_X = DEFAULTS.SPRINT_X;
+  let RUSH_X = DEFAULTS.RUSH_X;   // O1152 (see CFG_KEYS: a rules-cfg number the job reads; nothing in this file multiplies by it)
+  let ELP_CATCH = DEFAULTS.ELP_CATCH, ELP_CATCH_TOP = DEFAULTS.ELP_CATCH_TOP;   // O1197 R-A (elpCatchK / elpCatchTop below)
+  let ENDLESS_XP_X = DEFAULTS.ENDLESS_XP_X;   // O1197 R-B (endlessXpMul below; nothing in this file multiplies by it)
+  const SPRINT_X_MAX = 0.3;
+  // the points the sprint adds to one line: cur = his points before, d0 = the line's delta before the series clamp, target = his
+  //   sprint target (0 = none), conv = a turned brawl's row (O1094)
+  function sprintAddOf(cur, d0, target, conv) {
+    const pm = Math.round(Math.max(0, Math.min(SPRINT_X_MAX, Number(SPRINT_X) || 0)) * 1000);   // (K - 1) x 100, an integer
+    const c = cur | 0, d = d0 | 0, t = target | 0;
+    if (!(pm > 0) || !(t > 0) || !(d > 0) || c >= t) return 0;
+    let add = Math.min(Math.round(pm * d / 100), t - c);
+    let i = 0; for (let k = 0; k < LP_SEG.length; k++) if (c >= LP_SEG[k].min) i = k;
+    if (i < LP_SEG.length - 1) {
+      const gap = LP_SEG[i + 1].min - c;
+      if (gap <= BOUNDARY_MARGIN) return 0;   // in the promotion band: the series does it, as at K 1
+      add = Math.min(add, gap - 1 - d);       // outside it: at most one point under the line
+    }
+    if (conv) add = Math.min(add, CONV_MAX - d);
+    return Math.max(0, add);
+  }
   const RS_MAGIC = 0xC5;                                                   // reveal-details marker; flags: 0 none / 1 upset / 2 protected
   // pure: parts = [{ steamID, seat, mmr (pre-match display rating), rank (1-based), lp (current) }]. returns null if
   //   not applicable, else { [steamID]: { adjDelta, flag, normalDelta } }. Drip is never discounted (only the
@@ -273,7 +398,10 @@
   //   Mismatch compensation then applies per unit (pair average rating vs the match mean). Solo players are
   //   1-man units == the original per-player formula, bit for bit. A pair whose partner is absent (leaver)
   //   falls back to solo. With no live pair and no mismatch this returns null (caller's plain lpDelta path).
-  function reducedStakesPlan(parts, matchType, premadeMask, premadeTrioAt) {
+  //   rush (O1152, optional): the season's closing multiplier (rushLine above); a fair all-solo match still returns null (the plain
+  //   path: settleLine multiplies it).
+  function reducedStakesPlan(parts, matchType, premadeMask, premadeTrioAt, rush) {
+    const rr = rushOf(rush);
     // O716: a mixed table (a ranked-seat mask) plans too -- every seat, the mismatch read over the whole table (the user's
     //   call 2026-11-07, D11); the settle takes the rows of its ranked seats only. A premade unit is one entry (D4).
     if (!anyAppliesLp(matchType) || isTeamMt(matchType) || !parts || parts.length < 2) return null;
@@ -305,8 +433,10 @@
     }
     for (const p of parts) if (!used.has(p.steamID)) units.push([p]);
     const mmrs = parts.map(p => p.mmr | 0);
-    const mismatch = Math.max.apply(null, mmrs) - Math.min.apply(null, mmrs) > RS_THRESHOLD;
-    if (!mismatch && units.every(u => u.length === 1)) return null;   // fair all-solo match: plain lpDelta path
+    const spread = Math.max.apply(null, mmrs) - Math.min.apply(null, mmrs), mismatch = spread > RS_THRESHOLD;
+    const sw = gapW(spread);   // O1122: the strong side's share of its cut (1 over RS_THRESHOLD; 0 under it unless the slope is on)
+    const evenOn = rr === 1 && clamp01(GAP_EVEN) > 0 && spread <= GAP_EVEN_SPREAD && parts.some((q) => (q.lp | 0) >= CATCH_FLOOR && (q.des | 0) > (q.lp | 0));
+    if (!mismatch && sw === 0 && !evenOn && units.every(u => u.length === 1)) return null;   // fair all-solo match: plain lpDelta path
     const mean = mmrs.reduce((a, b) => a + b, 0) / mmrs.length;
     const trioLive = units.some(u => u.length === 3);   // O82 solo-tilt applies only against a LIVE trio
     const pc = parts.length, out = {};
@@ -326,9 +456,9 @@
       if (mismatch && uMmr < mean) {                             // weak side
         if (base > 0) { factor = RS_UPSET_BONUS; flag = 1; why.push('upset'); }     //   placed up = upset (full/super, not compressed)
         else { factor = seg.rs; if (normalDelta < 0) flag = 2; if (base < 0) why.push('mismatch'); } //   placed down = protected (loss compressed; reveal only on a real net loss)
-      } else if (mismatch && uMmr > mean) {                      // strong side (no client reveal)
-        if (base >= 0) { factor = seg.rs; expected = base > 0; if (base > 0) why.push('expected'); }   //   won as expected = gain compressed
-        else { factor = RS_STRONG_UPSET_LOSS; why.push('upset_loss'); }          //   lost an upset = mild penalty
+      } else if (sw > 0 && uMmr > mean && (base >= 0 || mismatch || clamp01(GAP_BOTH) >= 0.5)) {   // strong side (no client reveal); O1122: the cut by gapW
+        if (base >= 0) { factor = gapFactor(sw, seg.rs); expected = base > 0; if (base > 0) why.push('expected'); }   //   won as expected = gain compressed
+        else { factor = mismatch ? RS_STRONG_UPSET_LOSS : gapFactor(sw, RS_STRONG_UPSET_LOSS); why.push('upset_loss'); }          //   lost an upset = mild penalty
       }
       // O82 solo-tilt (min-composed, see RS_SOLO_VS_TRIO note): solo losing vs a live trio gets the
       // escort shield (PROTECTED reveal on a real net loss); the trio's winning delta takes the
@@ -356,6 +486,7 @@
       }
       let adjDelta = Math.round(base * factor + seg.drip);
       let fullDelta = expected ? Math.round(base * waived + seg.drip) : adjDelta;   // O1093: the line without the strong side's cut
+      if (expected) fullDelta = gapCatchFull(adjDelta, fullDelta);   // O1122: GAP_CATCH of the cut stays in (0: the whole cut back)
       let still = false;
       if (isCouch && cMult !== 1) { adjDelta = Math.round(adjDelta * cMult); fullDelta = Math.round(fullDelta * cMult); still = cMult === 0; why.push('couch_mult'); }
       // won = top-half finish at the unit's (average) rank -- the same sign line the base uses;
@@ -364,11 +495,17 @@
       // pair with a gold friend gained nothing; a premade carry of zero-points accounts stays a known residual).
       for (const p of u) {
         // O1093: the catch-up is the player's own (his points, his deserved points), so two members of one unit can differ here
-        const more = (expected && !still) ? catchUpOf(p, adjDelta, fullDelta) : 0;
+        // O1152: ... under the season's rush (rushLine; a `still` row stays still)
+        const rl = rushLine(p, mismatch && uMmr > mean, adjDelta, fullDelta, expected && !still, still ? 1 : rr), more = rl.more;
         const whyOwn = why.slice();
         if (more > 0) whyOwn.push('catch_up');
-        const row = { adjDelta: adjDelta + more, flag, normalDelta, won: prog >= 0.5, why: whyOwn };
+        if (rl.tag) whyOwn.push(rl.tag);
+        const even = (evenOn && !still && prog >= 0.5) ? gapEvenAdd(p.lp, rl.d, p.des) : 0;   // O1122
+        if (even > 0) whyOwn.push('even_catch');
+        const row = { adjDelta: rl.d + even, flag, normalDelta: rl.tag === 'rush' ? rushMul(normalDelta, rr) : normalDelta, won: prog >= 0.5, why: whyOwn };
         if (more > 0) row.catchUp = more;
+        if (even > 0) row.even = even;
+        if (rl.tag === 'rush') { row.rush = rr; row.d1 = rl.d1; }
         out[p.steamID] = row;
         if (still) out[p.steamID].still = true;
       }
@@ -394,7 +531,10 @@
   //   finished (Q183, optional): [{ seat, mmr, lp }] -- seats seen agreeing whose record is gone at this settle (Q149: they
   //   finished): members of their team for every reading, as if their record were still there; no output of their own.
   //   Returns { [steamID]: { adjDelta, flag, normalDelta } } or null. =====
-  function teamLpPlan(parts, matchType, scores, leaverSeats, winTeamOverride, absent, finished) {
+  //   rush (O1152, optional): the season's closing multiplier (rushLine above), read per member: the strong team is the branch below
+  //   that cuts an expected win or softens an upset loss.
+  function teamLpPlan(parts, matchType, scores, leaverSeats, winTeamOverride, absent, finished, rush) {
+    const rr = rushOf(rush);
     // O716: a mixed table plans too (team averages over every seat: a quick member reads his points row, or with none this
     //   season the placement seed the settle would give him, not written -- the user's call 2026-11-07, D8); the settle takes
     //   the rows of its ranked seats only
@@ -424,6 +564,10 @@
     const mmrsA = mmrs.concat((absent || []).map(a => a.mmr | 0));
     const mismatchA = mmrsA.length >= 2 && (Math.max.apply(null, mmrsA) - Math.min.apply(null, mmrsA) > RS_THRESHOLD);
     const meanA = mmrsA.reduce((a, b) => a + b, 0) / (mmrsA.length || 1);
+    // O1122: the strong team's share of its cut by the spread (gapW; exactly the one cut at RS_THRESHOLD by default), and the even table
+    const spreadT = mmrs.length >= 2 ? Math.max.apply(null, mmrs) - Math.min.apply(null, mmrs) : 0, swT = mmrs.length >= 2 ? gapW(spreadT) : 0;
+    const swA = mmrsA.length >= 2 ? gapW(Math.max.apply(null, mmrsA) - Math.min.apply(null, mmrsA)) : 0;
+    const evenT = rr === 1 && clamp01(GAP_EVEN) > 0 && mmrs.length >= 2 && spreadT <= GAP_EVEN_SPREAD;
     // O989: the couch multiplier reads the accounts that played the match out (the rows that are not a guest's) and how many of
     //   them are couch mains with their guest beside them, as the brawl's
     const seatHere = new Set(roster.map(p => p.seat | 0));
@@ -442,12 +586,16 @@
       const base = won ? tSeg.win : -tSeg.loss;
       let factor = 1, flag = 0, protectedLoss = false;
       let expected = false;   // O1093: the strong team's cut applied to a win (a number of its own: the labels are never read)
+      let strong = false;     // O1152: the strong team's branch (an expected win or an upset loss), as the rush reads it
       const why = [];   // O774: which rule shaped this delta (labels only, never read by the settle)
       if (mismatch && tAvgMmr < mean) {                          // weak team
         if (won) { factor = RS_UPSET_BONUS; flag = 1; why.push('upset'); }
         else { factor = tSeg.rs; protectedLoss = true; why.push('mismatch'); }
-      } else if ((mismatch && tAvgMmr > mean) || (won && mismatchA && tAvgMmr > meanA)) {   // strong team (Q167: or the weak team left)
+      } else if (((swT > 0 && tAvgMmr > mean) || (won && swA > 0 && tAvgMmr > meanA)) && (won || mismatch || clamp01(GAP_BOTH) >= 0.5)) {   // strong team (Q167: or the weak team left); O1122: the cut by gapW
         why.push(won ? 'expected' : 'upset_loss');
+        // the rush reads the strong team of the one cut at RS_THRESHOLD, whatever the slope (O1122 / O1152)
+        strong = (mismatch && tAvgMmr > mean) || (won && mismatchA && tAvgMmr > meanA);
+        const wT = Math.max((swT > 0 && tAvgMmr > mean) ? swT : 0, (won && swA > 0 && tAvgMmr > meanA) ? swA : 0);
         // Q160 layer 5 (cloud audit): an expected win compresses at the TEAM-average tier for every member, the strong one
         // included. Holding him at his own tier instead (the rework's fourth layer) cut a grandmaster carrying zero-points
         // accounts, but cut the honest grandmaster queued with lower-tier friends as hard (a gold friend, 6 wins in 8: -12
@@ -461,7 +609,7 @@
         // rating (mismatchA, meanA) the win is the expected one and takes this same compression, written once here so the
         // strong-team factor of whatever base this sits on serves both. Only this case reads them: the weak team, an upset
         // and a loss keep the present-only reading (a leaver's rating says nothing about how the players who stayed did).
-        factor = won ? tSeg.rs : RS_STRONG_UPSET_LOSS;
+        factor = won ? gapFactor(wT, tSeg.rs) : (mismatch ? RS_STRONG_UPSET_LOSS : gapFactor(wT, RS_STRONG_UPSET_LOSS));
         expected = won;
       }
       if (!won && shielded.has(p.steamID)) { factor = Math.min(factor, ownSeg.rs); protectedLoss = true; why.push('teammate_left'); }
@@ -492,6 +640,7 @@
       out[p.steamID] = { adjDelta, flag, normalDelta, won, why };   // won feeds the series clamp at settle; why = O774 labels
       // O1093: his line without the strong team's cut (a team win has no other factor: the full halved win and his own drip)
       let fullDelta = expected ? Math.round(base / 2 + ownSeg.drip) : adjDelta;
+      if (expected) fullDelta = gapCatchFull(adjDelta, fullDelta);   // O1122: GAP_CATCH of the cut stays in (0: the whole cut back)
       // O989: a couch main's whole delta takes the couch multiplier (his guest's row counts in the team readings above like
       //   any member's and has no output the settle reads); a 0 marks the row `still`
       if (cMult !== 1 && guestSeatOfMain(matchType, p.seat) >= 0 && seatHere.has(guestSeatOfMain(matchType, p.seat))) {
@@ -500,10 +649,15 @@
         if (cMult === 0) out[p.steamID].still = true;
         why.push('couch_mult');
       }
-      // O1093 catch-up (see catchUpOf): the player's own, after every other rule of his line
+      // O1093 catch-up (see catchUpOf): the player's own, after every other rule of his line; O1152: under the season's rush (rushLine)
       {
-        const row = out[p.steamID], more = row.still ? 0 : catchUpOf(p, row.adjDelta, fullDelta);
-        if (more > 0) { row.adjDelta += more; row.catchUp = more; why.push('catch_up'); }
+        const row = out[p.steamID], rl = rushLine(p, strong, row.adjDelta, fullDelta, !row.still, row.still ? 1 : rr), more = rl.more;
+        const even = (evenT && won && !row.still) ? gapEvenAdd(p.lp, rl.d, p.des) : 0;   // O1122
+        row.adjDelta = rl.d + even;
+        if (more > 0) { row.catchUp = more; why.push('catch_up'); }
+        if (rl.tag) why.push(rl.tag);
+        if (even > 0) { row.even = even; why.push('even_catch'); }
+        if (rl.tag === 'rush') { row.normalDelta = rushMul(row.normalDelta, rr); row.rush = rr; row.d1 = rl.d1; }
       }
     }
     return out;
@@ -539,29 +693,35 @@
     const opp = convOppTeam(matchType, mask);
     return (opp >= 0 && teamOfSeat(seat, teamSizeOfMt(matchType)) === opp) || (rank | 0) === 1;
   }
-  function convertedPlan(parts, matchType, o) {
-    const t = o || {}, cv = t.conv || {};
+  //   rush (O1152, optional): the season's closing multiplier -- the brawl reading and the floor's team reading take it (rushLine),
+  //   the bounds CONV_MIN .. CONV_MAX do not (a doubled line is held inside them like any other).
+  function convertedPlan(parts, matchType, o, rush) {
+    const t = o || {}, cv = t.conv || {}, rr = rushOf(rush);
     if (!anyAppliesLp(matchType) || !turnsMt(matchType) || !parts || !parts.length) return null;
     const ts = teamSizeOfMt(matchType), pc = parts.length;
     // the brawl reading of the same table: a brawl base, no party bits (a team code carries none); the ranked-seat mask and
     //   the guest seats stay where they are
     const brawlMt = ((matchType | 0) & ~0x7FF) | 2;
-    const brawl = reducedStakesPlan(parts, brawlMt, 0, 0);
+    const brawl = reducedStakesPlan(parts, brawlMt, 0, 0, rr);
     const opp = cv.floor === false ? -1 : convOppTeam(matchType, cv.mask);
-    const teamRows = opp >= 0 ? teamLpPlan(parts, matchType, t.scores, t.leaverSeats, opp, t.absent, t.finished) : null;
+    const teamRows = opp >= 0 ? teamLpPlan(parts, matchType, t.scores, t.leaverSeats, opp, t.absent, t.finished, rr) : null;
     const out = {};
     for (const p of parts) {
       const b = brawl ? brawl[p.steamID] : null;
-      const raw = b ? b.adjDelta : lpDelta(p.lp | 0, p.rank | 0, pc);
+      const raw1 = b ? (b.rush ? b.d1 : b.adjDelta) : lpDelta(p.lp | 0, p.rank | 0, pc);   // O1152: the line of rush 1
+      const raw = b ? b.adjDelta : rushMul(raw1, rr);   // no brawl plan = a fair table: nobody is the strong side, every line doubles
       const adj = Math.max(CONV_MIN, Math.min(CONV_MAX, raw));
       const why = ['team_drop'].concat(b && b.why ? b.why : []);
+      if (!b && rr !== 1) why.push('rush');
       if (adj !== raw) why.push('conv_cap');
       const row = { adjDelta: adj, flag: b ? b.flag : 0, normalDelta: b ? b.normalDelta : raw, won: b ? !!b.won : ((p.rank | 0) <= (pc + 1) / 2), why, conv: true };
+      if ((b && b.rush) || (!b && rr !== 1)) { row.rush = rr; row.d1 = Math.max(CONV_MIN, Math.min(CONV_MAX, raw1)); }
       if (b && b.still) row.still = true;
       if (b && b.catchUp > 0 && adj === raw) row.catchUp = b.catchUp;   // O1093's catch-up is in raw already; reported only where the bounds left it whole
       const tw = (teamRows && teamOfSeat(p.seat, ts) === opp) ? teamRows[p.steamID] : null;
       if (tw) row.floor = { adjDelta: tw.adjDelta, flag: tw.flag === 1 ? 1 : 0, normalDelta: tw.normalDelta, won: true, why: ['team_drop', 'team_floor'].concat(tw.why || []), conv: true };
       if (tw && tw.catchUp > 0) row.floor.catchUp = tw.catchUp;
+      if (tw && tw.rush) { row.floor.rush = tw.rush; row.floor.d1 = tw.d1; }   // O1152
       out[p.steamID] = row;
     }
     return out;
@@ -572,12 +732,14 @@
   //   (null = the money fallback of a mode-1 code), absent: the losing team's leavers at their pre-match rating and points (Q167),
   //   finished: seats seen agreeing whose record is gone (Q183) }. An FFA code reads its own party bits. Returns the plan rows
   //   ({ [steamID]: { adjDelta, flag, normalDelta, won } }) or null (no plan applies: the plain lpDelta at each own place).
-  function matchPlan(parts, matchType, team) {
+  //   rush (O1152, optional): the season's closing multiplier (rushLine above; none / 1 = every row as before). Every caller of a
+  //   settle passes the same number to settleLine's mode.rush (the plain path reads it there).
+  function matchPlan(parts, matchType, team, rush) {
     const t = team || {};
-    if (t.conv && turnsMt(matchType)) return convertedPlan(parts, matchType, t);   // O1094: a 2V2 / 3V3 that turned into a brawl
+    if (t.conv && turnsMt(matchType)) return convertedPlan(parts, matchType, t, rush);   // O1094: a 2V2 / 3V3 that turned into a brawl
     return isTeamMt(matchType)
-      ? teamLpPlan(parts, matchType, t.scores, t.leaverSeats, t.winTeam, t.absent, t.finished)
-      : reducedStakesPlan(parts, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType));
+      ? teamLpPlan(parts, matchType, t.scores, t.leaverSeats, t.winTeam, t.absent, t.finished, rush)
+      : reducedStakesPlan(parts, matchType, premadeMaskOf(matchType), premadeTrioAtOf(matchType), rush);
   }
   // ---- the points line of one rated player at a ranked settle (O480: one composition for the settle, lateShadow and the client) ----
   //   cur: his points before the match; plan: his row of the match plan (reducedStakesPlan / teamLpPlan: { adjDelta, flag, won }),
@@ -602,15 +764,29 @@
   //   Returns { d0: the delta before the series clamp, d: after it (and the placement cap), won: the side the clamp read, nv: his
   //   new points, clamped: a series landing moved the delta (the receipt's SERIES), capped: the placement cap moved it, held
   //   (only when true): a PROTECTED loss stopped at the top tier's line }.
+  //   mode.rush (O1152): the season's closing multiplier of the settle -- read on the plain path only (no plan row: a fair table,
+  //   lpDelta x rush); a plan row says itself whether it doubled (rush, d1: matchPlan's 4th argument). A doubled line never ends in
+  //   another tier than its line of rush 1 (sprint included) would before the series clamp (rushTrim): the result then carries
+  //   rush (the multiplier) and, when the trim moved it, rushTrim: true.
   function settleLine(cur, plan, rank, pc, mode) {
     const m = (mode !== null && typeof mode === 'object') ? mode : { seeded: !!mode };
     const seeded = !!m.seeded, placing = !seeded && !!m.placing;
     const soft = m.topSoft ? { topSoft: true } : null;   // O1093: a versus line (see boundaryOf); the endless settles pass none
     const conv = !!m.conv || !!(plan && plan.conv);   // O1094: a row of convertedPlan says so itself (a caller need not pass it)
-    const d0 = plan ? plan.adjDelta : lpDelta(cur, rank, pc);
+    const rPlain = plan ? 1 : rushOf(m.rush);   // O1152
+    const dPlan1 = plan ? ((plan.rush > 1) ? (plan.d1 | 0) : plan.adjDelta) : lpDelta(cur, rank, pc);   // the line of rush 1
+    const dPlan = plan ? plan.adjDelta : rushMul(dPlan1, rPlain);
+    const rushed = plan ? plan.rush > 1 : rPlain > 1;
     const won = plan ? !!plan.won : ((rank | 0) <= (pc + 1) / 2);
     // O989: a `still` row (a couch main under a couch multiplier of 0) moves nothing, a series match included
-    if (plan && plan.still) return { d0, d: d0, won, nv: Math.max(0, Math.min(LP_MAX, cur + d0)), clamped: false, capped: false };
+    if (plan && plan.still) return { d0: dPlan, d: dPlan, won, nv: Math.max(0, Math.min(LP_MAX, cur + dPlan)), clamped: false, capped: false };
+    // O1107: the new-player sprint, on the line before the series clamp (sprintAddOf; 0 while SPRINT_X is 0 or no mode.sprint)
+    const sprint = won ? sprintAddOf(cur, dPlan, m.sprint, conv) : 0;   // a win only (the series clamp reads `won` too)
+    let d0 = dPlan + sprint, trimmed = false;
+    if (rushed) {   // O1152: never another tier than the line of rush 1 (its own sprint included) before the clamp
+      const t = rushTrim(cur, d0, dPlan1 + (won ? sprintAddOf(cur, dPlan1, m.sprint, conv) : 0));
+      if (t !== d0) { d0 = t; trimmed = true; }
+    }
     let d = ((plan && plan.flag === 2) || seeded || (placing && !won)) ? d0 : crosslineDelta(cur, d0, won, soft);
     // O1093: the soft top tier has no relegation series -- a line that leaves it by its own points lands RELEG_LAND under the
     //   line (a drop like every other: `clamped`, the receipt's SERIES). A PROTECTED end (flag 2) does not change tier on a
@@ -633,9 +809,13 @@
     }
     const line = { d0, d, won, nv: Math.max(0, Math.min(LP_MAX, cur + d)), clamped, capped };
     if (held) line.held = true;   // O1093 (only ever set under topSoft: the lines of before keep their shape)
-    // O1094: the other team's floor -- his team-win line under the same mode; the one that lands higher is his (floor: true)
+    if (sprint > 0) line.sprint = sprint;   // O1107 (only when it added: the lines of before keep their shape)
+    if (rushed) line.rush = plan ? plan.rush : rPlain;   // O1152 (only when it doubled: the lines of before keep their shape)
+    if (trimmed) line.rushTrim = true;
+    // O1094: the other team's floor -- his team-win line under the same mode; the one that lands higher is his (floor: true).
+    //   O1107: the floor takes no sprint (the brawl line already did, inside CONV_MAX)
     if (conv && plan && plan.floor) {
-      const fl = settleLine(cur, plan.floor, rank, pc, m);
+      const fl = settleLine(cur, plan.floor, rank, pc, Object.assign({}, m, { sprint: 0 }));
       if (fl.nv > line.nv) { fl.floor = true; return fl; }
     }
     return line;
@@ -647,11 +827,28 @@
   //   the reader falls back to the score.
   //   des (O1093; a constant 0 before, and 0 = none): the player's deserved points as the job last published them -- what the
   //   catch-up of his next ranked settle reads (catchUpOf above). The client reads it here, off the row it reads for the rating.
+  //   sprint, left (O1107, RULES_VER 4; ints 5 / 6, only while he is in his sprint -- a row outside it keeps the four ints of
+  //   before, and a build of RULES_VER 3 reads the first four of a longer row as ever): his new-player sprint target and the
+  //   ranked matches left in it, as the job last published them -- what his next ranked settle reads (settleLine mode.sprint).
+  //   decay (O1152 section 4.4; ints 7..10, after the sprint pair -- a row with it carries the pair too, 0 / 0 outside the sprint,
+  //   which reads as no sprint): the countdown tail decayTail() of his ranked versus settles of the season (decayViewOf reads it).
+  //   Only the job's decay in force writes it; a row without it = no countdown. A build before it reads the first four / six ints.
   const RATING_MAGIC = 0xCB;   // (0xCD / 0xCE are taken: card_box claims / redeem_box wants; the companion repo keeps the magic registry)
-  function ratingDetails(rating, des) { return [RATING_MAGIC, rating | 0, RULES_VER, Math.max(0, des | 0)]; }
+  function ratingDetails(rating, des, sprint, left, decay) {
+    const out = [RATING_MAGIC, rating | 0, RULES_VER, Math.max(0, des | 0)];
+    const tail = decay == null ? null : decayTail(decay);
+    if ((sprint | 0) > 0) out.push(sprint | 0, Math.max(0, left | 0));   // O1107
+    else if (tail) out.push(0, 0);   // O1152: the pair's place before a decay tail
+    if (tail) for (const x of tail) out.push(x);
+    return out;
+  }
   function ratingDetailsOf(det) {
     if (!Array.isArray(det) || det.length < 3 || (det[0] & 0xff) !== RATING_MAGIC) return null;
-    return { rating: det[1] | 0, rulesVer: det[2] | 0, des: det.length >= 4 ? Math.max(0, det[3] | 0) : 0 };
+    const out = { rating: det[1] | 0, rulesVer: det[2] | 0, des: det.length >= 4 ? Math.max(0, det[3] | 0) : 0,
+      sprint: det.length >= 6 ? Math.max(0, det[4] | 0) : 0, left: det.length >= 6 ? Math.max(0, det[5] | 0) : 0 };   // O1107
+    const decay = decayTailOf(det, 6);
+    if (decay) out.decay = decay;   // O1152: the countdown's times; no tail = no field (the reading of before, key for key)
+    return out;
   }
   // ---- points receipts on the player's own points-board row (O480) ----
   //   lp row details = [the RS reveal slot: 6 ints (an RS_MAGIC reveal, or six zeros)] + [RECEIPT_MAGIC, n, (matchHash, delta,
@@ -812,6 +1009,8 @@
   //   table carries version 7 lines (2..45 levels), another scale than the version 8 levels (20 levels and up) -- a version 8 copy
   //   reads it as the version 7 lines of the conversion (elpLevelInit8), never as its own (rulesSame false). Runs of version 7
   //   clients still settle under the version 7 functions (kept until their acceptance window is over).
+  //   O1152: the season's closing rush (endlessSettleLv8's 8th argument) is no version of its own: it is the job's multiplier of
+  //   a settle in its closing window (off unless RUSH_X is on, which waits for the package that shows it), so ELP.VER stays 8.
   const ELP = Object.freeze({
     WINDOW: 10, MIN_RUNS: 3, TRIM: 1, GAP_UP: 1500, GAP_DOWN: 500, STAKE_STEP: 100, SPREAD: 2, SEED_CAP: 2800, VER: 8,
     VER_OK: Object.freeze([8]),
@@ -934,6 +1133,9 @@
       trio: Object.freeze([Object.freeze([32, 40]), Object.freeze([36, 80]), Object.freeze([41, 150])]),
       quad: Object.freeze([Object.freeze([35, 40]), Object.freeze([40, 80]), Object.freeze([44, 150])]),
     }),
+    // O1197 R-A, the skill catch-up (elpDesOf8 / elpCatchAdd8): K = K_PER x ELP_CATCH, read at most MAX; a table of fewer than N_MIN
+    //   placed players of the family catches up nobody; the tier it catches up to at most = round(TOP_PER x ELP_CATCH_TOP)
+    CATCH: Object.freeze({ K_PER: 10, MAX: 0.5, N_MIN: 200, TOP_PER: 10 }),
   });
   // the tier index (0 bronze .. 6 grandmaster) of a points value
   function lpTierIdx(lp) { let i = 0; for (let k = 0; k < LP_SEG.length; k++) if ((lp | 0) >= LP_SEG[k].min) i = k; return i; }
@@ -1282,10 +1484,64 @@
     for (let k = ELP.GATE_TIER; k <= ht; k++) { if ((hidden100 | 0) >= (pass[k] | 0) * q) at = k; else break; }
     return at;
   }
+  // O1197 R-A, the skill catch-up (companion KNIFE_O1197_ENDLESS_FUN_PLAN sections 3.1 / 4.1; the user 2026-12-05 "the level sets the
+  //   place, the grind goes up"): a passed solo run of a player whose points stand under the place his smoothed level earns adds
+  //   K x (the run's gain at rush 1) on top of the run's capped gain, up to that place at most. K = K_PER x ELP_CATCH (the rules-cfg;
+  //   0 = off, the default; read at most ELP8.CATCH.MAX). ELP_CATCH_TOP: the tier it catches up to at most (4 diamond / 5 master /
+  //   6 grandmaster, round(TOP_PER x it); the default 0.4 = diamond).
+  function elpCatchK() { return Math.round(Math.max(0, Math.min(ELP8.CATCH.MAX, Number(ELP_CATCH) || 0)) * 1000) * ELP8.CATCH.K_PER / 1000; }
+  function elpCatchTop() { return Math.round((Number(ELP_CATCH_TOP) || 0) * ELP8.CATCH.TOP_PER); }
+  // the place a smoothed level lm100 earns on the pass lines `pass` of family fam (tabN = the placed players of the family on that
+  //   table): between two lines in proportion (endlessSeedLp's reading, no 2800 cap, no promotion band), over the grandmaster line =
+  //   that line + PROMO_LAND; then never past the line the master / grandmaster gate (skillTierOf8) holds him under, nor past the top
+  //   tier of ELP_CATCH_TOP -- both stop at that line - BOUNDARY_MARGIN - 1 (the gate's own stop). 0 = no catch-up: not solo (v1:
+  //   a team's level can be carried), a table of fewer than ELP8.CATCH.N_MIN placed players (the prior lines), no level.
+  function elpDesOf8(lm100, pass, fam, tabN) {
+    const top = LP_SEG.length - 1;
+    if (lm100 == null || !Array.isArray(pass) || pass.length < LP_SEG.length) return 0;
+    if ((fam || 'solo') !== 'solo') return 0;
+    if (!((tabN | 0) >= ELP8.CATCH.N_MIN)) return 0;
+    const h = lm100 | 0;
+    let des;
+    if (h >= (pass[top] | 0) * 100) des = LP_SEG[top].min + PROMO_LAND;
+    else {
+      let k = 0; for (let i = 0; i < top; i++) if (h >= (pass[i] | 0) * 100) k = i;
+      const lo = LP_SEG[k].min, hi = LP_SEG[k + 1].min, span = Math.max(1, ((pass[k + 1] | 0) - (pass[k] | 0)) * 100);
+      des = lo + Math.round((h - (pass[k] | 0) * 100) * (hi - lo) / span);
+    }
+    const st = skillTierOf8(h, pass, fam || 'solo');
+    const cap = Math.min(Math.max(ELP.GATE_TIER - 1, st == null ? 0 : st), Math.max(0, Math.min(top, elpCatchTop())));
+    if (cap < top) des = Math.min(des, LP_SEG[cap + 1].min - BOUNDARY_MARGIN - 1);
+    return Math.max(0, Math.min(LP_MAX, des));
+  }
+  // the catch-up's added points: cur = the points before, d = the run's capped gain (doubled in the rush), d1 = its gain at rush 1
+  //   (the catch-up reads the undoubled gain and is never doubled), des = elpDesOf8. min(round(K x d1), des - cur - d); never past
+  //   a tier line by itself (sprintAddOf's rule): inside the promotion band nothing, outside it at most one point under the line.
+  //   Never negative.
+  function elpCatchAdd8(cur, d, d1, des) {
+    const K = elpCatchK();
+    if (!(K > 0) || !(d > 0) || !(des > cur)) return 0;
+    let add = Math.min(Math.round(K * d1), des - cur - d);
+    const i = lpTierIdx(cur);
+    if (i < LP_SEG.length - 1) {
+      const gap = LP_SEG[i + 1].min - cur;
+      if (gap <= BOUNDARY_MARGIN) return 0;
+      add = Math.min(add, gap - 1 - d);
+    }
+    return Math.max(0, add);
+  }
+  // R-B: the endless XP multiplier the job (computeXpEndless) and the client (computeGameXpEndless) take: 1 + 2 x ENDLESS_XP_X
+  //   (0..1, three decimals; 0 = x1, the default)
+  function endlessXpMul() { return Math.round((1 + 2 * Math.max(0, Math.min(1, Number(ENDLESS_XP_X) || 0))) * 1000) / 1000; }
   // endlessDeltaLv of version 8: the same table, gap factor, stake, team length factor (ELP.TEAM_GAIN), swing cap and sign floor, read
   //   with the smoothed version 8 level lm100 and the version 8 lines; the multiplier ELP8.MUL; x elpPropK8(line) / 1000 before the cap;
   //   the gate of skillTierOf8. Returns endlessDeltaLv's shape.
-  function endlessDeltaLv8(lpBefore, isPass, lm100, pass, offset, fam, line) {
+  // O1152 (the season's closing rush, no version of its own: see ELP): rush, optional -- the delta before the swing cap x rush, the
+  //   cap x rush too, then the one-point floor; a doubled delta carries d1 (its value at rush 1) and rush. None / 1: bit for bit as before.
+  // O1197 R-A: catchTab, optional = the table the place is read on, { pass, n } (the family's lines and placed players; the job: the
+  //   table in force when the run began; the client: the run's own table). A passed run with K > 0 whose elpCatchAdd8 is positive:
+  //   d grows by it and the row carries catchUp (the added points) and des (the place); d1 is NOT moved. Otherwise bit for bit as before.
+  function endlessDeltaLv8(lpBefore, isPass, lm100, pass, offset, fam, line, rush, catchTab) {
     const seg = lpSeg(lpBefore | 0), cur = lpTierIdx(lpBefore), ht = tierOfHidden(lm100, pass), st = skillTierOf8(lm100, pass, fam);
     const o = Math.max(-ELP.SPREAD, Math.min(ELP.SPREAD, offset | 0));
     const base = isPass ? seg.win : -seg.loss;
@@ -1295,16 +1551,26 @@
     const stake = isPass ? 1000 + ELP.STAKE_STEP * o : 1000 - ELP.STAKE_STEP * o, team = elpIsTeam(fam) && cur < ELP.GATE_TIER;
     const mul = team ? Math.round(isPass ? ELP8.MUL[cur] * ELP.TEAM_GAIN / 1000 : ELP8.MUL[cur] * 1000 / ELP.TEAM_GAIN) : ELP8.MUL[cur];
     const k = elpPropK8(line);
-    let d = Math.round((base * gap * stake / 1000000 + seg.drip) * mul * k / 1000000);
-    d = Math.max(-ELP.SWING_CAP, Math.min(ELP.SWING_CAP, d));
-    d = isPass ? Math.max(1, d) : Math.min(-1, d);
-    return { d, base, gap, stake, drip: seg.drip, mul, k, ht, st, protect: !isPass && ht != null && ht >= cur, team };
+    const raw = (base * gap * stake / 1000000 + seg.drip) * mul * k / 1000000, rr = rushOf(rush);
+    const capped = (x, cap) => { const c = Math.max(-cap, Math.min(cap, x)); return isPass ? Math.max(1, c) : Math.min(-1, c); };
+    const d = capped(Math.round(raw * rr), Math.round(ELP.SWING_CAP * rr));
+    const out = { d, base, gap, stake, drip: seg.drip, mul, k, ht, st, protect: !isPass && ht != null && ht >= cur, team };
+    if (rr !== 1) { out.d1 = capped(Math.round(raw), ELP.SWING_CAP); out.rush = rr; }
+    if (catchTab && isPass && elpCatchK() > 0) {
+      const des = elpDesOf8(lm100, catchTab.pass, fam, catchTab.n);
+      const add = elpCatchAdd8(Math.max(0, Math.min(LP_MAX, lpBefore | 0)), out.d, out.rush ? out.d1 : out.d, des);
+      if (add > 0) { out.d = out.d + add; out.catchUp = add; out.des = des; }
+    }
+    return out;
   }
-  // endlessSettle of version 8 (endlessDeltaLv8; the series clamp, the protection and the gate as version 7)
-  function endlessSettleLv8(lpBefore, isPass, lm100, pass, offset, fam, line) {
+  // endlessSettle of version 8 (O1152: + rush, the season's closing multiplier -- the doubled delta never ends in another tier than
+  //   the one of rush 1 before the series clamp: settleLine's rushTrim) (endlessDeltaLv8; the series clamp, the protection and the gate as version 7)
+  //   O1197 R-A: catchTab handed down to endlessDeltaLv8 as it is; the rest reads the grown d (rushTrim still takes the row's d1,
+  //   which holds no catch-up), the gate after it as ever (test/elp-catch.js)
+  function endlessSettleLv8(lpBefore, isPass, lm100, pass, offset, fam, line, rush, catchTab) {
     const cur = Math.max(0, Math.min(LP_MAX, lpBefore | 0));
-    const r = endlessDeltaLv8(cur, isPass, lm100, pass, offset, fam, line);
-    const plain = settleLine(cur, { adjDelta: r.d, flag: 0, won: !!isPass }, 0, 0, false);
+    const r = endlessDeltaLv8(cur, isPass, lm100, pass, offset, fam, line, rush, catchTab);
+    const plain = settleLine(cur, r.rush ? { adjDelta: r.d, flag: 0, won: !!isPass, rush: r.rush, d1: r.d1 } : { adjDelta: r.d, flag: 0, won: !!isPass }, 0, 0, false);
     let nv = plain.nv, protect = false, gated = false;
     if (r.protect) {
       const pv = Math.max(LP_SEG[lpTierIdx(cur)].min, Math.max(0, Math.min(LP_MAX, cur + r.d)));
@@ -1333,6 +1599,8 @@
   //   O991 version 8: a row whose player holds a version 8 level of any family is ROW_VER_LV8 (4): the v3 layout (the four version 7
   //   states, -1, -1, -1 for a family without one) followed by the four families' version 8 states, the same three ints each, before
   //   the ring -- 58 ints at most (a Steam row holds 64). row.lv8 = { fam: a version 8 state } (elpLevelOf8); none = v3 / v2 as before.
+  //   O1152 (section 4.4): row.dk = the job's minutes of his competitive endless runs of the season -> the decay countdown tail
+  //   decayTail() right after the ring (62 ints at most); elpRowOf().decay (no field = none). A build before it stops at the ring.
   function elpRowDetails(row, ring) {
     const r = (ring || []).slice(0, RECEIPT_CAP), x = row || {}, h = x.h || {}, lv = x.lv || {}, lv8 = x.lv8 || {};
     const has8 = ELP_FAMS.some((fam) => elpLevelOf8(lv8[fam])), has = has8 || ELP_FAMS.some((fam) => elpLevelOf(lv[fam]));
@@ -1343,6 +1611,7 @@
     if (has8) for (const fam of ELP_FAMS) { const s = elpLevelOf8(lv8[fam]); if (s) out.push(s.L, s.Lm, bits(s)); else out.push(-1, -1, -1); }
     out.push(RECEIPT_MAGIC, r.length);
     for (const e of r) out.push(e.mh | 0, e.delta | 0, e.flags | 0);
+    if (x.dk != null) for (const v of decayTail(x.dk)) out.push(v);   // O1152: the decay countdown after the ring (62 ints at most)
     return out;
   }
   // { n, tier, placed, h: { solo, duo, trio, quad } (each hidden100 or null), lv: { fam: a level state or null } (version 7 rows;
@@ -1359,11 +1628,15 @@
     const stateAt = (o, of) => { const b = det[o + 2] | 0; return b < 0 ? null : of({ L: det[o] | 0, Lm: det[o + 1] | 0, s: b & 15, last: ((b >> 4) & 3) - 1, run: (b >> 6) & 15 }); };
     if (ver === ELP.ROW_VER_LV || ver === ELP.ROW_VER_LV8) ELP_FAMS.forEach((fam, i) => { lv[fam] = stateAt(lvAt + 3 * i, elpLevelOf); });
     if (ver === ELP.ROW_VER_LV8) ELP_FAMS.forEach((fam, i) => { lv8[fam] = stateAt(lv8At + 3 * i, elpLevelOf8); });
+    let decay = null;
     if (((det[at] | 0) & 0xff) === RECEIPT_MAGIC) {
       const n = Math.min(RECEIPT_CAP, Math.max(0, det[at + 1] | 0));
       for (let i = 0; i < n && at + 5 + 3 * i <= det.length; i++) { const o = at + 2 + 3 * i; ring.push({ mh: det[o] | 0, delta: det[o + 1] | 0, flags: det[o + 2] | 0 }); }
+      if (ring.length === n) decay = decayTailOf(det, at + 2 + 3 * n);   // O1152
     }
-    return { n: det[1] | 0, tier: det[2] | 0, placed: (det[3] | 0) === 1, h, lv, lv8, ring };
+    const out = { n: det[1] | 0, tier: det[2] | 0, placed: (det[3] | 0) === 1, h, lv, lv8, ring };
+    if (decay) out.decay = decay;   // O1152: no tail = no field (the reading of before, key for key)
+    return out;
   }
   // the receipt of a run on a points row's details (runId here = the run seed | 0), or null
   function elpReceiptOf(det, runId) { const r = elpRowOf(det); return r ? (r.ring.find((e) => e.mh === (runId | 0)) || null) : null; }
@@ -1409,14 +1682,152 @@
   function pulseOf(score, det) {
     if (!Array.isArray(det) || det.length < 2 || (det[0] & 0xff) !== PULSE_MAGIC) return null;
     const out = { minute: score | 0, rulesVer: det[1] | 0 };
-    if (det.length >= 4 + CFG_KEYS.length && (det[2] | 0) === PULSE_CFG) {
+    if ((pulseSeasonAt(det) >= 0 ? pulseSeasonAt(det) : det.length) >= 4 + CFG_KEYS_V3 && (det[2] | 0) === PULSE_CFG) {
+      // O1107: a pulse of a job with fewer keys (the couch four of RULES_VER 3) reads its keys and the rest at the default
       const vals = {};
-      CFG_KEYS.forEach((k, i) => { vals[k] = (det[4 + i] | 0) / 1000; });
+      // O1152: the cfg part ends where the season part begins (PULSE_SEASON is never a cfg number)
+      const end = pulseSeasonAt(det) >= 0 ? pulseSeasonAt(det) : det.length;
+      CFG_KEYS.forEach((k, i) => { if (4 + i < end) vals[k] = (det[4 + i] | 0) / 1000; });
       const cfg = rulesCfgOf({ rev: det[3] | 0, vals });
       if (cfg) out.cfg = cfg;
     }
+    const sp = pulseSeasonOf(det);   // O1152
+    if (sp) out.season = sp;
     return out;
   }
+  // ---- O1152 the season part of the pulse row (written by the job: validate.js seasonPulseTail) ----
+  //   [PULSE_SEASON, PULSE_SEASON_VER, id, open (1 / 0), close (unix minute, 0 = none), nextId, nextOpen (unix minute, 0 = none),
+  //   rush (the multiplier in force x 1000; 1000 = none), final (1 = the closed season's standings are final: the job's
+  //   seasonFinalAt)], last on the main job's row; the minutes are unix minutes (UTC). PULSE_SEASON is over 1000 on purpose: every
+  //   number of the rules-cfg part before it is a per mille, a revision (<= 127) or PULSE_CFG, so a reader finds the part by the
+  //   first number equal to it from index 2 on. A part of a later version keeps these eight and adds after them.
+  const PULSE_SEASON = 0x5EA5, PULSE_SEASON_VER = 1;
+  function pulseSeasonAt(det) { if (!Array.isArray(det)) return -1; for (let i = 2; i < det.length; i++) if ((det[i] | 0) === PULSE_SEASON) return i; return -1; }
+  // { ver, id, open, closeMin, nextId, nextOpenMin, rush } of a pulse row, or null (no season part: a job before O1152)
+  function pulseSeasonOf(det) {
+    const i = pulseSeasonAt(det);
+    if (i < 0 || det.length < i + 8 || (det[i + 1] | 0) < 1) return null;
+    const pm = det[i + 7] | 0;
+    return { ver: det[i + 1] | 0, id: Math.max(0, det[i + 2] | 0), open: (det[i + 3] | 0) === 1, closeMin: Math.max(0, det[i + 4] | 0), nextId: Math.max(0, det[i + 5] | 0),
+      nextOpenMin: Math.max(0, det[i + 6] | 0), rush: rushOf(pm / 1000), final: det.length >= i + 9 && (det[i + 8] | 0) === 1 };
+  }
+  // the season's numbers a client shows and the job keeps (companion KNIFE_O1152_SEASON_PLAN sections 3.4-3.7; the user's calls of
+  //   2026-12-01): one source for both, never written elsewhere (the companion repo vendors this file).
+  //   COUNTDOWN_DAYS: the board's countdown before a season closes; RUSH_DAYS: the closing rush window (the job's clock; RUSH_X on);
+  //   RUSH_MAX: the rush's ceiling; CLOSE_GRACE_MIN: a versus match whose start proof the job first reads this long after the close
+  //   still counts as begun before it; FINAL_AFTER_MIN: the earliest the closed season's standings read final after the close
+  //   (the job's seasonFinalAt); NEW_BOARD_MIN: a new season's board is shown by default once this many players placed;
+  //   DECAY: the top of a board who play less than MATCHES ranked matches in DAYS lose PER_DAY points a day, never under their
+  //   tier's line + FLOOR_OVER, not in the first GRACE_DAYS of a season; only from tier MIN_TIER up (an LP_SEG index: 4 = diamond;
+  //   the user 2026-12-04 on the decay mock: "only from diamond up" -> diamond and up; decayMinLp() = its line).
+  //   QUEUE_CUTOFF_MIN (the season-client route, 2026-12-02): a client still queued for ranked this long after the close leaves the
+  //   queue (no new ranked queue from the close on; a queue from before it may still match until then). Kept 20 minutes under
+  //   CLOSE_GRACE_MIN so a match found at the cutoff loads, uploads its start proof and is read by the job inside the grace (Steam's
+  //   read lag after a write runs to minutes): a ranked match must never settle as a quick one because the queue ran late.
+  const SEASON_RULES = Object.freeze({ COUNTDOWN_DAYS: 10, RUSH_DAYS: 7, RUSH_MAX, CLOSE_GRACE_MIN: 60, QUEUE_CUTOFF_MIN: 40, FINAL_AFTER_MIN: 120, NEW_BOARD_MIN: 10,
+    DECAY: Object.freeze({ TOP: 20, DAYS: 5, MATCHES: 3, PER_DAY: 50, GRACE_DAYS: 5, FLOOR_OVER: 121, MIN_TIER: 4 }) });
+  // ---- O1152 the inactivity decay (companion KNIFE_O1152_SEASON_PLAN sections 3.6 / 4.4; the numbers: SEASON_RULES.DECAY) ----
+  //   Days are the season's own: day d runs from start + d days to start + d + 1 days (20:00 Beijing for a season opening at 12:00
+  //   UTC); the break between two seasons is in no season, so it is no day. The job judges each day once, at its first run inside
+  //   it; days before GRACE_DAYS are not judged, and nothing is judged from the closing rush on (close - RUSH_DAYS days: a day
+  //   that began before it and is judged late counts as inside it). At a
+  //   judgement a placed player within the board's TOP, at MIN_TIER (diamond) or up, who settled fewer than MATCHES ranked matches of the board's mode since
+  //   DAYS days before the day began (a match settled after it began counts too: a late run never costs a point) loses PER_DAY, at
+  //   most down to his tier's line + FLOOR_OVER (out of the relegation band, which ends at the line + BOUNDARY_MARGIN): a player
+  //   at or under that floor loses nothing. A board counts its own mode (versus: ranked versus; endless: competitive endless).
+  //   The times are the job's minutes (unix minutes, its clock at the settle); a row carries the newest DECAY_TAIL.N of them as
+  //   the countdown tail [DECAY_TAIL.MAGIC | DECAY_TAIL.VER << 8, t1, t2, t3] (newest first, 0 = none): on the rating row of a
+  //   versus player (ratingDetails) and after the ring of an endless points row (elpRowDetails). A decay's receipt on the
+  //   points row: match number DECAY_MH (one entry a season, receiptPush adds the days up), flags LEAVE (a fine: no placement
+  //   match); a client names it by DECAY_MH, never by its flags.
+  const DECAY_DAY_MS = 86400000;
+  const DECAY_TAIL = Object.freeze({ MAGIC: 0xF2, VER: 1, N: 3 });   // 0xF2: the companion's mvp/LEDGER_ANTICHEAT.md section 0a (0xE7 / 0xE9 are the winter event's, event-plan.js)
+  const DECAY_MH = 0x7DECA700 | 0;
+  // the tail of times mins (minutes, any order; non-positive and non-finite ones dropped): its newest N, newest first, 0-padded
+  function decayTail(mins) {
+    const m = (Array.isArray(mins) ? mins : []).map(Number).filter((x) => Number.isFinite(x) && x > 0).map((x) => Math.floor(x)).sort((a, b) => b - a);
+    const out = [DECAY_TAIL.MAGIC | (DECAY_TAIL.VER << 8)];
+    for (let i = 0; i < DECAY_TAIL.N; i++) out.push(i < m.length ? m[i] | 0 : 0);
+    return out;
+  }
+  // the times of a tail at det[at] (newest first, the 0s left out), or null (no tail there, another version)
+  function decayTailOf(det, at) {
+    const i = at | 0;
+    if (!Array.isArray(det) || det.length < i + 1 + DECAY_TAIL.N || (det[i] | 0) !== (DECAY_TAIL.MAGIC | (DECAY_TAIL.VER << 8))) return null;
+    const out = [];
+    for (let k = 1; k <= DECAY_TAIL.N; k++) if ((det[i + k] | 0) > 0) out.push(det[i + k] | 0);
+    return out;
+  }
+  // the day of the season opened at start (ms) that instant now (ms) is in, -1 before the opening
+  function decayDayOf(start, now) { return now < start ? -1 : Math.floor((now - start) / DECAY_DAY_MS); }
+  // the decay floor of points lp: his tier's line + FLOOR_OVER
+  function decayFloorOf(lp) { return lpSeg(lp | 0).min + SEASON_RULES.DECAY.FLOOR_OVER; }
+  // the least points the decay applies to: the line of tier MIN_TIER (diamond, 4000)
+  function decayMinLp() { return LP_SEG[SEASON_RULES.DECAY.MIN_TIER].min; }
+  // the first instant of a day not judged for the closing rush (ms; Infinity when the season has no close)
+  function decayRushFrom(close) { return (Number.isFinite(close) && close > 0) ? close - SEASON_RULES.RUSH_DAYS * DECAY_DAY_MS : Infinity; }
+  // the matches of mins (minutes) settled after instant from (ms)
+  function decayCount(mins, from) { let n = 0; for (const m of (Array.isArray(mins) ? mins : [])) if (Number(m) * 60000 > from) n++; return n; }
+  // the job's judgement of one player at instant now (ms) of the season o.start .. o.close (ms; close 0 / missing = none):
+  //   o.mins his times of the board's mode this season (minutes), o.lp his points, o.rank his place on the season's board (1 =
+  //   first; anything else = not in the top), o.placed (placementOf / the endless row's placed). -> { day, amount, why }: amount > 0
+  //   = take it today; why 'closed' (not inside the season) | 'grace' | 'rush' | 'top' | 'tier' (under decayMinLp) | 'placing' |
+  //   'met' | 'floor' | 'decay'.
+  function decayJudgeOf(o) {
+    const D = SEASON_RULES.DECAY, start = Number(o.start), now = Number(o.now), close = Number(o.close) > 0 ? Number(o.close) : Infinity;
+    const day = decayDayOf(start, now), no = (why) => ({ day, amount: 0, why });
+    if (!Number.isFinite(start) || !Number.isFinite(now) || day < 0 || now >= close) return no('closed');
+    if (day < D.GRACE_DAYS) return no('grace');
+    const dayStart = start + day * DECAY_DAY_MS;
+    if (now >= decayRushFrom(close)) return no('rush');   // a day begun before the rush but judged late, inside it, too
+    const rank = Number(o.rank);
+    if (!(Number.isInteger(rank) && rank >= 1 && rank <= D.TOP)) return no('top');
+    if ((o.lp | 0) < decayMinLp()) return no('tier');   // diamond and up only (the user 2026-12-04)
+    if (!o.placed) return no('placing');
+    if (decayCount(o.mins, dayStart - D.DAYS * DECAY_DAY_MS) >= D.MATCHES) return no('met');
+    const lp = o.lp | 0, amount = Math.min(D.PER_DAY, lp - decayFloorOf(lp));
+    return amount > 0 ? { day, amount, why: 'decay' } : no('floor');
+  }
+  // what a client shows of its own decay at instant now (section 3.6 item 2), from its tail (o.mins) and the season o.start ..
+  //   o.close: { next, need, at, grace } -- next = the next judgement (ms; 0 = none left this season), need = the ranked matches
+  //   still short of MATCHES for it (0 = it passes), at = the first judgement that takes points if he plays no more (0 = none
+  //   this season), grace = the end of the season's first GRACE_DAYS while now is before it (0 after). His place and his floor
+  //   are not read (the client shows it in the top only; decayFloorOf for the floor).
+  function decayViewOf(o) {
+    const D = SEASON_RULES.DECAY, start = Number(o.start), now = Number(o.now), close = Number(o.close) > 0 ? Number(o.close) : Infinity;
+    const none = { next: 0, need: 0, at: 0, grace: 0 };
+    if (!Number.isFinite(start) || !Number.isFinite(now) || now >= close) return none;
+    const graceEnd = start + D.GRACE_DAYS * DECAY_DAY_MS, rushFrom = decayRushFrom(close);
+    const d0 = Math.max(D.GRACE_DAYS, decayDayOf(start, now) + 1), judged = (d) => start + d * DECAY_DAY_MS;
+    const grace = now < graceEnd ? graceEnd : 0;
+    if (judged(d0) >= rushFrom) return Object.assign({}, none, { grace });
+    const need = Math.max(0, D.MATCHES - decayCount(o.mins, judged(d0) - D.DAYS * DECAY_DAY_MS));
+    let at = 0;
+    for (let d = d0, k = 0; k < 400 && judged(d) < rushFrom; d++, k++) if (decayCount(o.mins, judged(d) - D.DAYS * DECAY_DAY_MS) < D.MATCHES) { at = judged(d); break; }
+    return { next: judged(d0), need, at, grace };
+  }
+  // O1152 the season's rewards (companion KNIFE_O1152_SEASON_PLAN section 3.8; the bits agreed with the rewards route, the
+  //   companion's season-iface notes section 7, 2026-12-02): per season the grant_box bits the job sets (word 0, never revoked)
+  //   and what earns each, read on that season's boards as they stand from its standings final to the next season's opening.
+  //   Pure data, one source for both sides: the client's reward items pin their bit to this table, the job's grant step reads the
+  //   conditions. kind 'matches': ranked versus + competitive endless matches of the season >= min; 'tier': the season's points
+  //   tier >= tier (an LP_SEG index: 2 gold, 3 platinum, 4 diamond, 5 master, 6 grandmaster), the higher of the two boards;
+  //   'top': place <= n on board 'versus' (the points ladder) or 'endless' (the endless rating board); a tier row carries the
+  //   avatar and the title of that tier (the user 12-02, one bit for both). A higher tier sets every
+  //   lower tier's bit too (the client reads each item's own bit only). Bits 0-7 and 32 are taken (redeem 0-4, campaign 5-6,
+  //   supporter 7, classic 32).
+  const SEASON_REWARDS = Object.freeze({
+    0: Object.freeze([
+      Object.freeze({ bit: 8, kind: 'matches', min: 10, items: Object.freeze(['sea0_banner']) }),
+      Object.freeze({ bit: 9, kind: 'tier', tier: 2, items: Object.freeze(['sea0_av_gold', 'sea0_ttl_gold']) }),
+      Object.freeze({ bit: 10, kind: 'tier', tier: 3, items: Object.freeze(['sea0_av_plat', 'sea0_ttl_plat']) }),
+      Object.freeze({ bit: 11, kind: 'tier', tier: 4, items: Object.freeze(['sea0_av_dia', 'sea0_ttl_dia']) }),
+      Object.freeze({ bit: 12, kind: 'tier', tier: 5, items: Object.freeze(['sea0_av_master', 'sea0_ttl_master']) }),
+      Object.freeze({ bit: 13, kind: 'tier', tier: 6, items: Object.freeze(['sea0_av_gm', 'sea0_ttl_gm']) }),
+      Object.freeze({ bit: 14, kind: 'top', board: 'versus', n: 100, items: Object.freeze(['sea0_top_av', 'sea0_top_title']) }),
+      Object.freeze({ bit: 15, kind: 'top', board: 'endless', n: 100, items: Object.freeze(['sea0_abyss_av', 'sea0_abyss_title']) }),
+    ]),
+  });
   // ---- O989 rules-cfg: the numbers of this file that move without a build ----
   //   The job reads { rev, vals } from its rules-cfg file at the start of a run (no file = rev 0 = the defaults), hands vals to
   //   configure(), publishes them on its pulse row and stamps rev on the receipts of the couch matches it settles (a match
@@ -1424,16 +1835,24 @@
   //   hands pulseOf().cfg.vals to its own configure(): the same numbers on both sides (no cfg on the row: see pulseDetails).
   //   rev 0 = the defaults, else 1..127, +1 with every change; each value 0..1 in steps of 0.001.
   const PULSE_CFG = 0xC9;
-  const CFG_KEYS = Object.freeze(['COUCH_SOLO_LOSS', 'COUCH_PAIR_WIN', 'COUCH_DUO_MULT', 'COUCH_LP_MULT']);
-  // { rev, vals } as this file reads it, or null when it is not a usable cfg (a missing key, a value outside 0..1 or off the
-  //   0.001 grid, a rev outside 0..127; rev 0 must carry the defaults)
+  //   O1107 (RULES_VER 4): + SPRINT_X, appended -- a build of RULES_VER 3 reads the first four of a longer pulse as ever. Only the
+  //   keys past the first CFG_KEYS_V3 may be missing (a cfg file or a pulse written before them): they read at the default.
+  //   O1152: + RUSH_X (the season's closing rush: the job multiplies the points of a ranked settle by 1 + RUSH_X inside the
+  //   closing window of its season clock, at most RUSH_MAX; 0 = off, the default; this file reads it nowhere -- the job hands the
+  //   multiplier in force to matchPlan / settleLine / endlessSettleLv8, the client takes it off the pulse row's season part).
+  //   O1122: + the five numbers of the gap slope (gapW below; their defaults are the rules of before, the one cut at RS_THRESHOLD).
+  //   O1197: + ELP_CATCH / ELP_CATCH_TOP (R-A, the endless catch-up: elpCatchK / elpCatchTop) and ENDLESS_XP_X (R-B: endlessXpMul).
+  const CFG_KEYS = Object.freeze(['COUCH_SOLO_LOSS', 'COUCH_PAIR_WIN', 'COUCH_DUO_MULT', 'COUCH_LP_MULT', 'SPRINT_X', 'RUSH_X', 'GAP_FROM', 'GAP_TO', 'GAP_BOTH', 'GAP_CATCH', 'GAP_EVEN', 'ELP_CATCH', 'ELP_CATCH_TOP', 'ENDLESS_XP_X']);
+  const CFG_KEYS_V3 = 4;
+  // { rev, vals } as this file reads it, or null when it is not a usable cfg (a missing key of the first CFG_KEYS_V3, a value
+  //   outside 0..1 or off the 0.001 grid, a rev outside 0..127; rev 0 must carry the defaults)
   function rulesCfgOf(o) {
     if (!o || typeof o !== 'object' || !o.vals || typeof o.vals !== 'object') return null;
     const rev = o.rev;
     if (!Number.isInteger(rev) || rev < 0 || rev > 127) return null;
     const vals = {};
     for (const k of CFG_KEYS) {
-      const x = o.vals[k];
+      const x = (o.vals[k] === undefined && CFG_KEYS.indexOf(k) >= CFG_KEYS_V3) ? DEFAULTS[k] : o.vals[k];
       if (typeof x !== 'number' || !(x >= 0 && x <= 1) || Math.abs(x * 1000 - Math.round(x * 1000)) > 1e-9) return null;
       vals[k] = Math.round(x * 1000) / 1000;
       if (rev === 0 && vals[k] !== DEFAULTS[k]) return null;
@@ -1448,10 +1867,14 @@
     RS_THRESHOLD = v('RS_THRESHOLD'); RS_UPSET_BONUS = v('RS_UPSET_BONUS'); RS_STRONG_UPSET_LOSS = v('RS_STRONG_UPSET_LOSS');
     RS_SOLO_VS_TRIO = v('RS_SOLO_VS_TRIO'); RS_TRIO_WIN = v('RS_TRIO_WIN'); LEAVER_LP_PENALTY = v('LEAVER_LP_PENALTY');
     COUCH_SOLO_LOSS = v('COUCH_SOLO_LOSS'); COUCH_PAIR_WIN = v('COUCH_PAIR_WIN'); COUCH_DUO_MULT = v('COUCH_DUO_MULT'); COUCH_LP_MULT = v('COUCH_LP_MULT');   // O989
+    SPRINT_X = v('SPRINT_X');   // O1107
+    RUSH_X = v('RUSH_X');   // O1152
+    GAP_FROM = v('GAP_FROM'); GAP_TO = v('GAP_TO'); GAP_BOTH = v('GAP_BOTH'); GAP_CATCH = v('GAP_CATCH'); GAP_EVEN = v('GAP_EVEN');   // O1122
+    ELP_CATCH = v('ELP_CATCH'); ELP_CATCH_TOP = v('ELP_CATCH_TOP'); ENDLESS_XP_X = v('ENDLESS_XP_X');   // O1197
     Object.assign(api, knobs());
     return Object.keys(DEFAULTS).filter((k) => !Object.is(api[k], DEFAULTS[k]));
   }
-  function knobs() { return { RS_THRESHOLD, RS_UPSET_BONUS, RS_STRONG_UPSET_LOSS, RS_SOLO_VS_TRIO, RS_TRIO_WIN, LEAVER_LP_PENALTY, COUCH_SOLO_LOSS, COUCH_PAIR_WIN, COUCH_DUO_MULT, COUCH_LP_MULT }; }
+  function knobs() { return { RS_THRESHOLD, RS_UPSET_BONUS, RS_STRONG_UPSET_LOSS, RS_SOLO_VS_TRIO, RS_TRIO_WIN, LEAVER_LP_PENALTY, COUCH_SOLO_LOSS, COUCH_PAIR_WIN, COUCH_DUO_MULT, COUCH_LP_MULT, SPRINT_X, RUSH_X, GAP_FROM, GAP_TO, GAP_BOTH, GAP_CATCH, GAP_EVEN, ELP_CATCH, ELP_CATCH_TOP, ENDLESS_XP_X }; }
   const api = Object.assign({
     RULES_VER, FIXTURES_HASH, DEFAULTS, configure,
     LP_MAX, LP_SEG, lpSeg, LP_SEED, seedLp, SOFT_RESET, softResetLp, seasonSeedLp, lpDelta,
@@ -1459,7 +1882,11 @@
     baseMt, premadeMaskOf, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, appliesLp, isTeamMt,
     RANKED_SEAT_SHIFT, rankedSeatMaskOf, mtSansSeats, seatAppliesLp, anyAppliesLp,
     GUEST_SEAT_SHIFT, guestSeatMaskOf, isGuestSeat, guestSeatOfMain, accountSeatsOf, couchMult,   // O989
-    PULSE_CFG, CFG_KEYS, rulesCfgOf, receiptCfgRev,   // O989 rules-cfg
+    PULSE_CFG, CFG_KEYS, CFG_KEYS_V3, rulesCfgOf, receiptCfgRev,   // O989 rules-cfg (O1107: + CFG_KEYS_V3)
+    SPRINT_X_MAX, sprintAddOf,   // O1107
+    RUSH_MAX, rushOf, rushTrim, SEASON_RULES, SEASON_REWARDS, PULSE_SEASON, PULSE_SEASON_VER, pulseSeasonOf,   // O1152
+    DECAY_TAIL, DECAY_MH, DECAY_DAY_MS, decayTail, decayTailOf, decayDayOf, decayFloorOf, decayMinLp, decayRushFrom, decayJudgeOf, decayViewOf,   // O1152 decay
+    GAP_EVEN_SPREAD, gapW, gapFactor, gapCatchFull, gapEvenAdd,   // O1122
     leaverLpPenalty, RS_MAGIC, reducedStakesPlan, teamLpPlan,
     CONV_MAX, CONV_MIN, turnsMt, convOppTeam, convWon, convertedPlan,   // O1094
     RATING_MAGIC, ratingDetails, ratingDetailsOf,
@@ -1469,6 +1896,7 @@
     ELP, ELP_FAMS, lpTierIdx, hiddenOf, teamHiddenOf, elpIsTeam, elpConvert, elpHiddenFor, elpSeedHidden, tierOfHidden, skillTierOf, targetOffset, targetLineOf, targetOf, endlessDelta, endlessSettle, endlessSeedLp,
     ELP7, elpLevelOf, elpLevelInit, elpLineOfL, elpTargetOfL, elpTeamLine, elpLevelStep, elpLevelSeed, elpPropK, endlessDeltaLv, endlessSettleLv,   // O942 version 7
     ELP8, elpLevelOf8, elpLineOfL8, elpTargetOfL8, elpLevelTarget8, elpLevelStep8, elpLevelInit8, elpLevelSeed8, elpPropK8, skillTierOf8, endlessDeltaLv8, endlessSettleLv8, elpMilestones8,   // O991 version 8
+    elpCatchK, elpCatchTop, elpDesOf8, elpCatchAdd8, endlessXpMul,   // O1197 R-A / R-B
     elpRowDetails, elpRowOf, elpReceiptOf, elpTableDetails, elpTableOf,
   }, knobs());
   return api;

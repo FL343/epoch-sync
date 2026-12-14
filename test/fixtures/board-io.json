@@ -434,6 +434,12 @@
    "note": "client-written box, read as input"
   },
   {
+   "sig": "validate.js | read | main | 'version gate board'",
+   "n": 1,
+   "class": "readonly",
+   "note": "O1152: the season package gate (RUSH_MIN_GATE / DECAY_MIN_GATE) -- the rush and the catch-up are on only once the live gate stands at the season package; carrier only"
+  },
+  {
    "sig": "validate.js | read | main | 'weekly ' + f.low + ' comp board'",
    "n": 1,
    "class": "guard",
@@ -637,6 +643,26 @@
    "class": "guard",
    "note": "O1224 laneLastLay (lw)",
    "guard": "lane"
+  },
+  {
+   "sig": "validate.js | read | processSeasonGrants | 'grant box (season ' + S + ')'",
+   "n": 1,
+   "class": "guard",
+   "guard": "grant",
+   "note": "O1152 piece A: the grant floor -- grantMaskOf (read | floor | this run), grantNote on every row read; an incomplete read holds the round"
+  },
+  {
+   "sig": "validate.js | read | processSeasonGrants | 'season ' + S + ' endless points board'",
+   "n": 1,
+   "class": "accepted",
+   "note": "O1152 H3 season rewards: the job's own chain memory (elpAllOf, placed with points) wins over the row it wrote; a row read alone counts only for a player the job holds no memory of, and the reward bits are only ever added (architecture decision 10) -- a copy behind can at most give a bit that stays"
+  },
+  {
+   "sig": "validate.js | read | processSeasonGrants | 'season ' + S + ' points board'",
+   "n": 1,
+   "class": "guard",
+   "guard": "lp",
+   "note": "O1152 H3 season rewards: the ranks of the reward bits read each versus row through versusScore -- this run's write, the waiting write, else the job's last write over a row behind it (lpReadStale); a cut or missing read never counts the round done"
   },
   {
    "sig": "validate.js | read | processSupporters | 'grant box'",
@@ -1135,6 +1161,13 @@
    "class": "guard",
    "note": "a score above the (lw-overlaid) row; laneLastKeep",
    "guard": "lane"
+  },
+  {
+   "sig": "validate.js | set | processSeasonGrants | gtId",
+   "n": 1,
+   "class": "guard",
+   "guard": "grant",
+   "note": "mask = grantMaskOf (have) | the season bits due; grantNote on the landed write, grantFloorSave in the finally"
   },
   {
    "sig": "validate.js | set | processSupporters | gtId",

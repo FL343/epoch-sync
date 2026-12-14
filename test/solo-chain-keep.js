@@ -14,7 +14,8 @@
 //   [2] pure: pruneSolo keeps and drops by the rule; the fuse forgets the oldest idle past the 45 days, never a run inside them;
 //       soloAdvance records the kind
 //   [3] per-season tripwire: in every season of SEASONS a competitive save made on its first day keeps its chain through its last
-//       day and the chain wait after it, and is gone the day after (no season too long for the rule)
+//       day and the chain wait after it, and is gone the day after (no season too long for the rule; a season shorter than the 45
+//       days -- season 1 -- when its 45 days are up too)
 //   [4] pure: the replay defences ride along -- a used casual row after the break is still caught (save-reused, burnt), a used
 //       competitive save point still refuses, a second depth-0 segment is still a restart
 //   [5] main(): a casual run saved at depth 5, idle 100 days, resumes: the resumed segment settles (no chain wait)
@@ -80,7 +81,7 @@ console.log('=== Q327: an endless run a save can still bring back keeps its chai
 }
 
 // ---- [1] pure ----
-const NOW = Date.UTC(2099, 1, 20, 12);           // inside season 1 of the table as it stands (O844: not scheduled, the placeholder 2099-01-01 .. 2099-04-01)
+const NOW = Date.UTC(2027, 0, 20, 12);           // inside season 1 (O1152: 2026-12-31 20:00 .. 2027-02-02 12:00 Beijing; was the O844 placeholder 2099-02-20)
 const OLD = NOW - 100 * DAY;                     // a run idle 100 days
 const run = (o) => Object.assign({ max: 0, ms: 0, saves: {}, t: OLD }, o || {});
 const SK = (season) => v.soloRunKey('p0', season, 4242);
@@ -192,7 +193,9 @@ const TK = (season) => 'T|a+b+c|' + season + '|4242';
     const at = (t) => v.soloRunKept(SK(s.id), r, t, null, t);
     if (!at(last)) bad3.push('season ' + s.id + ': gone before its last day');
     if (end != null && !at(end + WAIT + DAY)) bad3.push('season ' + s.id + ': gone inside the chain wait after its end');
-    if (end != null && at(end + WAIT + 2 * DAY)) bad3.push('season ' + s.id + ': still kept two days after the wait (past-season memory never goes)');
+    // O1152: a season shorter than the 45 days (season 1: 2026-12-31 .. 2027-02-02, 33 days) also keeps every run inside its 45 days
+    //   (the rule of [1]); gone two days after whichever ends later
+    if (end != null && at(Math.max(end + WAIT, s.start + TTL) + 2 * DAY)) bad3.push('season ' + s.id + ': still kept two days after the wait and the 45 days (past-season memory never goes)');
   }
   T('[3] every season: a competitive save from its first day keeps its chain through the season and the chain wait, then goes', bad3.length === 0, bad3.join('; '));
 }

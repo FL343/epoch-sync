@@ -587,7 +587,7 @@ try {
       const x = threeRuns(turnedTable(6, H2), { script }), r = red(x, 'm');
       return ['[2] goes red -- A takes a team loss', r.some((l) => /A \(stayed, first\)/.test(l)), r.join(' | ').slice(0, 300)];
     });
-    M('the late-result shadow planned as a team match', [['            turned ? { conv: { mask: turned.mask, floor: turnedFloor } } : null));   // O1094: the plan of the settle', '            null));   // O1094: the plan of the settle']], 'o', (script) => {
+    M('the late-result shadow planned as a team match', [['            turned ? { conv: { mask: turned.mask, floor: turnedFloor } } : null), RUSH_RUN);   // O1094: the plan of the settle', '            null), RUSH_RUN);   // O1094: the plan of the settle']], 'o', (script) => {   // (O1152: + the run's rush)
       const x = threeRuns(turnedTable(6, H2), { script }), w = base.cvOf(x.r3, B, keyOf(6, H2)).w;
       return ['[2] goes red -- his would-be line is a team loss', x.allOk && w !== -10 && w != null, String(w)];
     });

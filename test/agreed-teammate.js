@@ -179,7 +179,7 @@ console.log('=== a teammate seen agreeing whose record is gone, and a shielded l
 // ---- [0] wiring pins ----
 {
   T('[0] teamLpPlan takes the finished seats and reads them as members of their team',
-    /function teamLpPlan\(parts, matchType, scores, leaverSeats, winTeamOverride, absent, finished\)/.test(SRC)
+    /function teamLpPlan\(parts, matchType, scores, leaverSeats, winTeamOverride, absent, finished, rush\)/.test(SRC)   // (O1152: + the season's closing rush)
     && /const roster = parts\.concat\(finished \|\| \[\]\);/.test(SRC) && /for \(const p of roster\) \{ const t = teamOf\(p\.seat\); agg\[t\]\.n\+\+;/.test(SRC)
     && /const mmrs = roster\.map\(p => p\.mmr \| 0\);/.test(SRC));
   T('[0] the shielded loser keeps the better of the present-only and the full-team reading',
@@ -191,8 +191,8 @@ console.log('=== a teammate seen agreeing whose record is gone, and a shielded l
   T('[0] the settle passes the agreed seats as finished, not as absent leavers, with points',
     /for \(const x of ghostLoss\) if \(!agreedIds\.has\(String\(x\.steamID\)\)\) absentIn\.push\(await planRow\(x, true\)\);/.test(SRC)
     && /for \(const x of agreedAbs\) finishedIn\.push\(await planRow\(x\)\);/.test(SRC)
-    && /matchPlan\(planIn, matchType, \{ scores, leaverSeats: [^\n]*, winTeam: t2Win, absent: absentIn, finished: finishedIn \}\)/.test(SRC)
-    && /teamLpPlan\(parts, matchType, t\.scores, t\.leaverSeats, t\.winTeam, t\.absent, t\.finished\)/.test(SRC)
+    && /matchPlan\(planIn, matchType, \{ scores, leaverSeats: [^\n]*, winTeam: t2Win, absent: absentIn, finished: finishedIn \}, RUSH_RUN\)/.test(SRC)   // (O1152: + the run's rush)
+    && /teamLpPlan\(parts, matchType, t\.scores, t\.leaverSeats, t\.winTeam, t\.absent, t\.finished, rush\)/.test(SRC)
     && /return \{ seat: x\.seat \| 0, mmr: ts\.displayRating\(r\.mu, r\.sigma\), lp: lpx == null \? 0 : lpx \};/.test(SRC));
 }
 

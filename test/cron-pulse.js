@@ -19,6 +19,7 @@ const H = require('./lib/settle-stub.js');
 for (const k of H.SCRUB) delete process.env[k];
 process.env.STATE_SALT = 's';
 const PP = require(path.join(H.ROOT, 'points-plan.js'));
+const V = require(path.join(H.ROOT, 'validate.js'));   // O1152: the season part of [2] read at the run's clock
 
 let failN = 0;
 const ok = (m) => console.log('  ok    ' + m);
@@ -49,10 +50,13 @@ const nowMin = () => Math.floor(Date.now() / 60000);
   T('[2] the cron_pulse board is created (trusted writes)', findCreate(r, 'cron_pulse').length === 1 && /onlytrustedwrites=1/.test(findCreate(r, 'cron_pulse')[0].body));
   // O989: the main job's pulse also carries its rules-cfg (no file = revision 0, the four defaults in permille): the first two
   //   numbers are what every build before O989 reads (test/guest-seat-rules.js replays their decoder on it)
-  //   O1152: + the season part last (test/season-clock.js): the built-in table has no season scheduled -- season 0, open, no close, no
-  //   next season, no multiplier
-  T('[2] one pulse write by the version_gate account: score = this minute, details [0xCC, RULES_VER] + the rules-cfg tail [0xC9, 0, the defaults] + the season part [0x5EA5, 1, season 0, open, no close, no next, x1, not final]', w.length === 1 && w[0].sid === OPS && w[0].score >= t0 && w[0].score <= nowMin()
-    && J(w[0].details.slice(0, 2)) === J([0xCC, PP.RULES_VER]) && J(w[0].details) === J([0xCC, PP.RULES_VER, 0xC9, 0, 800, 850, 1000, 1000, 0x5EA5, 1, 0, 1, 0, 0, 0, 1000, 0]), J(w));
+  //   O1152: + the season part last (test/season-clock.js): the built-in table's reading at the run's season clock -- the stub pins
+  //   SEASON_NOW 2026-10-01 (test/lib/settle-stub.js), so since the schedule commit: season 0, open, its close 2026-12-31 04:00 UTC,
+  //   season 1 and its opening 12:00 UTC (unix minutes), no multiplier, not final
+  const C1m = Date.parse('2026-12-31T04:00:00Z') / 60000, O1m = Date.parse('2026-12-31T12:00:00Z') / 60000;
+  T('[2] one pulse write by the version_gate account: score = this minute, details [0xCC, RULES_VER] + the rules-cfg tail [0xC9, 0, the defaults] (O1107: five numbers, SPRINT_X 0; O1152: six, RUSH_X 0; O1122: eleven, the five numbers of the gap slope -- 1000, 1000, 0, 0, 0; O1197: fourteen, ELP_CATCH 0, ELP_CATCH_TOP 400, ENDLESS_XP_X 0 last) + the season part [0x5EA5, 1, season 0, open, the close, season 1, its opening, x1, not final]', w.length === 1 && w[0].sid === OPS && w[0].score >= t0 && w[0].score <= nowMin()
+    && J(w[0].details.slice(0, 2)) === J([0xCC, PP.RULES_VER]) && J(w[0].details) === J([0xCC, PP.RULES_VER, 0xC9, 0, 800, 850, 1000, 1000, 0, 0, 1000, 1000, 0, 0, 0, 0, 400, 0, 0x5EA5, 1, 0, 1, C1m, 1, O1m, 1000, 0])
+    && J(w[0].details.slice(18)) === J(V.seasonPulseTail(Date.parse('2026-10-01T00:00:00Z'), 1000)), J(w));
   T('[2] logged and summarized', /cron pulse: cron_pulse = minute [0-9]+, rules [0-9]+/.test(r.out) && /cron pulse \(O480\) \| [0-9]+ \/ [0-9]+; [0-9]+ \|/.test(r.summary), r.summary.slice(-300));
 }
 // ---- [3] carrier from the row itself; TIERCUT_CARRIER_SID first ----
@@ -106,7 +110,7 @@ const nowMin = () => Math.floor(Date.now() / 60000);
   T('[7] PT_MODE writes its own pulse too', pt.code === 0 && pulseWrites(pt).length === 1 && J(pulseWrites(pt)[0].details) === J([0xCC, PP.RULES_VER]), pt.out.slice(-500));
 }
 // ---- [8] wiring ----
-T('[8] both quiet returns write it before the supporter / classic upkeep', (H.SRC.match(/await processChatMute\(\); await writePulse\(\); await processSupporters\(null, \[\]\); await processClassicOwners\(null, \[\]\); (?:await passQuiet\('rows'\); )?writeRunSummary\(\); return; \}/g) || []).length === 2);
+T('[8] both quiet returns write it before the supporter / classic upkeep', (H.SRC.match(/await processChatMute\(\); await processSeasonGrants\(\); await writePulse\(\); await processSupporters\(null, \[\]\); await processClassicOwners\(null, \[\]\); (?:await passQuiet\('rows'\); )?writeRunSummary\(\); return; \}/g) || []).length === 2);
 T('[8] the main path writes it last, before the summary', /\n  await writePulse\(\);[^\n]*\n  writeRunSummary\(\);\n\}/.test(H.SRC));
 
 console.log(failN ? ('cron-pulse: ' + failN + ' FAIL') : 'cron-pulse: all ok');

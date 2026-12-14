@@ -33,6 +33,7 @@ const fs = require('fs'), path = require('path');
 const H = require('./lib/settle-stub.js');
 for (const k of H.SCRUB) delete process.env[k];
 for (const k of H.FILE_VARS) delete process.env[k];
+process.env.RULES_CFG_FILE = path.join(require('os').tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data; tools/run-tests.js)
 process.env.STATE_SALT = 's';
 const v = require(H.VALIDATE);
 const PP = require(path.join(H.ROOT, 'points-plan.js'));

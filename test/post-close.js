@@ -12,12 +12,13 @@
 //       - a stall across the close (the run before ended 30 min before the close, this run 90 min after): rated (it may have begun
 //         in the season)
 //       - inside the hour of grace (the run before ended 35 min after the close): rated
-//       - far from any close (the built-in table): the note keeps no pv (its shape as before O1152)
+//       - far from any close (the built-in table, 20 days before its close): the note keeps no pv (its shape as before O1152)
 //   [3] a confession at a table begun in the break: no points fine (the leave itself as ever)
 //   [M] mutations of validate.js, each must turn its check red
 const fs = require('fs'), os = require('os'), path = require('path');
 const H = require('./lib/settle-stub.js');
 for (const k of H.SCRUB.concat(['CATCH_UP', 'GAP_SHADOW', 'SPRINT_SHADOW', 'LEAVER_EASE', 'RULES_CFG_FILE'])) delete process.env[k];
+process.env.RULES_CFG_FILE = path.join(os.tmpdir(), 'no-rules-cfg-' + process.pid, 'rules-cfg.json');   // O1247: never the live remote numbers (data; tools/run-tests.js)
 process.env.STATE_SALT = 's';
 
 let failN = 0;
@@ -67,7 +68,11 @@ function play(o) {
   const sk0 = { mu: 25, sigma: 2 };
   const skill = { [v.pid(A)]: sk0, [v.pid(B)]: sk0, [v.pid(C)]: sk0 };
   const xp = { [v.pid(A)]: XPN(40), [v.pid(B)]: XPN(40), [v.pid(C)]: XPN(40) };
-  const env = { SEASON_NOW: iso(o.now), RULES_CFG_FILE: path.join(os.tmpdir(), 'post-close-no-cfg.json') };
+  // the job's own clock (Date.now: the note's t0) stands at the synthetic season clock (SEASON_NOW), as on the live job where they are
+  //   one clock -- before, the job ran on the wall clock, so "first seen before the next season opened" held only while the real date
+  //   was before 2026-12-31 (the nightly clock run went red at +35 days, 2027-01-09); H.clockEnv stacks on any shift that run puts on
+  //   this process
+  const env = Object.assign({ SEASON_NOW: iso(o.now), RULES_CFG_FILE: path.join(os.tmpdir(), 'post-close-no-cfg.json') }, H.clockEnv((o.now - Date.now()) / 1000));
   if (o.table !== false) env.SEASON_TABLE = TABLE;
   const boards = (recs, pulseMin) => H.shardBoards(recs, [{ id: 5, name: 'progress', entries: [] }, { id: RATING, name: 'rating', entries: [] },
     { id: POINTS, name: 'points', entries: Object.keys(lp).map((s) => ({ steamID: s, score: lp[s] })) }, { id: 8, name: 'cp_bank', entries: [] },
@@ -97,7 +102,7 @@ const pre = play({ now: C1 - 30 * MIN, prev: C1 - 35 * MIN });
 const brk = play({ now: C1 + 90 * MIN, prev: C1 + 85 * MIN });
 const stall = play({ now: C1 + 90 * MIN, prev: C1 - 30 * MIN });
 const grace = play({ now: C1 + 40 * MIN, prev: C1 + 35 * MIN });
-const far = play({ now: C1 + 90 * MIN, prev: C1 + 85 * MIN, table: false });
+const far = play({ now: C1 - 20 * 1440 * MIN, prev: C1 - 20 * 1440 * MIN - 5 * MIN, table: false });   // O1152 schedule: the built-in table closes at C1 too, so 20 days before it
 {
   T('[2] begun before the close: settled, rated (the points of all three move), no post-close line', pre.settled && pre.pts(A) > 2300 && pre.pts(C) < 2500 && !/post-close/.test(pre.out), J([pre.pts(A), pre.pts(B), pre.pts(C)]));
   T('[2] begun in the break (the run before ended 85 min after the close): settled, no points move, the log says post-close; its note kept pv',
@@ -106,7 +111,7 @@ const far = play({ now: C1 + 90 * MIN, prev: C1 + 85 * MIN, table: false });
   T('[2] ... the career counts it in a quick cell, not a ranked one (the rated table\'s cells differ)', brk.settled && brk.cm(A) !== pre.cm(A) && !/"2:/.test(brk.cm(A)), brk.cm(A) + ' / ' + pre.cm(A));
   T('[2] a stall across the close (the run before ended 30 min before it): rated', stall.settled && stall.pts(A) > 2300 && !/post-close/.test(stall.out), J([stall.pts(A), stall.note()]));
   T('[2] inside the hour of grace (the run before ended 35 min after the close): rated', grace.settled && grace.pts(A) > 2300 && !/post-close/.test(grace.out), J([grace.pts(A), grace.note()]));
-  T('[2] far from any close (the built-in table): the note keeps no pv (the shape of before), rated', far.settled && far.pts(A) > 2300 && far.note() && !('pv' in far.note()), J(far.note()));
+  T('[2] far from any close (the built-in table, 20 days before its close): the note keeps no pv (the shape of before), rated', far.settled && far.pts(A) > 2300 && far.note() && !('pv' in far.note()), J(far.note()));
 }
 // ---- [3] a confession at a table begun in the break ----
 {
@@ -138,7 +143,7 @@ const caught = (label, good, badS, redFn) => {
 };
 caught('the settle ignores the break (a match begun in it rated)', 'const postClose = anyAppliesLp(g[0].d[2] | 0) && postCloseNote(', 'const postClose = false && postCloseNote(',
   (mu) => { const r = play({ now: C1 + 90 * MIN, prev: C1 + 85 * MIN, script: mu.path }); return r.pts(A) !== null; });
-caught('no grace (a match first seen just after the close taken as begun in the break)', 'pv >= r.prevClose + SEASON_FINAL.GRACE_MS && t0 < r.start', 'pv >= r.prevClose && t0 < r.start',
+caught('no grace (a match first seen just after the close taken as begun in the break)', 'pv >= r.prevClose + SEASON_FINAL.GRACE_MS && (t0 < r.start', 'pv >= r.prevClose && (t0 < r.start',
   (mu) => { const r = play({ now: C1 + 40 * MIN, prev: C1 + 35 * MIN, script: mu.path }); return r.pts(A) === null; });
 caught('the run\'s own time in place of the end of the run before (a stall across the close strips the match)', 'SEEN_PV = (pulsePrevMin != null && seasonCloseNear(seasonNowMs())) ? pulsePrevMin * 60000 : null;', 'SEEN_PV = (pulsePrevMin != null && seasonCloseNear(seasonNowMs())) ? seasonNowMs() : null;',
   (mu) => { const r = play({ now: C1 + 90 * MIN, prev: C1 - 30 * MIN, script: mu.path }); return r.pts(A) === null; });

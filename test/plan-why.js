@@ -18,7 +18,8 @@ const T = (label, cond, detail) => { if (cond) ok(label); else bad(label + (deta
 const J = JSON.stringify;
 const load = (src) => { const w = {}; new Function('window', src)(w); return w.POINTS_PLAN; };
 const KNOWN = ['upset', 'mismatch', 'expected', 'upset_loss', 'solo_shield', 'trio_tax', 'teammate_left',
-  'couch_shield', 'couch_tax', 'catch_up'];   // O1093: catch_up = the skill catch-up raised the strong side's win (a part with deserved points; [6])   // O989: a couch pair at the table (the seven above are the labels of every case without a guest seat; a third,
+  'couch_shield', 'couch_tax', 'catch_up',
+  'rush', 'rush_held', 'team_drop', 'conv_cap', 'team_floor'];   // O1152: rush = the season's closing rush doubled the row, rush_held = the strong side at diamond and up kept its line of rush 1 (the rush cases at the end of the file; one of them a turned 2V2, which brings O1094's team_drop / conv_cap / team_floor into the golden cases)   // O1093: catch_up = the skill catch-up raised the strong side's win (a part with deserved points; [6])   // O989: a couch pair at the table (the seven above are the labels of every case without a guest seat; a third,
 //   'couch_mult', comes only with a rules-cfg multiplier under 1 -- no golden case runs one: test/guest-seat-settle.js [5] / [8])
 
 function checks(PP) {
