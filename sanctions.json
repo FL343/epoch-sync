@@ -1,1 +1,1 @@
-{"lastLogId":"afb465b7-44ba-4596-b75f-8eca022b8c1a","boards":{"ban_board":20762519},"evSeq":8}
+{"lastLogId":"24ca1b1e-67b0-42a6-9bb4-ec1e67ac2c30","boards":{"ban_board":20762519},"evSeq":10,"fresh":{"endless_classic_duo_banned":[21989555,29953658]},"events":[{"id":9,"t":29953658,"src":"sa","p":"5f691fff591d0da3","sev":3,"ctx":{"a":1,"x":0}},{"id":10,"t":29953658,"src":"sa","p":"5f691fff591d0da3","sev":3,"ctx":{"a":1,"x":0}}]}
