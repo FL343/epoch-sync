@@ -239,7 +239,7 @@ jobs:
           #   Q447 above -- 'one' (FU6 2026-12-11 15:00, the user's answer: "you decide"): a Q447 grace spends the come-back, a
           #   come-back does not spend the grace (no new fined leave); 'two': each spends the other. Literal lines: the recovery
           #   layers replay this step's env. test/team-drop.js [14] pins them (main channel only).
-          TEAM_BACK_CAP: '0'
+          TEAM_BACK_CAP: '1'
           TEAM_BACK_N: '2'
           TEAM_BACK_SHARE: 'one'
           # O778 (companion KNIFE_O778_LEAVER_EASE_PLAN; the user 2026-11-29 "push it, check it, then switch it on", and his nod
