@@ -39,6 +39,7 @@ jobs:
         run: |
           # same shape as every workflow here: fixture warnings must not become run annotations
           unset GITHUB_STEP_SUMMARY
+          export RULES_CFG_FILE="$RUNNER_TEMP/no-live-data/rules-cfg.json"   # never the live remote numbers (O1247; test/no-live-cfg.js [3])
           t="tests-$(date +%s%N)"; echo "::stop-commands::$t"
           for f in test/grants.js; do echo "== $f =="; node "$f" || exit 1; done
           echo "::$t::"

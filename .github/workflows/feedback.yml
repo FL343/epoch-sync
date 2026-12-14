@@ -36,6 +36,7 @@ jobs:
           # scraping that as run annotations + summary: ~20 fixture warnings per run drowned any real
           # production warning. Workflow commands resume after the loop; a failing test still fails.
           unset GITHUB_STEP_SUMMARY
+          export RULES_CFG_FILE="$RUNNER_TEMP/no-live-data/rules-cfg.json"   # never the live remote numbers (O1247; test/no-live-cfg.js [3])
           t="tests-$(date +%s%N)"; echo "::stop-commands::$t"
           for f in test/feedback-*.js; do echo "== $f =="; node "$f" || exit 1; done
           echo "::$t::"

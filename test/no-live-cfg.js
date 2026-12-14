@@ -11,9 +11,11 @@
 //       RULES_CFG_FILE somewhere of its own between the two (else it reads the live file again); the scan sees each way of
 //       taking it out x each way of loading validate.js, and passes the right shapes
 //   [3] static, on the workflows: a step that starts test files itself instead of through tools/run-tests.js (the nightly
-//       tools/time-bomb.js, the shadow's own checks) sets RULES_CFG_FILE to a file that does not exist; over 200 tests load
+//       tools/time-bomb.js, the shadow's own checks, the test steps of demo / feedback / grants / playtest / sanctions / seedcap:
+//       there a red test holds that job's run) sets RULES_CFG_FILE to a file that does not exist, in the step's env or, in those
+//       six, in the script (test/channel-workflows.js takes the first env of a job for the run step's); over 200 tests load
 //       validate.js in their own process, so the place to point it away is the one that starts them (2026-12-15: the first
-//       write of the numbers, 12-19, would have turned catch-up / points-plan-fixtures red every night)
+//       write of the numbers, 12-19, would have turned endless-settle / reissue-list red every night)
 //   [4] the files whose checks a moved number turns red when they are run directly (all of test/*.js run one by one, 2026-12-15, with
 //       the revision prepared for 12-19 and with every number moved) point RULES_CFG_FILE away themselves; each runs green here
 //       beside a live file with every number moved, and one without its line turns red
@@ -77,14 +79,23 @@ function liveCfgRead(src) {
 }
 
 // ---- [3] the workflows ----
-function directSteps(yml) {   // the steps that start test files without the runner -> [{ name, ok }]
+// the steps that start test files without the runner -> [{ name, ok }]. Told by what a step does not do, not by the shape of its loop: it
+//   names a test/...js and has a node that is not tools/run-tests.js (an earlier scan knew one way of writing the loop and missed six steps).
+function directSteps(yml) {
   const out = [];
   for (const step of yml.replace(/\r\n/g, '\n').split(/\n(?= {6}- )/).slice(1)) {
     const code = step.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
-    const tb = /node tools\/time-bomb\.js/.test(code) && !/ --runner /.test(code);
-    const direct = /\bnode (?:shadow\/)?test\//.test(code) || (/in (?:shadow\/)?test\/\*\.js/.test(code) && /\bnode "?\$/.test(code));
-    if (!tb && !direct) continue;
-    out.push({ name: (/name: (.*)/.exec(step) || [])[1] || '?', ok: /^ {10}RULES_CFG_FILE: \$\{\{ runner\.temp \}\}\/no-live-data\/rules-cfg\.json/m.test(code) });
+    const other = code.replace(/\bnode tools\/run-tests\.js\b/g, '');
+    const tb = /\btools\/time-bomb\.js\b/.test(code) && !/ --runner /.test(code);
+    const names = /\btest\/[^\s;|"')]*\.js\b/;
+    if (!tb && !(names.test(code) && /\bnode\b/.test(other))) continue;
+    // pointed away: in the step's own env (above its run:), or by an export at the top level of the script above the first line that
+    //   names a test file, and nothing in the script touches the variable again
+    const r = code.search(/^ {8}run:/m), head = code.slice(0, r < 0 ? 0 : r), script = code.slice(r < 0 ? 0 : r);
+    const inEnv = /^ {8}env:\n(?: {10}[^\n]*\n)*? {10}RULES_CFG_FILE: \$\{\{ runner\.temp \}\}\/no-live-data\/rules-cfg\.json/m.test(head);
+    const x = script.search(/^ {10}export RULES_CFG_FILE="\$RUNNER_TEMP\/no-live-data\/rules-cfg\.json"/m), n = script.search(names);
+    const times = (script.match(/\bRULES_CFG_FILE\b/g) || []).length;
+    out.push({ name: (/name: (.*)/.exec(step) || [])[1] || '?', ok: inEnv ? times === 0 : (x >= 0 && n > x && times === 1) });
   }
   return out;
 }
@@ -96,9 +107,22 @@ function directSteps(yml) {   // the steps that start test files without the run
   const audit = fs.readFileSync(path.join(WF, 'audit.yml'), 'utf8');
   const cut = audit.replace(/^ {10}RULES_CFG_FILE:.*\n/m, '');
   T('[3] mutation "the nightly time-bomb step without it" -> caught', cut !== audit && directSteps(cut).some((s) => !s.ok));
-  const step = (run) => '    steps:\n      - name: x\n        run: ' + run + '\n';
-  T('[3] the scan: node test/x.js and a loop over test/*.js are direct; the runner is not',
-    directSteps(step('node test/a.js')).length === 1 && directSteps(step('for f in test/*.js; do node "$f"; done')).length === 1 && directSteps(step('node tools/run-tests.js --jobs=4 test/*.js')).length === 0);
+  const cap = fs.readFileSync(path.join(WF, 'seedcap.yml'), 'utf8'), cut2 = cap.replace(/^ {10}export RULES_CFG_FILE=.*\n/m, '');
+  T('[3] mutation "the cap audit\'s test step without it" -> caught', cut2 !== cap && directSteps(cut2).some((s) => !s.ok));
+  const V = (lines, env) => { const s = directSteps('    steps:\n      - name: x\n' + (env || '') + '        run: |\n' + lines.map((l) => '          ' + l + '\n').join('')); return s.length ? (s[0].ok ? 'ok' : 'red') : 'not seen'; };
+  const EXP = 'export RULES_CFG_FILE="$RUNNER_TEMP/no-live-data/rules-cfg.json"', ENV = '        env:\n          A: b\n          RULES_CFG_FILE: ${{ runner.temp }}/no-live-data/rules-cfg.json\n', LOOP = 'for f in test/a-*.js test/b.js; do node "$f"; done';
+  const cases = [
+    ['a loop', [LOOP], 'red'], ['node test/a.js', ['node test/a.js'], 'red'], ['xargs', ['ls test/*.js | xargs -n1 node'], 'red'],
+    ['while read', ['ls test/a-*.js | while read f; do node "$f"; done'], 'red'], ['the names first, then a loop', ['files=$(ls test/a-*.js)', 'for f in $files; do node "$f"; done'], 'red'],
+    ['the runner and a loop of its own', ['node tools/run-tests.js test/*.js', LOOP], 'red'], ['the time-bomb tool', ['node tools/time-bomb.js --suites test'], 'red'],
+    ['the runner', ['node tools/run-tests.js --jobs=4 test/*.js'], 'not seen'], ['the runner, the names first', ['files=$(ls -S test/*.js)', 'node tools/run-tests.js $files'], 'not seen'],
+    ['export, then the loop', [EXP, LOOP], 'ok'], ['export, then node test/a.js', [EXP, 'node test/a.js'], 'ok'], ['the step env', [LOOP], 'ok', ENV],
+    ['the loop, then the export', [LOOP, EXP], 'red'], ['a loop before and one after the export', [LOOP, EXP, LOOP], 'red'], ['unset again', [EXP, 'unset RULES_CFG_FILE', LOOP], 'red'],
+    ['the step env, unset in the script', ['unset RULES_CFG_FILE', LOOP], 'red', ENV], ['an export inside an if', ['if [ -n "$X" ]; then', '  ' + EXP, 'fi', LOOP], 'red'],
+    ['the env line as text of the script', ['RULES_CFG_FILE: ${{ runner.temp }}/no-live-data/rules-cfg.json', LOOP], 'red'],
+  ];
+  const wrong = cases.filter(([, lines, want, env]) => V(lines, env) !== want).map(([n, lines, want, env]) => n + ': ' + V(lines, env) + ', expected ' + want);
+  T('[3] the scan, ' + cases.length + ' ways of writing a step (started directly / through the runner; pointed away before, after, not for good)', wrong.length === 0, wrong.join(' | '));
 }
 
 // ---- [4] the files that read the numbers, run directly ----
