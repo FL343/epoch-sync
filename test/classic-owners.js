@@ -128,7 +128,7 @@ function runCron(fx, stateObj, env, script) {
     const logPath = path.join(dir, 'post.log'); fs.writeFileSync(logPath, '');
     if (stateObj) fs.writeFileSync(path.join(dir, 'classic.json'), JSON.stringify(stateObj));
     const base = Object.assign({}, process.env);
-    for (const k of Object.keys(base)) if (/^(PT_MODE|STRICT_BOARDS|APPLY_MMR|DEMO_APPID|CLASSIC_APPID|SUPPORTER_DLC_APPID|RANKED_LB|LP_LB|XP_LB|LEDGER_SHARDS|GITHUB_STEP_SUMMARY|[A-Z0-9_]+_FILE)$/.test(k)) delete base[k];
+    for (const k of Object.keys(base)) if (/^(PT_MODE|STRICT_BOARDS|APPLY_MMR|DEMO_APPID|CLASSIC_APPID|SUPPORTER_DLC_APPID|RANKED_LB|LP_LB|XP_LB|LEDGER_SHARDS|GITHUB_STEP_SUMMARY|CLASSIC_CLEAR|[A-Z0-9_]+_FILE)$/.test(k)) delete base[k];
     const e = Object.assign(base, {
       STEAM_PUBLISHER_KEY: 'k', APPID: '1', LB_PREFIX: 'shard_', RANKED_LB: 'rating', LP_LB: 'points', XP_LB: 'progress', STATE_SALT: SALT, SEASON_NOW: '2026-10-01T00:00:00Z',
       STUB_FIXTURE: fxPath, STUB_LOG: logPath, CONCURRENCY: '1', STRICT_BOARDS: '0', LEDGER_SHARDS: '2', READ_RETRY_MS: '0',
@@ -167,7 +167,7 @@ function grantWrites(log) {
   return w;
 }
 {
-  const r = runCron(FX, ST0, { CLASSIC_APPID: '3777060' });
+  const r = runCron(FX, ST0, { CLASSIC_APPID: '3777060', CLASSIC_CLEAR: '1' });
   const w = grantWrites(r.log);
   const probes = r.log.filter(l => l.url && /CheckAppOwnership/.test(l.url));
   T('the run finished (exit 0)', r.code === 0, r.out.slice(-400));
@@ -180,6 +180,8 @@ function grantWrites(log) {
   const st = r.state ? JSON.parse(r.state) : {};
   T('state is pid keyed (no raw SteamID anywhere in classic.json)', !!r.state && !/7656119/.test(r.state) && st[pidReal(A)] && st[pidReal(A)].o === 1 && st[pidReal(B)].o === 0 && st[pidReal(C)].o === 1);
   T('summary line printed', /classic: owners \d+ \(probed 4, unknown 1\) bit \+2 -1/.test(r.out), (r.out.match(/classic:[^\n]*/) || [''])[0]);
+  const r0 = runCron(FX, ST0, { CLASSIC_APPID: '3777060' }), w0 = grantWrites(r0.log);
+  T('CLASSIC_CLEAR off (the default): B keeps his bit, nothing is sent for him, the owners still get theirs', !w0[B] && w0[A] && w0[A][3] === 1 && w0[D] && JSON.parse(r0.state)[pidReal(B)].o === 0 && /bit \+2 -0 kept 1$/m.test(r0.out), (r0.out.match(/classic: owners[^\n]*/) || [''])[0]);
   const r2 = runCron(FX, ST0, { CLASSIC_APPID: '3777060', PT_MODE: '1' });
   T('PT_MODE: the lane never asks Steam about the classic license', !r2.log.some(l => l.url && /CheckAppOwnership/.test(l.url)));
   const r3 = runCron(FX, ST0, {});

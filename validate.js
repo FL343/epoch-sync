@@ -16457,7 +16457,7 @@ async function main() {
         res.forEach((o, i) => { const v0 = o.status === 'fulfilled' ? o.value : null; if (v0 == null) nUnk++; classicOwners.applyProbe(st, pid(plan[i]), v0, nowMs); });
       }
       const gtId = byName(GRANT_LB) || await findOrCreateBoard(GRANT_LB, true);
-      let nSet = 0, nClear = 0, nOwn = 0, nFail = 0, nGone = 0, nHeld = 0, nQueued = 0;
+      let nSet = 0, nClear = 0, nOwn = 0, nFail = 0, nGone = 0, nHeld = 0, nQueued = 0, nKept = 0;
       const seen = new Set(ws);   // O1277: in a match still open this run: a marked one is tried once a day, not once a week
       if (gtId) {
         const gb = await readBoardAll(gtId, 'grant box (classic)');
@@ -16474,6 +16474,7 @@ async function main() {
           const merged = [grantMaskOf(sid, b0)[0] | 0, b0[1] | 0];   // O1152 H3 piece A: word 0 = the read | this run's writes | the floor
           const newMask = classicOwners.maskPlan(merged, !!e.o);
           if (!newMask) { if (e.q) delete e.q; continue; }
+          if (!e.o && !C.CLEAR_ON) { nKept++; continue; }   // CLASSIC_CLEAR off: nothing is taken back, and no write spent on it
           if (ownership.refusedWait(e, 'g', nowMs, seen.has(sid))) { nHeld++; continue; }   // O1277: before the budget, or the refused ones use it up
           if (budget <= 0) { nQueued++; continue; }
           budget--;
@@ -16489,7 +16490,7 @@ async function main() {
       }
       if (plan.length || nSet || nClear || nGone || nFail || nQueued) {
         console.log('classic: owners ' + nOwn + ' (probed ' + plan.length + ', unknown ' + nUnk + ') bit +' + nSet + ' -' + nClear + (nFail ? ' failed ' + nFail : '')
-          + (nGone ? ' gone ' + nGone : '') + (nHeld ? ' held ' + nHeld : '') + (nQueued ? ' queued ' + nQueued : '') + (APPLY_MMR ? '' : ' [dry-run]'));   // O1277: gone = refused with 27 this run, held = waiting on a mark, queued = past this run's budget
+          + (nGone ? ' gone ' + nGone : '') + (nHeld ? ' held ' + nHeld : '') + (nQueued ? ' queued ' + nQueued : '') + (nKept ? ' kept ' + nKept : '') + (APPLY_MMR ? '' : ' [dry-run]'));   // O1277: gone = refused with 27 this run, held = waiting on a mark, queued = past this run's budget, kept = no longer an owner, bit left (CLASSIC_CLEAR off)
         RUN.classic = nOwn + 'o/' + plan.length + 'p' + (nSet ? '/+' + nSet : '') + (nClear ? '/-' + nClear : '');
       }
       saveClassic(st);

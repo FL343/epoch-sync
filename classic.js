@@ -16,6 +16,9 @@
 // State (classic.json, HMAC pid keyed, never a raw id): { pid: { o: 0|1, c: lastCheckMin, n: consecutive definite "not owned",
 //   q: refused grant-box writes (O1277, ownership.js refusedWait; absent = none) } }
 // Appid comes from the environment (CLASSIC_APPID; workflow secret) -- no game ids in this public repo. 0 = lane off.
+// Taking the bit back is switched on by itself (CLASSIC_CLEAR=1; O1277, 2026-12-14): about 230 rows of players who no longer own the
+//   older game had piled up behind the refused writes, and the fix would have taken the bit from those that can be written as a side
+//   effect. Off: their rows are left alone and cost no write; the client locks the crate on its own live check all the same.
 const ownership = require('./ownership.js');
 
 const CLASSIC = Object.freeze({
@@ -26,6 +29,7 @@ const CLASSIC = Object.freeze({
   CLEAR_AFTER: 2,                       // definite "not owned" answers in a row before an owner loses the bit
   MAX_CHECKS_PER_RUN: 150,
   MAX_WRITES_PER_RUN: 200,
+  CLEAR_ON: String(process.env.CLASSIC_CLEAR || '') === '1',   // off (default) = the bit is only ever set
 });
 
 // CheckAppOwnership v4 answer -> 'own' | 'not' | null (unknown: no definite answer)

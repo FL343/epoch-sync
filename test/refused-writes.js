@@ -87,7 +87,7 @@ function run(st, refuse, sids, script) {
     const logPath = path.join(dir, 'post.log'); fs.writeFileSync(logPath, '');
     for (const k of Object.keys(st)) fs.writeFileSync(path.join(dir, k + '.json'), JSON.stringify(st[k]));
     const base = Object.assign({}, process.env);
-    for (const k of Object.keys(base)) if (/^(PT_MODE|STRICT_BOARDS|APPLY_MMR|DEMO_APPID|CLASSIC_APPID|SUPPORTER_DLC_APPID|RANKED_LB|LP_LB|XP_LB|LEDGER_SHARDS|GITHUB_STEP_SUMMARY|[A-Z0-9_]+_FILE)$/.test(k)) delete base[k];
+    for (const k of Object.keys(base)) if (/^(PT_MODE|STRICT_BOARDS|APPLY_MMR|DEMO_APPID|CLASSIC_APPID|SUPPORTER_DLC_APPID|RANKED_LB|LP_LB|XP_LB|LEDGER_SHARDS|GITHUB_STEP_SUMMARY|CLASSIC_CLEAR|[A-Z0-9_]+_FILE)$/.test(k)) delete base[k];
     const r = spawnSync(process.execPath, ['-r', path.join(dir, 'stub.js'), script || path.join(ROOT, 'validate.js')], { encoding: 'utf8', cwd: dir, timeout: 120000, maxBuffer: 1 << 26, env: Object.assign(base, {
       STEAM_PUBLISHER_KEY: 'k', APPID: '1', LB_PREFIX: 'shard_', RANKED_LB: 'rating', LP_LB: 'points', XP_LB: 'progress', STATE_SALT: SALT, SEASON_NOW: '2026-10-01T00:00:00Z',
       STUB_FIXTURE: path.join(dir, 'fx.json'), STUB_LOG: logPath, CONCURRENCY: '1', STRICT_BOARDS: '0', LEDGER_SHARDS: '2', READ_RETRY_MS: '0' }, st.classic ? { CLASSIC_APPID: '77' } : {}, st.supporters ? { SUPPORTER_DLC_APPID: '78' } : {}) });
@@ -165,7 +165,7 @@ console.log('=== refused-writes [4] mutations ===');
 console.log('=== refused-writes [5] an open match, the clear path, bought back ===');
 {
   const H = require('./lib/settle-stub.js');
-  for (const k of H.SCRUB.concat(['CLASSIC_APPID', 'SUPPORTER_DLC_APPID'])) delete process.env[k];
+  for (const k of H.SCRUB.concat(['CLASSIC_APPID', 'SUPPORTER_DLC_APPID', 'CLASSIC_CLEAR'])) delete process.env[k];
   process.env.STATE_SALT = SALT;
   const GR = 70, WALL = 71, pidH = pidReal;
   const gm = (w0, w1) => [0xCF | (1 << 8), 1000, w0 | 0, w1 | 0];
@@ -196,11 +196,12 @@ console.log('=== refused-writes [5] an open match, the clear path, bought back =
     const dead = []; for (let i = 0; i < N; i++) dead.push(H.SID(1000 + i)); const fresh = [H.SID(5001), H.SID(5002), H.SID(5003)], st = {};
     for (const x of dead) st[pidH(x)] = { o: 0, c: nowMin(), n: 24 }; for (const x of fresh) st[pidH(x)] = { o: 1, c: nowMin(), n: 0 };
     const b = H.shardBoards([], rest(dead.concat(fresh), dead.map((x) => ({ steamID: x, score: 2, details: gm(1 << 7, 1) }))));
-    const r1 = H.runCron(b, { CLASSIC_FILE: st }, { CLASSIC_APPID: '77', STUB_POST_RC: JSON.stringify({ grant_box: 27 }) }, script, 'refused'), s1 = sent(r1, GR);
-    const s2 = sent(H.runCron(b, { CLASSIC_FILE: r1.state.CLASSIC_FILE }, { CLASSIC_APPID: '77' }, script, 'refused'), GR);
+    const r1 = H.runCron(b, { CLASSIC_FILE: st }, { CLASSIC_APPID: '77', CLASSIC_CLEAR: '1', STUB_POST_RC: JSON.stringify({ grant_box: 27 }) }, script, 'refused'), s1 = sent(r1, GR);
+    const s2 = sent(H.runCron(b, { CLASSIC_FILE: r1.state.CLASSIC_FILE }, { CLASSIC_APPID: '77', CLASSIC_CLEAR: '1' }, script, 'refused'), GR);
     const back = JSON.parse(JSON.stringify(r1.state.CLASSIC_FILE)), k = pidH(s1[0]), had = !!back[k].q; back[k].o = 1; back[k].n = 0;
     const r3 = H.runCron(b, { CLASSIC_FILE: back }, { CLASSIC_APPID: '77' }, script, 'refused');
-    return { first: s1.length === CLASSIC.MAX_WRITES_PER_RUN && s1.every((x) => dead.includes(x)), second: s2.length === 8 && fresh.every((x) => s2.includes(x)), back: had && !sent(r3, GR).includes(s1[0]) && !r3.state.CLASSIC_FILE[k].q, n: s1.length + ' / ' + s2.length };
+    const off = H.runCron(b, { CLASSIC_FILE: st }, { CLASSIC_APPID: '77' }, script, 'refused');   // CLASSIC_CLEAR unset
+    return { off: sent(off, GR).join() === fresh.slice().sort().join() && / kept 205$/m.test(off.out), first: s1.length === CLASSIC.MAX_WRITES_PER_RUN && s1.every((x) => dead.includes(x)), second: s2.length === 8 && fresh.every((x) => s2.includes(x)), back: had && !sent(r3, GR).includes(s1[0]) && !r3.state.CLASSIC_FILE[k].q, n: s1.length + ' / ' + s2.length };
   };
   const c = classicSeen(), p = clearPath();
   T('the match is in the run', c.inRun);
@@ -209,6 +210,7 @@ console.log('=== refused-writes [5] an open match, the clear path, bought back =
   T('supporter: the same, the wall row and the bit', supporterSeen());
   T('clear writes: run 1 goes to accounts that lost the app', p.first, p.n);
   T('clear writes: run 2 reaches the new owners', p.second, p.n);
+  T('CLASSIC_CLEAR off: not one clear write is sent, the new owners are served in run 1', p.off);
   T('bought back with the bit still on the row: the mark goes, nothing is sent for him', p.back);
   const mut = (label, from, to, caught) => {
     const src = fs.readFileSync(path.join(ROOT, 'validate.js'), 'utf8');
@@ -222,6 +224,7 @@ console.log('=== refused-writes [5] an open match, the clear path, bought back =
   };
   mut('the classic lane knows nobody in a match', 'const seen = new Set(ws);', 'const seen = new Set();', (x) => !classicSeen(x).old);
   mut('the supporter lane knows nobody in a match', 'const seen = new Set((extraSids || []).map(String));', 'const seen = new Set();', (x) => !supporterSeen(x));
+  mut('the switch is not read', 'if (!e.o && !C.CLEAR_ON) { nKept++; continue; }', '', (x) => !clearPath(x).off);
   mut('a mark stays when there is nothing to write', 'if (!newMask) { if (e.q) delete e.q; continue; }', 'if (!newMask) continue;', (x) => !clearPath(x).back);
 }
 
