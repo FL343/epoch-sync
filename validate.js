@@ -10973,6 +10973,11 @@ function cupWeekBack(week, k) { return cupWeekId(cupWeekStart(week) - (k | 0) * 
 function cupNextWeek(week) { return cupWeekId(cupWeekStart(week) + CUP_WEEK_MS); }
 // edition number of a week (1 = FIRST_WEEK); 0 = before the cup existed
 function cupEdition(week) { const k = Math.round((cupWeekStart(week) - cupWeekStart(CUP.FIRST_WEEK)) / CUP_WEEK_MS) + 1; return k >= 1 ? k : 0; }
+// O1242 (2026-12-15): which runs a cup week takes. A weekly board is not split by season (the companion plan, section 1.2 j); the gate
+//   only keeps out a run of a season over before the week began (a run settled very late) or of one not in force yet (a clock ahead).
+//   So the week that holds a season turn takes both: the season in force now, and the one in force when the week began -- before, a run
+//   of the closed season that settled after the opening (12-31 12:00Z) was left out of its own week.
+function cupSeasonOk(season, seasonId, week) { return (season | 0) === (seasonId | 0) || (season | 0) === seasonAt(cupWeekStart(week)); }
 // O1242: the thresholds a week is settled with (and the carrier ships for this week): teams THR_TEAM from V2_FROM on, THR_TEAM_V1 before.
 //   V2_FROM needs no "week it really starts" like CARRY_FROM: it only decides how the job settles a week (threshold, 4th place, titles),
 //   a week is settled once and never again, so a week an older job settled past V2_FROM simply stays as it was settled (and the carrier
@@ -18450,7 +18455,7 @@ async function main() {
       const packed = packEndlessScore(f.endDepth, f.score);
       if (compBest[sid] == null || packed > compBest[sid]) { compBest[sid] = packed; changedComp[sid] = { s: packed, ts: f.score | 0, build: f.build >>> 0 }; console.log('  solo best ' + m + ': ' + plog(sid) + ' depth ' + f.endDepth + ' bank ' + f.score + ' -> board ' + packed); }
       if (compSeasonId && (f.seasonId | 0) === (seasonId | 0) && (compSeasonBest[sid] == null || packed > compSeasonBest[sid])) { compSeasonBest[sid] = packed; changedCompSeason[sid] = { s: packed, ts: f.score | 0, build: f.build >>> 0 }; console.log('  solo season best ' + m + ': ' + plog(sid) + ' depth ' + f.endDepth + ' -> board ' + packed); }
-      if ((f.seasonId | 0) === (seasonId | 0)) cupWeekPut(null, sid, packed, { s: packed, ts: f.score | 0, build: f.build >>> 0 });   // O180 this week's board (cup)
+      if (cupSeasonOk(f.seasonId, seasonId, cupWeekNow)) cupWeekPut(null, sid, packed, { s: packed, ts: f.score | 0, build: f.build >>> 0 });   // O180 this week's board (cup)
     }
     // O728 (O103 history): every settled competitive segment enters / raises its run (depth reached; its flags say final / save point)
     if (!PT_MODE) { ratingHistUpsert(soloState, p, 'solo', f.seasonId, ratingRunId(key), f.endDepth, nowMs, f.flags, f.runSeed, elpSegLv(v, f)); ratingTouched.add(sid); }
@@ -19043,7 +19048,7 @@ async function main() {
             const packed = packEndlessScore(f.endDepth, teamT);
             if (fam.best[sid] == null || packed > fam.best[sid]) { fam.best[sid] = packed; fam.changed[sid] = { s: packed, ts: teamT, build: f.build >>> 0, team: rosterSids }; console.log('  endless-comp best (' + fam.low + ') ' + c.m + ': ' + plog(sid) + ' depth ' + f.endDepth + ' team ' + teamT + ' -> board ' + packed); }
             if (fam.seasonId && (t.seasonId | 0) === (seasonId | 0) && (fam.seasonBest[sid] == null || packed > fam.seasonBest[sid])) { fam.seasonBest[sid] = packed; fam.seasonChanged[sid] = { s: packed, ts: teamT, build: f.build >>> 0, team: rosterSids }; console.log('  endless-comp season best (' + fam.low + ') ' + c.m + ': ' + plog(sid) + ' -> board ' + packed); }
-            if ((t.seasonId | 0) === (seasonId | 0)) cupWeekPut(fam, sid, packed, { s: packed, ts: teamT, build: f.build >>> 0, team: rosterSids });   // O180 this week's board (cup)
+            if (cupSeasonOk(t.seasonId, seasonId, cupWeekNow)) cupWeekPut(fam, sid, packed, { s: packed, ts: teamT, build: f.build >>> 0, team: rosterSids });   // O180 this week's board (cup)
           }
           // O103 rating history (client knife 5.1a): each writer's run in the family history (depth reached; a catch-up only for the writers behind)
           if (!PT_MODE) { ratingHistUpsert(soloState, pid(sid), fam.low, t.seasonId, ratingRunId(key), f.endDepth, nowMs, f.flags, g[0].d[4] | 0, { v7: !!((f.flags | 0) & attest.SEG_LINE), quit: false, v8: !!((f.flags | 0) & attest.SEG_V8) }); ratingTouched.add(sid); }
@@ -21455,7 +21460,7 @@ Object.assign(module.exports, { ELP_R_V8, ELP_V7_TABS, elpRunVer, elpCutVer, elp
   elpMemberLevelBefore8, elpTeamLevel8, elpLvChoose8, elpSettleRunLv8, elpLevelReplay8, soloMilestones, elpStartInputs8, elpSilverStarts8, elpSilverReads8, elpMemberSilver8, elpHighestOf, elpTeamSilverLines8, elpTeamSilverReads8 });   // O991 version 8 (test/endless-level8.js)
 Object.assign(module.exports, { CUP, CUP_FAMS, ENDLESS_CUP_LB, ENDLESS_CUP_HONOR_LB, cupWeekId, cupWeekStart, cupWeekBack, cupNextWeek, cupEdition, cupWeekBoardName, teamBlockSids,
   cupStandings, cupPodium, cupPodiumFor, cupVerdict, cupMarksOf, cupHonorEncode, cupHonorDecode, cupHonorPlan, cupHeldMasks, cupCarrierEncode, cupCarrierDecode, cupRevoke, pruneCup, cupId, cupScrub, cupPidVerdict,
-  ENDLESS_CUP_HALL_LB, CUP_DEL_LAG_MS, CUP_CARRY_RECHECK_MS, cupThrFor, cupEditionOfWeek, cupHallEncode, cupHallDecode, cupHallHash, cupHallAdd, cupHallDrop, cupHallRecalc, cupHallPlan, cupHallVerify, CUP_SHADOW_SUFFIX, CUP_HALL_CHECK_MS, CUP_HALL_RECHECK_MS, cupMergeRows, cupCarryNeed, cupChainStep, cupCatchUp, cupCarryFrom });   // O1242   // O180 Gold Rush Cup (client knife 5.1c-1; test/endless-cup.js)   // O103 endless competitive rating (client knife 5.1a; test/endless-rating.js)
+  ENDLESS_CUP_HALL_LB, cupSeasonOk, CUP_DEL_LAG_MS, CUP_CARRY_RECHECK_MS, cupThrFor, cupEditionOfWeek, cupHallEncode, cupHallDecode, cupHallHash, cupHallAdd, cupHallDrop, cupHallRecalc, cupHallPlan, cupHallVerify, CUP_SHADOW_SUFFIX, CUP_HALL_CHECK_MS, CUP_HALL_RECHECK_MS, cupMergeRows, cupCarryNeed, cupChainStep, cupCatchUp, cupCarryFrom });   // O1242   // O180 Gold Rush Cup (client knife 5.1c-1; test/endless-cup.js)   // O103 endless competitive rating (client knife 5.1a; test/endless-rating.js)
 Object.assign(module.exports, { BAN_LB, BAN_ACT_MM, banRowFull, fullBanSet, cupSkipBanned, elpLinesSkipBanned, CUP_BAN_WAIT_MS });   // cloud audit Q338 full bans kept off the cup podium / tier cuts / composite ladders (test/ban-skip.js; sanctions.js reads BAN_LB from here)
 Object.assign(module.exports, { lpWriteDetails, mhOfKey, groupSids, prunePendingWrites, PENDING_WRITES_FILE, RECEIPT_HOLD_MS });   // O480 points receipts + backlog (test/receipt-ring.js)
 Object.assign(module.exports, { lpReadStale, lpLastLive, LP_LAST_HOLD_MS });   // O481 the backlog's last write against a lagging read (test/stale-lp-read.js)

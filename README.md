@@ -377,6 +377,8 @@ absent, so a run is unaffected before it is provisioned.
   account's steamID; one of `cup.hallx[pid]` has three, `[edition, size, place]`. The job writes the chain memory
   every run: pause it before an edit by hand, or the edit is lost. A row on the shadow board
   `endless_cup_hall_banned` (an unban not finished) waits.
+  A week that holds a season turn takes the runs of both seasons (`cupSeasonOk`: the season in force now or when the
+  week began), so a run of the closed season that settles after the opening still counts in its week.
   An open chain's carried rows are laid over this week's board read (the week writes never go below them). A
   week board or carry source board that cannot be read no longer drops that run's weekly bests (O180 dropped
   them on a read failure): they wait in the Q319 backlog, and the next run with the boards read writes them

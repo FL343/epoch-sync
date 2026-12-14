@@ -36,6 +36,7 @@
 //   [9i] old and new side by side on a world with cup boards: the week before V2_FROM alike; every difference of week V2_FROM
 //       listed (duo 10 teams held, its 6 honor rows, the 4th places, the edition count, the record rows, the carrier threshold + tail)
 //   [9j] a carried best is never written lower by the week write: the carried rows laid over this week's board read (+ mutant)
+//   [9m] the week that holds a season turn takes the runs of both seasons, solo and team lane; every other week is as before (+ mutants)
 //   [9l] a lower weekly best that waited (the week board not read when it settled) never goes over this job's own higher write when the
 //       next quiet run reads a copy behind that write (+ mutant)
 //   [9k] the record board read back and checked: a missing row / title completed, an extra revoked title rewritten, an unknown
@@ -1092,6 +1093,79 @@ console.log('-- [9l] e2e: a waiting lower weekly best never goes over a higher o
     try { fs.writeFileSync(script, SRCL.replace(a, () => 'const l = null; if (l) {')); const m = behind(script); T('[9l] mutant (the quiet retry ignores what this job landed: the lower one goes over it) is caught', wrote(m) === both(LO), wrote(m)); }
     finally { try { fs.unlinkSync(script); } catch (e) {} }
   }
+}
+
+// ---- [9m] the week that holds a season turn (12-31 12:00Z, in week 202653) takes the runs of both seasons (coordinator 2026-12-15) ----
+console.log('-- [9m] a season turn inside a cup week: both seasons count in it, every other week as before --');
+{
+  const attest = require(path.join(__dirname, '..', 'attest.js')), crypto = require('crypto');
+  const W52 = 202652, W53 = 202653, W01 = v.cupNextWeek(W53), OPEN = Date.parse('2026-12-31T12:00:00Z');
+  // the rule by itself, hour by hour: before the opening it is the old gate word for word; in the rest of that week the closed season too
+  const old = (s, id) => (s | 0) === (id | 0), diff = [];
+  for (let t = Date.parse('2026-10-19T00:00:00Z'); t < Date.parse('2027-01-18T00:00:00Z'); t += 3600000) { const id = v.seasonAt(t), wk = v.cupWeekId(t); for (const s of [0, 1, 2, 3]) if (v.cupSeasonOk && v.cupSeasonOk(s, id, wk) !== old(s, id)) diff.push([t, s]); }
+  T('[9m] hour by hour 2026-10-19 .. 2027-01-18: the same answer as the old gate except season 0 from the opening to the end of week 202653', diff.length === (v.cupWeekStart(W01) - OPEN) / 3600000 && diff.every(([t, s]) => s === 0 && t >= OPEN && t < v.cupWeekStart(W01)), diff.length + ' differences, first ' + (diff[0] ? new Date(diff[0][0]).toISOString() + ' season ' + diff[0][1] : '-'));
+  // a checkout with a key of our own in its table, for the guard-signed solo segments
+  const KEY_ID = 2099111801, PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
+  const PRIV_K = crypto.createPrivateKey({ key: Buffer.concat([PKCS8, Buffer.from('5c'.repeat(32), 'hex')]), format: 'der', type: 'pkcs8' });
+  const PUB = crypto.createPublicKey(PRIV_K).export({ type: 'spki', format: 'der' }).slice(-32).toString('hex');
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'cup-turn-'));
+  try {
+    require('./root-listing.js').copyRootTree(path.join(__dirname, '..'), tree, ['.git', 'test', 'node_modules']);
+    const kf = path.join(tree, 'attest-keys.json'), kj = JSON.parse(fs.readFileSync(kf, 'utf8'));
+    kj.keys[String(KEY_ID)] = { pubs: [PUB], sealed: true, at: '2026-10-01T00:00:00.000Z' }; fs.writeFileSync(kf, JSON.stringify(kj));
+    const A = SID(91), B = SID(92), ros = [A, B], O = SID(93);
+    const rec7 = (hash, seat, ed, season) => { const d = [0xB1, 3, 7, hash | 0, 31, seat, 0, 0, 2, 900, 400, 300, 0]; for (const s of ros) d.push(...S.sidPair(s)); d.push(0, ed | 0, 0, 0, season | 0, attest.SEG_COMP); return d; };
+    const start7 = (hash, seat) => { const d = [0xB2, 1, 7, hash | 0, 31, seat, 0, 0, 2, 0, 0, 0, 0]; for (const s of ros) d.push(...S.sidPair(s)); return d; };
+    const team = (season) => ros.map((sid, i) => ({ sid, d: start7(0x6101, i) })).concat(ros.map((sid, i) => ({ sid, d: rec7(0x6101, i, 5, season) })));
+    const solo = (season) => {   // guard-signed solo segment, competitive, depth 0 -> 4 (layout of test/casual-resume-late.js soloRec)
+      const h = attest.hash32('cup-turn-solo'), p = S.sidPair(O);
+      const b = [0xB1, 3, 7, h, 32, 0, 1, 0, 1, 900, 1000, 0, p[0], p[1], 0, 4, 0, 0, season | 0, attest.SEG_FINAL, KEY_ID, 5, 0, 0, 0, 0, 0, 0, 0, 0];
+      const sig = crypto.sign(null, attest.toBytes(b), PRIV_K), d = b.slice(); for (let i = 0; i < 16; i++) d.push(sig.readInt32LE(i * 4));
+      return [{ sid: O, d: [0xB2, 1, 7, h, 32, 0, 0, 0, 1, 0, 0, 0, p[0], p[1]] }, { sid: O, d }];
+    };
+    const wkId = { [W52]: 3052, [W53]: 3053, [W01]: 3101 };
+    const world = (recs, lane) => S.shardBoards(recs, [
+      { id: 5, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] }, { id: 7, name: 'points', entries: [] },
+      { id: BOARD.cp, name: 'cp_bank', entries: [A, B, O].map((s) => ({ steamID: s, score: 1000 })) }, { id: 9, name: 'trust_tier', entries: [] }, { id: 10, name: 'report_box', entries: [] },
+      { id: 15, name: 'endless_board', entries: [] }, { id: 11, name: 'endless_board_trio', entries: [] }, { id: 12, name: 'endless_board_quad', entries: [] },
+      { id: BOARD.compSolo, name: 'endless_comp_solo', entries: [] }, { id: BOARD.compDuo, name: 'endless_comp_duo', entries: [] }, { id: BOARD.compTrio, name: 'endless_comp_trio', entries: [] }, { id: BOARD.compQuad, name: 'endless_comp_quad', entries: [] },
+      { id: BOARD.vgate, name: 'version_gate', entries: [{ steamID: CARRIER, score: 2026100101 }] },
+      { id: BOARD.cup, name: 'endless_cup', entries: [] }, { id: BOARD.honor, name: 'endless_cup_honor', entries: [] }, { id: BOARD.hall, name: 'endless_cup_hall', entries: [] },
+    ].concat([W52, W53, W01].map((w) => ({ id: wkId[w], name: 'endless_comp_' + lane + '_w' + w, entries: [] }))));
+    const adv = (state, ms) => { const f = S.advance(state, ms), so = f.SOLO_FILE; if (so && so.wait) for (const k of Object.keys(so.wait)) if (so.wait[k] && so.wait[k].t0) so.wait[k].t0 -= ms; return f; };
+    const play = (lane, now, season, env, script) => {   // -> { life: settled into the lifetime board, weeks: the week boards written }
+      const w = v.cupWeekId(Date.parse(now)), pc = lane === 'solo' ? 1 : 2, e = Object.assign({ SEASON_NOW: now }, env || {}), run = script || path.join(tree, 'validate.js');
+      const cup = { s: wkAdd(w, -1), cf: W52, ed: 6, w: { [wkAdd(w, -1)]: { n: [0, 0, 0, 0], h: [0, 0, 0, 0], pod: {}, p4: {}, ed: 0 } }, wb: { [w]: { [pc]: wkId[w] } } };
+      const bds = world(lane === 'solo' ? solo(season) : team(season), lane), r1 = S.runCron(bds, { SOLO_FILE: { runs: {}, wait: {}, ms: {}, held: {}, hist: {}, cup } }, e, run, 'cup-turn');
+      const r2 = S.runCron(bds, adv(r1.state, 10 * 60000), e, run, 'cup-turn');
+      PRIV.push(['[9m] ' + lane + ' ' + now + ' season ' + season, r2]);
+      const n = (id) => S.setPosts(r1, id).length + S.setPosts(r2, id).length, want = lane === 'solo' ? 1 : 2;
+      return { code: r1.code || r2.code, life: n(lane === 'solo' ? BOARD.compSolo : BOARD.compDuo) === want, weeks: [W52, W53, W01].filter((x) => n(wkId[x]) === want).join(), out: r2.out };
+    };
+    const CASES = [   // label, now, the run's season, env, the week it has to land in ('' = none)
+      ['a closed-season run settled after the opening (12-31 13:00Z)', '2026-12-31T13:00:00Z', 0, null, String(W53)],
+      ['a closed-season run settled two days on (01-02 13:00Z)', '2027-01-02T13:00:00Z', 0, null, String(W53)],
+      ['a new-season run in that week', '2026-12-31T13:00:00Z', 1, null, String(W53)],
+      ['a closed-season run in the break (12-31 10:00Z)', '2026-12-31T10:00:00Z', 0, null, String(W53)],
+      ['a closed-season run while the opening is held', '2026-12-31T13:00:00Z', 0, { SEASON_OPEN_HOLD: '1' }, String(W53)],
+      ['a closed-season run that settles only the week after (01-05)', '2027-01-05T13:00:00Z', 0, null, ''],
+      ['a new-season run the week after', '2027-01-05T13:00:00Z', 1, null, String(W01)],
+      ['a week without a turn (12-23)', '2026-12-23T12:00:00Z', 0, null, String(W52)],
+      ['a run stamped with the season not in force yet (12-23, a clock ahead)', '2026-12-23T12:00:00Z', 1, null, ''],
+    ];
+    for (const lane of ['duo', 'solo']) for (const [label, now, season, env, want] of CASES) {
+      const r = play(lane, now, season, env);
+      T('[9m] ' + lane + ': ' + label + ' -> ' + (want ? 'week ' + want : 'no week board') + ', the lifetime board as ever', r.code === 0 && r.life && r.weeks === want, 'life ' + r.life + ' weeks ' + (r.weeks || '-') + ' | ' + r.out.split('\n').filter((l) => /solo |endless-comp|reject|weekly/.test(l)).join(' | ').slice(0, 400));
+    }
+    const SRCM = fs.readFileSync(path.join(tree, 'validate.js'), 'utf8');
+    for (const [lane, a, b] of [['solo', 'if (cupSeasonOk(f.seasonId, seasonId, cupWeekNow)) cupWeekPut(null,', 'if ((f.seasonId | 0) === (seasonId | 0)) cupWeekPut(null,'], ['duo', 'if (cupSeasonOk(t.seasonId, seasonId, cupWeekNow)) cupWeekPut(fam,', 'if ((t.seasonId | 0) === (seasonId | 0)) cupWeekPut(fam,'],
+      ['duo', '(season | 0) === seasonAt(cupWeekStart(week)); }', '(season | 0) === (seasonId | 0) - 1; }']]) {
+      if (SRCM.split(a).length !== 2) { bad('[9m] mutant: anchor not found exactly once: ' + a.slice(0, 60)); continue; }
+      const script = path.join(tree, '.mutant-cup-turn.js'); fs.writeFileSync(script, SRCM.replace(a, () => b));
+      const late = /- 1; \}$/.test(b), r = play(lane, late ? '2027-01-05T13:00:00Z' : '2026-12-31T13:00:00Z', 0, null, script);
+      T('[9m] mutant (' + (late ? 'the season before always counts: a run lands in the week after its own' : lane + ' lane: the season in force now only, as before') + ') is caught', r.life && r.weeks === (late ? String(W01) : ''), 'weeks ' + (r.weeks || '-'));
+    }
+  } finally { try { fs.rmSync(tree, { recursive: true, force: true }); } catch (e) {} }
 }
 
 // ---- [10] Q392 + source pins ----
