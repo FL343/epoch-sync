@@ -97,8 +97,8 @@ let RUSH_RUN = 1, RUSH_FROM = null;   // RUSH_FROM: the window's first instant (
 //   clock -- one rules-cfg write turns it on for good). The catch-up never enters the pick of the readings (elpSettleRunLv8).
 let CATCH_ON = false;
 // the version gate of the season package (the first build that shows the rush; main() settles nothing doubled while the gate is under
-//   it). Set to the package's build number in the change that ships with it (12-17 window); RUSH_MIN_GATE in the environment: tests.
-const RUSH_MIN_GATE = Number(process.env.RUSH_MIN_GATE || 2026121701);
+//   it). The season package's build number; RUSH_MIN_GATE in the environment: tests.
+const RUSH_MIN_GATE = Number(process.env.RUSH_MIN_GATE || 2026121301);
 // the first instant of the rush window of the season in force at nowMs (null: no close scheduled)
 // O1197 R-A: no catch-up for a run whose last segment came at t: in the closing window of the season in force at t (RUSH_DAYS before its
 //   close), or in the break after the close (the season clock's table; RUSH_X plays no part: the window is the clock's)
