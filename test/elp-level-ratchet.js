@@ -14,6 +14,9 @@
 //       judged a miss, over every outcome of four runs
 //   [5] a placement run still carries the lowest step of all kept
 //   [6] mutations: the carry of before / the miss side / the set dropped turn them red
+//   [7] (O1300, 2026-12-15) the order of the three choices where the row's own reading is ruled out: another state that ends exactly
+//       at the depth before a deeper one's lower miss; his own state on another team line before another lower state of his; the own
+//       reading first even where another one ends exactly at the depth
 // ============================================================
 const path = require('path'), fs = require('fs'), os = require('os');
 for (const k of ['ELP_PUB_VER', 'ELP_CUTOVER_MS', 'ELP_DEV_VER', 'ELP_IDLE_MS', 'PT_MODE', 'SEASON_NOW', 'COUCH_DUO']) delete process.env[k];
@@ -114,6 +117,24 @@ function sPlacing(m) {
   return ch.carry.after.L === Math.min(...steps) && steps[0] !== steps[1] ? [] : ['a placement run carried ' + ch.carry.after.L + ' of ' + J(steps)];
 }
 
+function sRanks(m) {
+  const e = [], seed = SEEDS.find((x) => PP.targetOffset(x) === 0), Tg = (L) => PP.elpTargetOfL8(L, seed), val = () => ({ score: 0 });
+  const up = (x, d) => PP.elpLevelStep8(x, { pass: true, depth: d, T: d, quit: false, placing: -1 }).L, dn = (x, d) => PP.elpLevelStep8(x, { pass: false, depth: d, T: 99, quit: false, placing: -1 }).L;
+  const carry = (reads, d) => m.elpLvChoose8(reads, d, seed, false, -1, false, val).carry.after.L;
+  { const ROW = S(3000, 3000, 3, 1, 1), d = Tg(LOW.L), got = carry([ROW, LOW, HIGH].map((x) => ({ x, L: x.L })), d);
+    if (!(dn(HIGH, d) < up(LOW, d))) e.push('another state at the depth: the case does not tell the rules apart');
+    if (got !== up(LOW, d)) e.push('another state at the depth: carried ' + got + ', want ' + up(LOW, d)); }
+  { const OWN = S(3600, 3600, 3, 1, 1), OTH = S(3200, 3200, 6, 1, 1), d = Tg(3600), reads = [];
+    for (const x of [OWN, OTH]) for (const ln of [30, 36, 42]) reads.push({ x, L: ln * 100 });
+    const got = carry(reads, d);
+    if (!(up(OTH, d) < up(OWN, d))) e.push('his own state on another line: the case does not tell the rules apart');
+    if (got !== up(OWN, d)) e.push('his own state on another line: carried ' + got + ', want ' + up(OWN, d)); }
+  { const ROW = S(4668, 4570, 2, 1, 1), d = Tg(LOW.L), got = carry([ROW, LOW].map((x) => ({ x, L: x.L })), d);
+    if (!(d < Tg(ROW.L) && dn(ROW, d) !== up(LOW, d))) e.push('the own reading first: the case does not tell the rules apart');
+    if (got !== dn(ROW, d)) e.push('the own reading first: carried ' + got + ', want ' + dn(ROW, d)); }
+  return e;
+}
+
 console.log('-- O1298 the level carried after a line-end --');
 const run = (label, fn) => { let e; try { e = fn(v); } catch (err) { e = ['threw: ' + String(err && err.stack || err).slice(0, 300)]; } T(label, !e.length, e.length + ': ' + e.slice(0, 3).join(' | ')); };
 run('[1] every passed run raises the level his row shows, judged on the target he saw; the set closes', sReport);
@@ -122,6 +143,7 @@ run('[3] a miss lowers the level: the step of the level his row showed is carrie
 run('[4] a client on its own chain (no row read between four runs): no line-end judged a miss', sNoRow);
 
 run('[5] a placement run carries the lowest step of all kept, as before', sPlacing);
+run('[7] the order: the own reading, then one that ends at the depth (his own state first), then the lowest', sRanks);
 
 function mutantOf(good, badS) {
   if (SRC.split(good).length !== 2) throw new Error('mutation anchor missing: ' + good.slice(0, 80));
@@ -135,6 +157,10 @@ for (const [label, good, badS, fn] of [
   ['the carry of before, a team', PICK, 'if (!carry8 || after8.L < carry8.after.L)', sTeam],
   ['the highest step is carried (a miss too)', PICK, 'if (!carry8 || after8.L > carry8.after.L)', sMiss],
   ['the rule reaches the placement runs', 'const rank = placing >= 0 ? 0 : a.rd', 'const rank = a.rd', sPlacing],
+  ['another state that ends at the depth has no rank', "const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 3 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 2 : 1;", "const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 3 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 2 : 0;", sRanks],
+  ['his own state on another line has no rank of its own', "const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 3 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 2 : 1;", "const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 3 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 1 : 1;", sRanks],
+  ['another state before his own', "const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 3 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 2 : 1;", "const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 3 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 1 : 2;", sRanks],
+  ['a reading that ends at the depth before the own one', "const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 3 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 2 : 1;", "const rank = placing >= 0 ? 0 : a.rd === reads[0] ? 0.5 : a.t !== depth ? 0 : a.rd.x === reads[0].x ? 2 : 1;", sRanks],
   ['only the carried reading goes on (no set)', 'const set8 = elpLvSetOf(after, ch.outs);', 'const set8 = [after];', sNoRow],
 ]) {
   let red = false, why = '';

@@ -132,7 +132,7 @@ function sIntake(m) {
     if (m.sanityFlags(g({ start: 0, end: 5, flags: COMP | LINE | V8B | 512 })).indexOf('flags') < 0) e.push(pc + ' seats: an unknown bit passed');
   }
   // the team intake reads the bit into lv.v8 (the line that calls ratingHistUpsert for a team writer)
-  if (!/\{ v7: !!\(\(f\.flags \| 0\) & attest\.SEG_LINE\), quit: false, v8: !!\(\(f\.flags \| 0\) & attest\.SEG_V8\) \}/.test(m.__SRC || SRC)) e.push('the team intake does not pass SEG_V8 as lv.v8');
+  if (!/\{ v7: !!\(\(f\.flags \| 0\) & attest\.SEG_LINE\), quit: false, v8: !!\(\(f\.flags \| 0\) & attest\.SEG_V8\), end: le\.end \}/.test(m.__SRC || SRC)) e.push('the team intake does not pass SEG_V8 as lv.v8');
   return e;
 }
 
@@ -618,7 +618,7 @@ const MUTS = [
   ['a later segment drops the version 8 bit', [['| ((r[7] | 0) & (ELP_R_V7 | ELP_R_V8 | ELP_R_QUIT)) |', '| ((r[7] | 0) & (ELP_R_V7 | ELP_R_QUIT)) |']], [], sIntake],
   ['T10: the team sanity drops SEG_V8 from the accepted bits', [['| attest.SEG_CLASSIC | attest.SEG_LINE | attest.SEG_V8)) !== 0', '| attest.SEG_CLASSIC | attest.SEG_LINE)) !== 0']], [], sIntake],
   ['T10: SEG_V8 accepted without SEG_LINE', [[' || ((fl & attest.SEG_V8) && !(fl & attest.SEG_LINE))) out.push(\'flags\');', ') out.push(\'flags\');']], [], sIntake],
-  ['T10: the team intake drops the version 8 bit (its runs would settle as version 7)', [['quit: false, v8: !!((f.flags | 0) & attest.SEG_V8) });', 'quit: false });']], [], sIntake],
+  ['T10: the team intake drops the version 8 bit (its runs would settle as version 7)', [['quit: false, v8: !!((f.flags | 0) & attest.SEG_V8), end: le.end });', 'quit: false });']], [], sIntake],
   ['the first version 8 run starts from the version 7 level as it is (no conversion)', [], [['const L = Math.max(FL, Math.min(cap, elpConvert(x7.L, lines7, lines8))), Lm = Math.max(FL, Math.min(cap, elpConvert(x7.Lm, lines7, lines8)));', 'const L = Math.max(FL, Math.min(cap, x7.L)), Lm = Math.max(FL, Math.min(cap, x7.Lm));']], sFirst],
   ['the conversion without the cap', [], [['const cap = ds.length ? elpConvert(', 'const cap = false ? elpConvert(']], sCap],
   ['the first version 8 run reads the silver line (the version 7 level ignored)', [['  if (!v7s.length) return elpSilverStarts8(st, fam, s, h, rid, at, nowMs);', '  if (true) return elpSilverStarts8(st, fam, s, h, rid, at, nowMs);']], [], sFirst],
