@@ -314,7 +314,11 @@ jobs:
           #   SEASON_OPEN_HOLD: unset = the season opens by the table; '1' = the job stays in the closed season's break past the
           #   scheduled opening (seasonOpenHoldFor; a season already opened is never held; the duty list's evening of the turn)
           SEASON_OPEN_HOLD: ${{ secrets.SEASON_OPEN_HOLD }}
-        run: node validate.js
+        # exec: over the step's or the job's limit the runner signals the step's shell only (INT, 7.5 s, TERM, 2.5 s, KILL). Without
+        # exec node lived on beside persist (12-13: still there at the end of 5 of 8 cut jobs). With it node gets the INT, and
+        # validate.js ends on it once the group of state files under way is saved: the two go together, neither alone is enough.
+        # Keep it on this one line: a tool of the companion repository finds the step by it (with or without exec), no block (run: |).
+        run: exec node validate.js
       - name: persist
         id: persist
         # R1-B2-03: also after a FAILED run. validate.js writes some boards long before its normal state save

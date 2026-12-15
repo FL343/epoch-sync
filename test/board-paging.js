@@ -69,9 +69,10 @@ async function nearCases(M, tag) {
   if (!lines.some((l) => / hit PAGE_CAP=/.test(l)) || r.complete) errs.push('the cut read lost its cap line / complete=false');
   return errs;
 }
-// the run step's env sets PAGE_CAP: '20' (the step between its "- name:" line and its "run: node <script>" line)
+// the run step's env sets PAGE_CAP: '20' (the step between its "- name:" line and its "run:" line: "exec node validate.js" for the
+//   main workflow's settle step, "node <script>" for the others)
 function pinPageCap(W, name, script) {
-  const a = W.indexOf('      - name: ' + (name || 'run') + '\n'), b = W.indexOf('        run: node ' + (script || 'validate.js'), a);
+  const a = W.indexOf('      - name: ' + (name || 'run') + '\n'), b = W.indexOf('        run: ' + (script ? 'node ' + script : 'exec node validate.js'), a);
   return a >= 0 && b > a && /\n {10}PAGE_CAP: '20'\n/.test(W.slice(a, b));
 }
 // validate.js with the given [good, bad] text swaps, loaded from a temp copy that requires this repo's modules

@@ -601,6 +601,14 @@ T('[7] a second pass finds nothing (idempotent)', F7.twice);
   const env = R.workflowEnv(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'validate.yml'), 'utf8'));
   T('[9] the reconcile step\'s literal env (seedcap enforce, couch merge, trust file)', env.SEEDCAP_ENFORCE === '1' && env.COUCH_DUO === 'merge' && env.TRUST_FILE === 'trust.json' && env.STRICT_BOARDS === '1', JSON.stringify(env));
   T('[9] no secret in it', !('STEAM_PUBLISHER_KEY' in env) && !('STATE_SALT' in env) && !('APPID' in env) && Object.values(env).every((x) => !/\$\{\{/.test(x)));
+  const thrown = (y, M) => { try { (M || R).workflowEnv(y); return ''; } catch (e) { return e.message; } };
+  T('[9] switches that are not found are an error, not "none" (a dry run by other rules looks fine)', /no step named run/.test(thrown('jobs:\n')) && /no env block/.test(thrown('      - name: run\n        run: node validate.js\n      - name: persist\n        env:\n          X: 1\n')) && /no literal/.test(thrown('      - name: run\n        env:\n          K: ${{ secrets.K }}\n        run: x\n')));
+  T('[9] read by the step\'s name, whatever it runs; the next step\'s env is not taken', JSON.stringify(R.workflowEnv("      - name: run\n        env:\n          A: '1'   # why\n        run: exec node validate.js\n      - name: persist\n        env:\n          B: '2'\n")) === '{"A":"1"}');
+  {   // mutation: the silent "no switches" put back
+    const f = path.join(ROOT, 'tools', 'resettle-once.js'), s = fs.readFileSync(f, 'utf8'), cut = "  if (si < 0) none('no step named run');\n", Module = require('module');
+    const m = new Module(f, module); m.filename = f; m.paths = Module._nodeModulePaths(path.dirname(f)); m._compile(s.replace(cut, '  if (si < 0) return {};\n'), f);
+    T('[9] mutation: a step not found gives no switches again -> seen', s.split(cut).length === 2 && thrown('jobs:\n', m.exports) === '');
+  }
   T('[9] codeReady: this tree has the hook and Q417 (o920)', R.codeReady(ROOT, 'o920').ok && R.codeReady(ROOT, 'o920').hook);
   const t = fs.mkdtempSync(path.join(TMP, 'ready-'));
   fs.writeFileSync(path.join(t, 'validate.js'), SRC.replace('function loadResettleFree(', 'function loadResettleFreeX('));

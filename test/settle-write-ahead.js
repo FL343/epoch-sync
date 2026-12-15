@@ -23,6 +23,13 @@
 //   [8] mutants: no checkpoint before the writes / no request time limit / no fuse check where the backlog is folded into the
 //       settle's writes -> red
 //   [9] wiring pins
+//   [10] (O1247) cut at a time limit: the SIGINT the runner sends first (the settle step runs `exec node`, so it reaches node) arrives
+//       between two state files, before each save of the settle run in turn -> the group of saves under way is finished, the run
+//       ends 130, and once the runs go on every row is as in the reference. Without the handler node dies on the spot: between
+//       the backlog and the processed list the next run settles the whole batch on top of the values laid ahead. Node runs a
+//       handler only when the event loop turns, so a group of saves is one block only while nothing in it is awaited: pinned.
+//       For whoever adds a place to cut: a stub whose fetch answers at once never lets the loop turn, the handler then waits for
+//       the end of the run, and the cut looks harmless without having happened. Hence the turn per request under `int` below
 // State isolation is structural (every *_FILE var scanned and redirected, cwd = temp dir), like test/settle-write-owed.js.
 const { spawnSync } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
@@ -54,16 +61,25 @@ const KEPT = { [XP]: 'progress', [RATING]: 'rating', [POINTS]: 'points', [CP]: '
 const EN = 15, OV_CAS = 31;
 // STUB_INJECT, this run only: { cut: n } -- the run is killed right before its n-th board write (Steam never sees it); { die: n } --
 //   killed right after it (Steam kept it); { hang: n } -- the n-th board write never answers (until the job gives up on it);
-//   { fail: [sid, ...] } -- every board write of those players answers 503 (Steam keeps none)
+//   { fail: [sid, ...] } -- every board write of those players answers 503 (Steam keeps none);
+//   { int: n } -- SIGINT right before its n-th state file is renamed into place (every request then lets the loop turn, as a real one);
+//   { signals: 1 } -- nothing is cut; every signal anything in the process starts to listen for is logged, whoever asks and however
 const STUB = [
   "const fs = require('fs');",
   "const FX = JSON.parse(fs.readFileSync(process.env.STUB_FIXTURE, 'utf8'));",
   "const INJ = JSON.parse(process.env.STUB_INJECT || '{}');",
   'const byId = {}; for (const b of FX.boards) byId[String(b.id)] = b;',
   'let nW = 0, nextId = 90000;',
+  // (a POSIX signal with no handler ends the process inside the call; the wait is for the kernel. Windows has no such signal: with a
+  //   handler it is run when the loop turns, as node does it, without one the process ends at once)
+  "const interrupt = () => { const h = process.listenerCount('SIGINT') > 0; if (process.platform !== 'win32') { process.kill(process.pid, 'SIGINT'); if (!h) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000); } else if (h) setImmediate(() => process.emit('SIGINT', 'SIGINT')); else process.exit(7); };",
+  "let nS = 0; const rename0 = fs.renameSync;",
+  "if (INJ.int) fs.renameSync = (a, b) => { nS++; if (nS === INJ.int) { log({ url: 'interrupt', body: String(b).replace(/^.*[^a-z_.]/, '') }); interrupt(); } return rename0(a, b); };",
   'const resp = (o, st) => { const t = JSON.stringify(o); return { ok: (st || 200) < 400, status: st || 200, text: async () => t }; };',
   "const log = (o) => fs.appendFileSync(process.env.STUB_LOG, JSON.stringify(o) + '\\n');",
+  "if (INJ.signals) process.on('newListener', (e) => { if (/^SIG/.test(String(e))) log({ url: 'listens', body: String(e) }); });",
   'global.fetch = async (url, init) => {',
+  '  if (INJ.int) await new Promise((r) => setImmediate(r));',
   '  const u = String(url);',
   "  if (init && init.method === 'POST') {",
   "    const body = String(init.body || '');",
@@ -126,7 +142,7 @@ function runCron(script, boards, files, inject, envExtra, timeoutMs) {
     const state = {};
     for (const k of FILE_VARS) { try { state[k] = JSON.parse(fs.readFileSync(stateEnv[k], 'utf8')); } catch (err) {} }
     if (state.PENDING_WRITES_FILE) { const V807 = require(path.join(__dirname, '..', 'validate.js')); state.PENDING_WRITES_FILE = V807.pwMapNames(state.PENDING_WRITES_FILE, V807.pwOpenName, e.STATE_SALT); }   // O807: board names are sealed on disk
-    return { code: r.status, timedOut: !!(r.error && r.error.code === 'ETIMEDOUT'), out: (r.stdout || '') + (r.stderr || ''), posts, state };
+    return { code: r.signal === 'SIGINT' || r.status === 130 ? 7 : r.status, how: r.signal || r.status, timedOut: !!(r.error && r.error.code === 'ETIMEDOUT'), out: (r.stdout || '') + (r.stderr || ''), posts, state };
   } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) {} }
 }
 // carry a run's state into the next run as if `ms` of wall time had passed (stored instants move back)
@@ -197,7 +213,7 @@ function step(w, ms, inject, timeoutMs) {
   if (w.state && w.state.__failed) return null;
   const r = runCron(w.script, boardsOf(w), w.state ? advance(w.state, ms) : null, inject, inject && inject.hang ? { REQUEST_TIMEOUT_MS: '1500' } : null, timeoutMs);
   w.log.push(r);
-  const killed = r.code === 7 && inject && (inject.cut || inject.die);
+  const killed = r.code === 7 && inject && (inject.cut || inject.die || inject.int);
   if (r.code !== 0 && !killed) { w.state = { __failed: true }; return r; }
   w.state = r.state;
   for (const p of r.posts) {   // the boards as Steam keeps them: every write that landed (ForceUpdate, absolute; details replaced)
@@ -241,6 +257,10 @@ const BEFORE = {
   noTimeout: ['const reqSignal = () => AbortSignal.timeout(REQUEST_TIMEOUT_MS);', 'const reqSignal = () => undefined;'],
   // the first draft: a waiting write past the fuse folded into the settle's writes all the same (laid ahead afresh)
   noFuseFold: ['    if (!w || aheadLive(w)) return false;\n', '    if (!w || true) return false;\n'],
+  // [10] no handler: SIGINT ends the run wherever it is
+  noHandler: ["if (require.main === module) process.once('SIGINT', () => process.exit(130));\n", ''],
+  // [10] TERM handled too, its name put together (nothing in the text says SIGTERM)
+  termToo: ["if (require.main === module) process.once('SIGINT', () => process.exit(130));\n", "if (require.main === module) for (const s of ['INT', 'TERM']) process.once('SIG' + s, () => process.exit(130));\n"],
 };
 let mutN = 0;
 function mutant(key, tag) {
@@ -433,6 +453,48 @@ withMutant('noFuseFold', '[8]', (m) => {
   T('[9] every place the backlog is folded into the settle\'s writes leaves out a write past the fuse (points, XP, CP, rating, endless best)', folds.every((x) => SRC.split(x).length === 2) && (SRC.match(/pastFuse\('/g) || []).length === 5,
     folds.filter((x) => SRC.split(x).length !== 2).join(' | '));
   T('[9] the backlog header documents rw and the a marker', /\/\/   rw: \{ b, v, t, n \} -- the same for a rating row of the settle \(cloud audit Q334\)/.test(SRC) && /\/\/   a: 1 on a w \/ xw \/ cw \/ rw \/ ew entry -- written ahead \(cloud audit Q334\)/.test(SRC));
+}
+
+// ---- [10] cut at a time limit between two state files ----
+const cutAt = (r) => { const p = r.posts.find((x) => x.url === 'interrupt'); return p ? p.body.replace(/_file\.json$/, '') : null; };
+{
+  const off = [], seen = [];
+  for (let n = 1; n <= 80; n++) {
+    const w = course(null, { int: n }), r = w.log[SETTLE], at = cutAt(r);
+    if (!at) break;   // the run has fewer saves than n: every one of them was cut before
+    seen.push(at);
+    if (!(r.how === 130 && runsOk(w) && same(w, ref))) off.push(n + ' (before ' + at + ', ended by ' + r.how + '): ' + diff(w, ref).slice(0, 300));
+  }
+  const i = seen.indexOf('processed');
+  T('[10] SIGINT before each of the ' + seen.length + ' saves of the settle run in turn: it ends 130 and every row is as in the reference every time', seen.length >= 20 && off.length === 0, off.slice(0, 4).join(' || '));
+  T('[10] (among them the gap between the backlog and the processed list of the checkpoint)', i > 0 && seen[i - 1] === 'pending_writes', seen.join(','));
+  withMutant('noHandler', '[10]', (m) => {
+    const w = course(m, { int: i + 1 }), x = course(m, { int: i + 2 });
+    T('[10] mutant (no handler): cut between the backlog and the processed list, the batch settles again on top of the values laid ahead -- P\'s points and XP counted twice',
+      runsOk(w) && score(w, POINTS, P) - 2500 === 2 * (score(ref, POINTS, P) - 2500) && score(w, XP, P) > score(ref, XP, P), [score(w, POINTS, P), score(ref, POINTS, P), score(w, XP, P), score(ref, XP, P)].join(','));
+    T('[10] mutant (no handler): cut before the next file (' + seen[i + 1] + '), a rating row is never written', runsOk(x) && seen[i + 1] === 'skill' && !same(x, ref) && score(x, RATING, P) == null, diff(x, ref).slice(0, 300));
+  });
+  // a group of saves is one block only while nothing in it is awaited (a handler runs when the event loop turns)
+  const bodyOf = (src, head) => { const a = src.indexOf(head); return a < 0 ? null : src.slice(a, src.indexOf('\n  };\n', a)); };
+  const groups = ['  const saveSettled = (checkpoint) => {\n', '  const saveEarlyMarks = (leaversDirty) => {\n', '  const persistStartsSide = () => {\n', '  const streakEarlyFile = () => {\n'];
+  const awaits = (src) => groups.filter((g) => { const b = bodyOf(src, g); return b == null || /\bawait\b/.test(b.replace(/\/\/[^\n]*/g, '')); });
+  T('[10] nothing is awaited inside a group of saves (the checkpoint, the early marks, the quiet run\'s end, the streak\'s early file)', awaits(SRC).length === 0, awaits(SRC).join(' | '));
+  T('[10] ... nor between the backlog and the pass state of a quiet run\'s promotion', /\n        if \(ids\.length\) savePendingWrites\(lpBacklog, nowMs\);\n        savePass\(ps\);/.test(SRC));
+  T('[10] mutation: an await put between two saves of the checkpoint -> seen', awaits(SRC.replace('    saveProcessed(processed);\n    saveSkill(skill);\n', '    saveProcessed(processed);\n    await null;\n    saveSkill(skill);\n')).length === 1);
+  // SIGINT alone: with a TERM handler the second fallback layer (TERM to the group, its wrapper does not wait) would commit half a group
+  const code = (src) => src.replace(/^\s*\/\/[^\n]*/gm, '');
+  const handlers = (src) => ({ int: (code(src).match(/['"`]SIGINT['"`]/g) || []).length, other: (code(src).match(/['"`]SIG(?!INT\b)[A-Z0-9]+['"`]/g) || []).length });
+  const h = handlers(SRC);
+  T('[10] validate.js handles SIGINT once and names no other signal (never SIGTERM: see the line\'s comment)', h.int === 1 && h.other === 0, JSON.stringify(h));
+  T('[10] mutation: SIGTERM handled too -> seen', handlers(SRC.replace("process.once('SIGINT', () => process.exit(130));", "for (const s of ['SIGINT', 'SIGTERM']) process.once(s, () => process.exit(130));")).other === 1);
+  // the same asked of a running process: a name put together, or a handler set by a module it requires, is not in the text above
+  const listens = (script) => { const w = course(script, { signals: 1 }); return runsOk(w) ? w.log[SETTLE].posts.filter((p) => p.url === 'listens').map((p) => p.body).join(',') : 'a run failed'; };
+  const heard = listens(null);
+  T('[10] a whole settle run listens for SIGINT, once, and for no other signal', heard === 'SIGINT', heard);
+  withMutant('termToo', '[10]', (m) => {
+    const got = listens(m), text = handlers(fs.readFileSync(m, 'utf8'));
+    T('[10] mutant (TERM too, by a name put together): the running process shows it, the text does not', got === 'SIGINT,SIGTERM' && text.other === 0, got + ' ' + JSON.stringify(text));
+  });
 }
 
 console.log('=== ' + (failN === 0 ? 'PASS' : 'FAIL') + ' -- ' + failN + ' fail (settle-write-ahead) ===');

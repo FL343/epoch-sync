@@ -302,6 +302,12 @@ console.log('-- [6] checkpoint contract --');
     const runT = Number((/\n        timeout-minutes: (\d+)/.exec(run) || [])[1]);
     T('[8] ' + f + ': run step has an id and runs validate.js', /(^|\n)        id: run\n/.test(run) && /node validate\.js/.test(run));
     T('[8] ' + f + ': run step times out at least a minute before the job (' + runT + ' < ' + jobT + ')', runT > 0 && jobT > 0 && runT <= jobT - 1);
+    // O1247: a run cut at a limit must not live on beside persist (the two retired channels' workflows are left as they were)
+    if (f === 'validate.yml') {
+      const handsOver = (s) => /\n        run: exec node validate\.js\n/.test(s + '\n');
+      T('[8] ' + f + ': the settle step hands its shell over to node (exec), so a cut run dies with its step', handsOver(run));
+      T('[8] ' + f + ': mutation, without exec -> seen', !handsOver(run.replace('run: exec node', 'run: node')));
+    }
     const ifP = (/\n        if: ([^\n]*)/.exec(persist) || [])[1] || '';
     T('[8] ' + f + ': persist commits after a failed run, never after a skipped one', /(^|\n)        id: persist\n/.test(persist) && /^always\(\) && /.test(ifP) && /steps\.run\.outcome != 'skipped'/.test(ifP), ifP);
     T('[8] ' + f + ': persist keeps the yield gate when the run step has one', !/steps\.gate\.outputs\.yield/.test(run) || /steps\.gate\.outputs\.yield != 'true'/.test(ifP));

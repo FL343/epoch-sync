@@ -21888,6 +21888,14 @@ async function main() {
   writeRunSummary();
 }
 
+// O1247: a run cut at the step's or the job's time limit gets SIGINT first (validate.yml: `exec node`). By default node ends on the
+//   spot, also between two state files that belong together: between the backlog and the processed list, the next run settles the
+//   whole batch a second time on top of the values laid ahead. A handler runs only when the event loop turns, so the group of saves
+//   under way is done first (nothing is awaited inside one; test/settle-write-ahead.js [10]).
+//   SIGINT only, NEVER SIGTERM: the second fallback layer ends its run with TERM to the whole process group, and the wrapper this
+//   process runs under there does not wait for it -- with a TERM handler here that layer would commit in the middle of the group. And
+//   TERM's default still ends a run that computes without a break 7.5 s past the INT.
+if (require.main === module) process.once('SIGINT', () => process.exit(130));
 if (require.main === module) {
   main().catch(e => { ghErr('run failed: ' + (e && e.stack || e)); process.exit(1); });
 }

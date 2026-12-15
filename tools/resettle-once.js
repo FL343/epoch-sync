@@ -830,21 +830,25 @@ function flagsInDir(dir, keys) {
 }
 
 // ---- dry run helpers
-// the literal (non-secret) env of the reconcile step in a workflow file: the `env:` block of the step that runs `node validate.js`
+// the literal (non-secret) env of the reconcile step in a workflow file: the `env:` block of the step named `run`. Not found = an
+//   error, never "no switches": a dry run without them settles by other rules than the job and still looks fine
 function workflowEnv(ymlText) {
   const L = String(ymlText).split('\n');
-  const ri = L.findIndex((l) => /^\s*run:\s*node validate\.js\s*$/.test(l));
-  if (ri < 0) return {};
-  const runInd = L[ri].search(/\S/);
-  let ei = -1;
-  for (let i = ri - 1; i >= 0; i--) { const ind = L[i].search(/\S/); if (ind === runInd && /^\s*env:\s*$/.test(L[i])) { ei = i; break; } if (ind >= 0 && ind < runInd) break; }
+  const si = L.findIndex((l) => /^\s*-\s+name:\s*run\s*$/.test(l)), none = (w) => { throw new Error('the switches of the reconcile step cannot be read: ' + w); };
+  if (si < 0) none('no step named run');
+  const item = L[si].search(/\S/);
+  let end = si + 1, ei = -1;
+  for (; end < L.length; end++) { const ind = L[end].search(/\S/); if (ind >= 0 && ind <= item) break; if (ei < 0 && ind === item + 2 && /^\s*env:\s*$/.test(L[end])) ei = end; }
+  if (ei < 0) none('the step named run has no env block');
   const env = {};
-  if (ei < 0) return env;
-  for (let i = ei + 1; i < ri; i++) {
+  for (let i = ei + 1; i < end; i++) {
+    const ind = L[i].search(/\S/);
+    if (ind >= 0 && ind <= item + 2) break;
     const m = /^\s*([A-Z0-9_]+):\s*(.*?)\s*$/.exec(L[i].replace(/\s+#.*$/, ''));
     if (!m || /\$\{\{/.test(m[2])) continue;
     env[m[1]] = m[2].replace(/^'(.*)'$/, '$1').replace(/^"(.*)"$/, '$1');
   }
+  if (!Object.keys(env).length) none('no literal in its env block');
   return env;
 }
 const SECRET_ENV = ['APPID', 'LB_PREFIX', 'RANKED_LB', 'LP_LB', 'XP_LB', 'SUPPORTER_DLC_APPID', 'CLASSIC_APPID', 'STATE_SALT'];
