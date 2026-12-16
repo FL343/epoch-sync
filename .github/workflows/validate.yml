@@ -242,6 +242,10 @@ jobs:
           TEAM_BACK_CAP: '1'
           TEAM_BACK_N: '2'
           TEAM_BACK_SHARE: 'one'
+          # O1094: a turned match with a seat that never entered (gone when it turned, nothing of his own written) moves no
+          #   rating and no points for anybody, like a team match with such a seat on the losing team (Q149). '0' = each by his
+          #   place. Literal: the recovery layers replay this step's env. test/team-drop.js [15].
+          TEAM_DROP_NO_ENTRY: '1'
           # O1324 (companion archive/O1324_LP_CEILING_2026-12-19/SPEC.md): the versus points near the end of the scale -- from
           #   TOP_CURVE_FROM points on a win is worth less in a straight line, nothing from TOP_CURVE_TO on, and a loss costs less,
           #   x TOP_CURVE_LOSS there (top-curve.js: the rule, the ranges, and the optional second loss factor TOP_CURVE_HIGH_FROM /

@@ -8462,6 +8462,10 @@ const ABSENT_GRACE = {
 // Off unless TEAM_BACK_CAP is '1' (validate.yml run step, a literal): off = nothing read, nothing listed, the settle byte for
 //   byte the one before O1276 (test/team-drop.js [14]). A leaver state that does not load reads as {} (loadLeavers, O1274):
 //   nobody has come back yet, the lenient side. The cap audit (seedcap.js) reads records only, never this state: untouched.
+// A turned match with a seat that never entered: gone when the match turned, and nothing of his own for this match (no start,
+//   result, leave or agreement: the Q69 / Q149 reading). On: the match moves no rating and no points for anybody, as a team
+//   match with such a seat on the losing team does (Q149); XP / CP / career as for any settle. Off (unset): each by his place.
+const TEAM_DROP_NO_ENTRY = process.env.TEAM_DROP_NO_ENTRY === '1';
 const TEAM_BACK = {
   ON: process.env.TEAM_BACK_CAP === '1',
   N: process.env.TEAM_BACK_N === '1' ? 1 : 2,
@@ -20350,14 +20354,25 @@ async function main() {
     }
     if (namedLose.length) lossSide.counted = false;
     const turnedFloor = !!(turned && turnedOpp >= 0 && lossSide && lossSide.counted);   // O1094 (above): the floor's gate
+    // TEAM_DROP_NO_ENTRY (see there): the seats gone when the match turned, of either team, that nothing of their own accounts
+    //   for (the reading above; a guest goes where his main goes)
+    const noEntry = [];
+    if (TEAM_DROP_NO_ENTRY && turned && lossSide) {
+      const own = (s) => parts.some((p) => p.seat === s) || leavers0.some((x) => x.seat === s) || agreedSeats.indexOf(s) >= 0;
+      for (let s = 0; s < 2 * teamSizeOfMt(matchType); s++) if (((turned.mask >> s) & 1) && !own(s) && !(isGuestSeat(matchType, s) && own(s - 1))) noEntry.push(s);
+    }
     if (turned && lossSide) {
-      if (turnedOpp >= 0 && !turnedFloor) {
+      if (noEntry.length) {
+        RUN.teamDropNoEntry = (RUN.teamDropNoEntry | 0) + 1;
+        console.log('  team-drop-no-entry ' + c.m + ': seat' + (noEntry.length > 1 ? 's ' : ' ') + noEntry.join(',')
+          + ' gone when the match turned, no record, leave or agreement of his own for it -- settled without a rating move (O1094, as Q149)');
+      } else if (turnedOpp >= 0 && !turnedFloor) {
         RUN.teamDropNoFloor = (RUN.teamDropNoFloor | 0) + 1;
         console.log('  team-drop ' + c.m + ': the team that lost a player (team ' + lossSide.lose + ') is not accounted for at this settle ('
           + (namedLose.length ? namedLose.map((x) => 'seat ' + x.seat + (x.blank ? ' no account on the roster' : ' named by the others only')).join(', ') : 'nobody of it wrote a record or was convicted')
           + ') -- settled by place inside the bounds, no team floor for team ' + lossSide.win + ' (O1094; Q136 / Q149)');
       }
-      lossSide.counted = true;   // a turned match moves points either way (noRating below stays off)
+      lossSide.counted = !noEntry.length;   // a turned match moves points either way (noRating below stays off), but for a seat that never entered
     }
     const noRating = !!(lossSide && !lossSide.counted);
     // Q161: the team results each writer wrote for himself, rated or not, on his signals (recordMatchSignals above made the
@@ -20372,6 +20387,7 @@ async function main() {
       }
       sigDirty = true;
     }
+    if (noRating && turned) { /* logged above: team-drop-no-entry */ } else
     if (noRating && namedLose.length) {
       RUN.namedLoser = (RUN.namedLoser | 0) + 1;
       console.log('  named-loser ' + c.m + ': ' + namedLose.map((x) => 'seat ' + x.seat + (x.blank ? ' (no account on the roster)' : ' (named by the others only)')).join(', ')

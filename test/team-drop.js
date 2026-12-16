@@ -29,6 +29,8 @@
 //        mask, a finished record of his own) settles by place the window's first TEAM_BACK_N times (1 or 2) and is listed (leavers
 //        rb); the next inside the window settles on his team's loss (the series in the band); a Q447 grace spends it (one-way, the
 //        default; 'two' = each spends the other); off = every write and the list byte for byte as before; mutants m1-m7
+//   [15] TEAM_DROP_NO_ENTRY: a seat gone when the match turned with nothing of his own for it (no start, result, leave) -- the
+//        match moves no rating and no points for anybody, XP as ever; every other turned match byte for byte as off; mutants n1-n4
 //   [10] mutants: each rule taken out turns a check above red
 // State isolation is structural (every *_FILE var scanned and redirected, cwd = temp dir), like test/strict-gate.js.
 const { spawnSync } = require('child_process');
@@ -673,6 +675,55 @@ try {
       (script) => two13(back(H13 + 7, { dispB: 1 }), { env: ON, files: lv({ rb: [[ago(2), 7]] }), script }), (x) => /team-drop-back/.test(x.out));
   }
 
+  // ---- [15] a seat that never entered a turned match: no rating move for anybody ----
+  {
+    const NE = { TEAM_DROP_NO_ENTRY: '1' }, H15 = 0x9500, ALL4 = [A, B, C, D];
+    const three = (x, s) => [ptsOf(x, s), writesFor(x, 6, s).length];
+    const xpOf = (x, s) => writesFor(x, 5, s).map((w) => scoreOf(w)).slice(-1)[0];
+    const anyOf = (x) => [x.r1, x.r2, x.r3].some((q) => ALL4.concat(E, F).some((s) => writesFor(q, 7, s).length || writesFor(q, 6, s).length));
+    const on = threeRuns(turnedTable(6, H9, { noStartB: true }), { env: NE });
+    T('[15] B never wrote anything: settled, no points and no rating for anybody (off: +30 / +3 / -10, [9]), B not convicted, nobody flagged',
+      on.allOk && processedOf(on.r2).has(keyOf(6, H9)) && !anyOf(on) && leavesOf(on.r2, B) === 0 && !FLAGGED.test(on.r2.out) && !STRUCK.test(on.r2.out), J(ALL4.map((s) => three(on.r2, s))) + ' ' + on.r2.out.slice(-400));
+    T('[15] ... the XP of the three as with the switch off', J([A, C, D].map((s) => xpOf(on.r2, s))) === J([A, C, D].map((s) => xpOf(nf.r2, s))) && xpOf(on.r2, A) > 0, J([A, C, D].map((s) => [xpOf(on.r2, s), xpOf(nf.r2, s)])));
+    T('[15] ... logged once as such, not as settled without the floor, and not counted there',
+      (on.r2.out.match(/team-drop-no-entry [^\n]*: seat 1 gone when the match turned, no record, leave or agreement of his own for it -- settled without a rating move/g) || []).length === 1 && !/no team floor for team/.test(on.r2.out) && J(sumRow(on.r2)) === '[1,0,1,0,0]',
+      on.r2.out.split('\n').filter((l) => /team-drop/.test(l)).join(' | ').slice(0, 500) + ' ' + J(sumRow(on.r2)));
+    // every other turned match: byte for byte as off
+    const bytes = (x) => J([x.r1, x.r2, x.r3].map((q) => [5, 6, 7].map((b) => ALL4.map((s) => writesFor(q, b, s).map((w) => w.replace(/%5B.*$|\[.*$/, ''))))));
+    const std = threeRuns(turnedTable(6, H15), { env: NE }), stdOff = threeRuns(turnedTable(6, H15));
+    T('[15] B wrote his start: the switch changes nothing (+30 / +21 / +21, B -100)', std.allOk && J(ALL4.map((s) => ptsOf(std.r3, s))) === J([2530, 2400, 2521, 2521]) && bytes(std) === bytes(stdOff) && !/team-drop-no-entry/.test(std.r3.out), J(ALL4.map((s) => ptsOf(std.r3, s))));
+    // in the mask, no start, but he came back and finished: his result is a record of his own
+    const SC15 = [9000, 800, 7000, 5000], OTH = () => CHARS(4).concat(TD(3, 2, { abs: { 1: [3, 4] } })), OWN = () => CHARS(4).concat(TD(3, 2));
+    const backNoStart = (h) => [settle(6, h, 0, ROS, { rank: 1, win: 1, scores: SC15, tail: OTH() }), settle(6, h, 1, ROS, { rank: 4, scores: SC15, tail: OWN() }), settle(6, h, 2, ROS, { rank: 2, win: 1, scores: SC15, tail: OTH() }),
+      settle(6, h, 3, ROS, { rank: 3, win: 1, scores: SC15, tail: OTH() })].concat([0, 2, 3].map((x) => startRec(6, h, x, ROS)));
+    const bk = threeRuns(backNoStart(H15 + 1), { env: NE });
+    T('[15] gone when it turned, no start, but he came back and finished: by place as ever (A +30, B -10, C / D +21)', bk.allOk && J(ALL4.map((s) => ptsOf(bk.r2, s))) === J([2530, 2490, 2521, 2521]), J(ALL4.map((s) => ptsOf(bk.r2, s))));
+    // a seat that was there when it turned and wrote nothing: not this rule (only the seats of the mask)
+    const noD = turnedTable(6, H15 + 2).filter((x) => x.sid !== D);
+    const nd = threeRuns(noD, { env: NE }), ndOff = threeRuns(noD);
+    T('[15] a seat there when it turned that wrote nothing: not this rule, as off', nd.allOk && processedOf(nd.r3).has(keyOf(6, H15 + 2)) && ptsOf(nd.r3, A) != null && bytes(nd) === bytes(ndOff), J(ALL4.map((s) => [ptsOf(nd.r3, s), ptsOf(ndOff.r3, s)])));
+    // seats of both teams gone, one of them never entered: nobody moves, the other one (his start is there) is fined as ever
+    const SC6 = [9000, 100, 6000, 8000, 200, 5000], BLK = () => CHARS(6).concat(TD(2, 2 | 16, { abs: { 1: [2, 3], 4: [2, 3] } }));
+    const both = (h) => [[0, 1], [2, 3], [3, 2], [5, 4]].map(([seat, rank]) => settle(9, h, seat, ROS6, { rank, win: 1, scores: SC6, tail: BLK() })).concat([0, 2, 3, 4, 5].map((seat) => startRec(9, h, seat, ROS6)));
+    const b6 = threeRuns(both(H15 + 3), { env: NE }), b6off = threeRuns(both(H15 + 3));
+    T('[15] 3V3, seats of both teams gone, seat 1 never entered: the four move nothing (off: they do); seat 4 convicted as ever',
+      b6.allOk && processedOf(b6.r3).has(keyOf(9, H15 + 3)) && [A, C, D, F].every((s) => ptsOf(b6.r3, s) == null) && [A, C, D, F].some((s) => ptsOf(b6off.r3, s) != null) && leavesOf(b6.r3, E) === 1 && leavesOf(b6.r3, B) === 0
+      && J([ptsOf(b6.r3, E), ptsOf(b6off.r3, E)]) === J([ptsOf(b6off.r3, E), ptsOf(b6off.r3, E)]), J([A, B, C, D, E, F].map((s) => [ptsOf(b6.r3, s), ptsOf(b6off.r3, s)])) + ' ' + leavesOf(b6.r3, E));
+    const q = threeRuns(turnedTable(5, H15 + 4, { noStartB: true }), { env: NE });
+    T('[15] a quick 2V2: settled, XP paid, nothing else as before', q.allOk && processedOf(q.r2).has(keyOf(5, H15 + 4)) && xpOf(q.r2, A) > 0 && !anyOf(q), String(xpOf(q.r2, A)));
+    {
+      const WF = path.join(__dirname, '..', '.github', 'workflows'), src = fs.readFileSync(path.join(WF, 'validate.yml'), 'utf8');
+      const at = src.indexOf('\n      - name: run\n'), end = src.indexOf('\n      - name: ', at + 1), run = src.slice(at, end < 0 ? src.length : end);
+      T('[15] validate.yml run step: TEAM_DROP_NO_ENTRY is a literal \'0\' / \'1\', on no other workflow', /^          TEAM_DROP_NO_ENTRY: '[01]'$/m.test(run)
+        && fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && /TEAM_DROP_NO_ENTRY/.test(fs.readFileSync(path.join(WF, f), 'utf8'))).length === 0);
+    }
+    const M15 = (label, pairs, tag, run, isRed) => { const script = mutant(pairs, tag); if (!script) return; const x = run(script); T('[15' + tag + '] mutant (' + label + '): goes red', isRed(x), J(ALL4.map((s) => ptsOf(x.r3, s)))); };
+    M15('points move anyway', [['lossSide.counted = !noEntry.length;', 'lossSide.counted = true;']], 'n1', (script) => threeRuns(turnedTable(6, H9, { noStartB: true }), { env: NE, script }), (x) => anyOf(x));
+    M15('any seat without a record, gone or not', [['if (((turned.mask >> s) & 1) && !own(s) && ', 'if (!own(s) && ']], 'n2', (script) => threeRuns(noD, { env: NE, script }), (x) => bytes(x) !== bytes(ndOff));
+    M15('the switch not read', [["const TEAM_DROP_NO_ENTRY = process.env.TEAM_DROP_NO_ENTRY === '1';", 'const TEAM_DROP_NO_ENTRY = true;']], 'n3', (script) => threeRuns(turnedTable(6, H9, { noStartB: true }), { script }), (x) => ptsOf(x.r2, A) !== 2530);
+    M15('a seat gone counts as never entered whatever he wrote', [['& 1) && !own(s) && ', '& 1) && ']], 'n4', (script) => threeRuns(turnedTable(6, H15), { env: NE, script }), (x) => ptsOf(x.r3, A) !== 2530);
+  }
+
   // ---- [10] mutants ----
   {
     const red = (x, tag) => baseChecks(x, tag).filter((c) => !c[1]).map((c) => c[0]);
@@ -743,7 +794,7 @@ try {
       const x = threeRuns(turnedTable(6, H9, { noStartB: true }), { script });
       return ['[9] goes red -- C and D on the floor with a made-up seat across', x.allOk && ptsOf(x.r2, D) === 2521 && ptsOf(x.r2, C) === 2521, J([ptsOf(x.r2, C), ptsOf(x.r2, D)])];
     });
-    M('a turned match with its dropped team unaccounted moves nothing', [['      lossSide.counted = true;   // a turned match moves points either way (noRating below stays off)\n', '']], 'k', (script) => {
+    M('a turned match with its dropped team unaccounted moves nothing', [['      lossSide.counted = !noEntry.length;   // a turned match moves points either way (noRating below stays off), but for a seat that never entered\n', '']], 'k', (script) => {
       const x = threeRuns(turnedTable(6, H9, { noStartB: true }), { script });
       return ['[9] goes red -- no points line at all', x.allOk && processedOf(x.r2).has(keyOf(6, H9)) && ptsOf(x.r2, A) === null && ptsOf(x.r2, D) === null, J([ptsOf(x.r2, A), ptsOf(x.r2, D)])];
     });
