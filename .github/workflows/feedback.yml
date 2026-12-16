@@ -29,6 +29,7 @@ jobs:
           # state from before the previous run's push -- re-settling what that run just settled
           ref: ${{ github.ref_name }}
           fetch-depth: 0
+          filter: blob:none
       - name: test
         run: |
           # Fixture-driven tests deliberately trip the real ::warning:: emitters and the step-summary
@@ -88,6 +89,7 @@ jobs:
           # state from before the previous run's push -- re-settling what that run just settled
           ref: ${{ github.ref_name }}
           fetch-depth: 0
+          filter: blob:none
       - name: run
         env:
           STEAM_PUBLISHER_KEY: ${{ secrets.STEAM_PUBLISHER_KEY }}
@@ -131,6 +133,7 @@ jobs:
           # state from before the previous run's push -- re-settling what that run just settled
           ref: ${{ github.ref_name }}
           fetch-depth: 0
+          filter: blob:none
       - name: run
         env:
           STEAM_PUBLISHER_KEY: ${{ secrets.STEAM_PUBLISHER_KEY }}

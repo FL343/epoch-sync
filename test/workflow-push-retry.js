@@ -143,6 +143,12 @@ function heavyCheckouts(src) {
   const vy = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'validate.yml'), 'utf8');
   T('[4] validate.yml: whole history without the old blobs', heavyCheckouts(vy).length === 0 && /^\s+fetch-depth: 0\s*$/m.test(vy), heavyCheckouts(vy).map(x => 'L' + x.line).join(', '));
   T('[4] mutation: the filter taken out of validate.yml is caught', heavyCheckouts(vy.replace(/\n\s+filter: blob:none/, '')).length === 1);
+  // every other workflow too: the side jobs took the same 600 MB each time (2026-12-16: up to 9.4 min of their 10)
+  const dir = path.join(__dirname, '..', '.github', 'workflows'), all = fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f));
+  const heavy = all.flatMap((f) => heavyCheckouts(fs.readFileSync(path.join(dir, f), 'utf8')).map((x) => f + ' L' + x.line));
+  T('[4] no workflow takes the whole history with the old blobs', all.length >= 10 && heavy.length === 0, heavy.join(', '));
+  const sy = fs.readFileSync(path.join(dir, 'sanctions.yml'), 'utf8');
+  T('[4] mutation: the filter taken out of one job of sanctions.yml is caught', heavyCheckouts(sy.replace(/\n\s+filter: blob:none/, '')).length === 1);
 }
 
 console.log(failN ? ('FAIL x' + failN) : 'ALL OK (workflow-push-retry)');

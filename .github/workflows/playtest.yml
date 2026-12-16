@@ -35,6 +35,7 @@ jobs:
           # state from before the previous run's push -- re-settling what that run just settled
           ref: ${{ github.ref_name }}
           fetch-depth: 0
+          filter: blob:none
       - name: test
         run: |
           # Fixture-driven tests deliberately trip the real ::warning:: emitters and the step-summary

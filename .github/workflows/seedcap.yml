@@ -45,6 +45,7 @@ jobs:
           # state from before the previous run's push -- re-settling what that run just settled
           ref: ${{ github.ref_name }}
           fetch-depth: 0
+          filter: blob:none
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: FL343/gmt-authority-dist
