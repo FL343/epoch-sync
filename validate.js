@@ -8462,8 +8462,10 @@ const ABSENT_GRACE = {
 // Off unless TEAM_BACK_CAP is '1' (validate.yml run step, a literal): off = nothing read, nothing listed, the settle byte for
 //   byte the one before O1276 (test/team-drop.js [14]). A leaver state that does not load reads as {} (loadLeavers, O1274):
 //   nobody has come back yet, the lenient side. The cap audit (seedcap.js) reads records only, never this state: untouched.
-// A turned match with a seat that never entered: gone when the match turned, and nothing of his own for this match (no start,
-//   result, leave or agreement: the Q69 / Q149 reading). On: the match moves no rating and no points for anybody, as a team
+// A turned match with a seat that never entered: gone when the match turned, and no start or result of his own for this match
+//   (Q69's own evidence; his agreement seen earlier counts as a result). His exit record does not count: one who left by himself
+//   at the loading screen or the character select wrote no start and never entered either (FU6 2026-12-16). His leave stands as
+//   ever (convicted on his exit record, fined by the ladder). On: the match moves no rating and no points for anybody, as a team
 //   match with such a seat on the losing team does (Q149); XP / CP / career as for any settle. Off (unset): each by his place.
 const TEAM_DROP_NO_ENTRY = process.env.TEAM_DROP_NO_ENTRY === '1';
 const TEAM_BACK = {
@@ -20358,14 +20360,18 @@ async function main() {
     //   for (the reading above; a guest goes where his main goes)
     const noEntry = [];
     if (TEAM_DROP_NO_ENTRY && turned && lossSide) {
-      const own = (s) => parts.some((p) => p.seat === s) || leavers0.some((x) => x.seat === s) || agreedSeats.indexOf(s) >= 0;
-      for (let s = 0; s < 2 * teamSizeOfMt(matchType); s++) if (((turned.mask >> s) & 1) && !own(s) && !(isGuestSeat(matchType, s) && own(s - 1))) noEntry.push(s);
+      // entered = a result of his (in the group, or seen agreeing earlier) or his own start (Q69's `own`: pend.started / settled /
+      //   this run's records); his exit record (a confession, his leave read from it) is not: one who left at the loading screen or
+      //   the character select wrote no start (FU6 12-16: "one who left by himself counts as never entered too")
+      const sidAt = (s) => { const p = parts.find((q) => q.seat === s); if (p) return String(p.steamID); const x = absent0.find((y) => y.seat === s); return x ? String(x.steamID) : null; };
+      const entered = (s) => { if (parts.some((p) => p.seat === s) || agreedSeats.indexOf(s) >= 0) return true; const sid = sidAt(s); return !!(sid && own.has(pid(sid))); };
+      for (let s = 0; s < 2 * teamSizeOfMt(matchType); s++) if (((turned.mask >> s) & 1) && !entered(s) && !(isGuestSeat(matchType, s) && entered(s - 1))) noEntry.push(s);
     }
     if (turned && lossSide) {
       if (noEntry.length) {
         RUN.teamDropNoEntry = (RUN.teamDropNoEntry | 0) + 1;
         console.log('  team-drop-no-entry ' + c.m + ': seat' + (noEntry.length > 1 ? 's ' : ' ') + noEntry.join(',')
-          + ' gone when the match turned, no record, leave or agreement of his own for it -- settled without a rating move (O1094, as Q149)');
+          + ' gone when the match turned, no start or result of his own for it -- settled without a rating move (O1094, as Q149)');
       } else if (turnedOpp >= 0 && !turnedFloor) {
         RUN.teamDropNoFloor = (RUN.teamDropNoFloor | 0) + 1;
         console.log('  team-drop ' + c.m + ': the team that lost a player (team ' + lossSide.lose + ') is not accounted for at this settle ('
