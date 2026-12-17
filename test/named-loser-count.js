@@ -249,9 +249,9 @@ const UNW = "        const unw = rep && h.nl > (h.tl | 0);\n";
 const LOSE = "        if (teamOfSeat(x.seat, tszL) !== lossSide.lose) continue;\n";
 const LOOKUP = "        const h = signals.players[pid(String(x.steamID))];\n        if (!h) {\n";
 const TWTL = "        if (t === lossSide.win) h.tw = (h.tw | 0) + 1; else if (t === lossSide.lose) h.tl = (h.tl | 0) + 1;\n";
-const Q149_IF = "    if (noRating && namedLose.length) {\n";
+const Q149_IF = "    if (noRating && !turned && namedLose.length) {\n";   // O1094 (TEAM_DROP_NO_ENTRY): a turned match without a rating move is no Q149 / Q136 hold
 const Q149_LOG = "        + ' of the losing team (team ' + lossSide.lose + ') -- no record, leave or agreement of his own for this match, settled without a rating move (Q149)');\n";
-const BOTH = "    if (noRating) {\n      const tszL = teamSizeOfMt(matchType);\n";   // rework: the count runs on both unrated branches
+const BOTH = "    if (noRating && !turned) {   // O1094: a turned match (a seat that never entered) is no team result to write or leave unwritten -- not counted\n      const tszL = teamSizeOfMt(matchType);\n";   // rework: the count runs on both unrated branches (O1094: not on a turned match)
 function keysCase(cases) {
   const S = [], A = [], keys = [];
   for (const [mt, h, ros, writers, winTeam] of cases) {
@@ -268,7 +268,7 @@ console.log('=== a named-only seat on the losing team is counted on its account 
 
 // ---- [0] wiring ----
 {
-  const iTw = SRC.indexOf(TWTL), iIf = SRC.indexOf(Q149_IF), iLog = SRC.indexOf(Q149_LOG), iLook = SRC.indexOf(LOOKUP), iCount = SRC.indexOf(COUNT), iElse = SRC.indexOf('    } else if (noRating) {\n      RUN.noLoser');
+  const iTw = SRC.indexOf(TWTL), iIf = SRC.indexOf(Q149_IF), iLog = SRC.indexOf(Q149_LOG), iLook = SRC.indexOf(LOOKUP), iCount = SRC.indexOf(COUNT), iElse = SRC.indexOf('    } else if (noRating && !turned) {\n      RUN.noLoser');
   const iBoth = SRC.indexOf(BOTH);
   T('[0] the written team results counted before the Q149 branch; after both unrated branches (Q149, then Q136): the lookup, then the count',
     [TWTL, Q149_IF, LOOKUP, COUNT, BOTH].every((a) => SRC.split(a).length === 2) && iTw > 0 && iTw < iIf && iIf < iLog && iLog < iElse && iElse < iBoth && iBoth < iLook && iLook < iCount);
@@ -426,7 +426,7 @@ const atOf = (sid) => F0.SIGNALS_FILE.players[v.pid(sid)].at;
     [M, V].every((sid) => COUNT_LINE('[0-9_]+', sid, 3, 6, 1, 0, true, true).test(outOf(rs))) && ROWS(rs, [6, 2, 2, 0]), q161Lines(rs) + ' ' + JSON.stringify(rowSum(rs)));
   T('[8] nobody flagged, nobody convicted; the winners tw 1', [M, V].concat(O.slice(0, 6)).every((s) => fOf(r, s) === 0) && leavesOf(r, M) === 0 && leavesOf(r, V) === 0
     && O.slice(0, 6).every((s) => nlOf(r, s).tw === 1 && !nlOf(r, s).nl), flags(r, [M, V]));
-  withMutant('q149only', BOTH, "    if (noRating && namedLose.length) {\n      const tszL = teamSizeOfMt(matchType);\n", (script) => {
+  withMutant('q149only', BOTH, "    if (noRating && !turned && namedLose.length) {\n      const tszL = teamSizeOfMt(matchType);\n", (script) => {
     const mm = from(c, script);
     T('[8] mutant: counted on the Q149 branch only (the first draft) -> nothing counted', allOk(mm, 5) && !nlOf(last(mm), M).nl && !nlOf(last(mm), V).nl && ROWS(mm, [0, 0, 0, 0]),
       JSON.stringify([nlOf(last(mm), M), nlOf(last(mm), V)]));

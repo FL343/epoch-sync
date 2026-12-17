@@ -5639,6 +5639,7 @@ function writeRunSummary() {
       '| of those, quick / ranked 2V2 / 3V3 keys whose early writer was the opening host, not a lone dissenter (Q436) / 2V2 / 3V3 keys whose one refusal named only its writer\'s own team, his table the others\', read as the agreed winner, not a lone dissenter (Q436) / opening hosts past the excuse cap held, not convicted, while the team-code hold is on (Q436) | ' + s('earlyT2', 0) + ' / ' + s('t2OwnName', 0) + ' / ' + s('earlyT2Held', 0) + ' |',
       '| absent seats a failed host migration sent to the menu, by their own migrate-disband exit note: excused at a settle, the opening host gone too (the O886 cap) / past the cap, convicted / the opening host played on, convicted as before (Q471) | ' + s('migExcused', 0) + ' / ' + s('migExcuseCapped', 0) + ' / ' + s('migHostStayed', 0) + ' |',
       '| 2V2 / 3V3 keys of this run read as turned into a brawl / keys where a writer says so without a majority (read as team matches) / settled as a brawl this run / of those without the team floor (the team that lost a player not accounted for) / team matches settled under the absent-teammate shield (TEAM_ABS_SHIELD) (O1094) | ' + s('teamDropKeys', 0) + ' / ' + s('teamDropSplit', 0) + ' / ' + s('teamDropSettled', 0) + ' / ' + s('teamDropNoFloor', 0) + ' / ' + s('teamAbsShield', 0) + ' |',
+      '| 2V2 / 3V3 keys of this run turned with a seat that never entered, settled without a rating move (TEAM_DROP_NO_ENTRY) (O1094) | ' + s('teamDropNoEntry', 0) + ' |',
       '| keys the host\'s match header held voided at maturity / seats spared there (Q294) | ' + s('headerVoid', 0) + ' / ' + s('headerSpared', 0) + ' |',
       '| starts-state notes / endless, friends\' room and bot entries dropped, no record of the key left on the shards (Q144) | ' + s('noteGone', 0) + ' / ' + s('entryGone', 0) + ' |',
       '| processed keys remembered / dropped past the cap (Q144) | ' + s('processedN', 0) + ' / ' + s('processedPruned', 0) + ' |',
@@ -20393,12 +20394,12 @@ async function main() {
       }
       sigDirty = true;
     }
-    if (noRating && turned) { /* logged above: team-drop-no-entry */ } else
-    if (noRating && namedLose.length) {
+    // (a turned match without a rating move = a seat that never entered: logged above as team-drop-no-entry, not here)
+    if (noRating && !turned && namedLose.length) {
       RUN.namedLoser = (RUN.namedLoser | 0) + 1;
       console.log('  named-loser ' + c.m + ': ' + namedLose.map((x) => 'seat ' + x.seat + (x.blank ? ' (no account on the roster)' : ' (named by the others only)')).join(', ')
         + ' of the losing team (team ' + lossSide.lose + ') -- no record, leave or agreement of his own for this match, settled without a rating move (Q149)');
-    } else if (noRating) {
+    } else if (noRating && !turned) {
       RUN.noLoser = (RUN.noLoser | 0) + 1;
       console.log('  no-loser ' + c.m + ': nobody on the losing team (team ' + lossSide.lose + ') wrote a record of his own or was convicted, '
         + parts.length + ' writers all on team ' + lossSide.win + ' -- settled without a rating move (Q136)');
@@ -20421,7 +20422,7 @@ async function main() {
     //   or more of both is logged `repeated`; with more of his team losses unwritten than written (nl > tl: a client that
     //   writes its wins only) also `more losses unwritten than written`; both counted in the summary. Nobody is flagged,
     //   the settle is as above (Q149 / Q136).
-    if (noRating) {
+    if (noRating && !turned) {   // O1094: a turned match (a seat that never entered) is no team result to write or leave unwritten -- not counted
       const tszL = teamSizeOfMt(matchType);
       const nlOpp = parts.filter((p) => teamOfSeat(p.seat, tszL) === lossSide.win).map((p) => pid(String(p.steamID)));
       for (const x of namedOnly) {

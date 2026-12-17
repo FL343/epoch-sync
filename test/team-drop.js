@@ -31,7 +31,10 @@
 //        default; 'two' = each spends the other); off = every write and the list byte for byte as before; mutants m1-m7
 //   [15] TEAM_DROP_NO_ENTRY: a seat gone when the match turned with no start or result of his own for it (his exit record does
 //        not count: left at the character select = never entered) -- the match moves no rating and no points for anybody, XP as
-//        ever, his own leave fined as ever; every other turned match byte for byte as off; mutants n1-n5
+//        ever, his own leave fined as ever; every other turned match byte for byte as off; mutants n1-n5. O1247 review: a seat of
+//        team 1; a couch pair (the guest seat alone gone = entered with his main; the pair gone with nothing written = never
+//        entered); seen agreeing earlier (record rotated off) = entered; logged once, its own summary row, no Q149 / Q136 line;
+//        Q161 does not count a turned match; mutants r1-r4, r9
 //   [10] mutants: each rule taken out turns a check above red
 // State isolation is structural (every *_FILE var scanned and redirected, cwd = temp dir), like test/strict-gate.js.
 const { spawnSync } = require('child_process');
@@ -127,6 +130,8 @@ const scoreOf = (w) => { const m = /(?:^|&)score=(-?[0-9]+)/.exec(w || ''); retu
 const ptsOf = (r, sid) => { const w = writesFor(r, 7, sid); return w.length ? scoreOf(w[w.length - 1]) : null; };
 // the run summary's O1094 row: [keys read as turned, keys split, settled as a brawl, of those without the floor, under the absence shield]
 const sumRow = (r) => { const m = /\| 2V2 \/ 3V3 keys of this run read as turned into a brawl [^|]*\| ([0-9]+) \/ ([0-9]+) \/ ([0-9]+) \/ ([0-9]+) \/ ([0-9]+) \|/.exec(r.summary || ''); return m ? m.slice(1).map(Number) : null; };
+// the summary row of TEAM_DROP_NO_ENTRY: turned keys settled without a rating move (a seat that never entered)
+const noEntryRow = (r) => { const m = /\| 2V2 \/ 3V3 keys of this run turned with a seat that never entered, settled without a rating move [^|]*\| ([0-9]+) \|/.exec(r.summary || ''); return m ? Number(m[1]) : null; };
 const xpStateOf = (r, sid) => ((r.state.XP_FILE || {})[v.pid(sid)]) || {};
 const wl = (r, sid) => [xpStateOf(r, sid).cw | 0, xpStateOf(r, sid).cl | 0];
 
@@ -686,8 +691,9 @@ try {
     T('[15] B never wrote anything: settled, no points and no rating for anybody (off: +30 / +3 / -10, [9]), B not convicted, nobody flagged',
       on.allOk && processedOf(on.r2).has(keyOf(6, H9)) && !anyOf(on) && leavesOf(on.r2, B) === 0 && !FLAGGED.test(on.r2.out) && !STRUCK.test(on.r2.out), J(ALL4.map((s) => three(on.r2, s))) + ' ' + on.r2.out.slice(-400));
     T('[15] ... the XP of the three as with the switch off', J([A, C, D].map((s) => xpOf(on.r2, s))) === J([A, C, D].map((s) => xpOf(nf.r2, s))) && xpOf(on.r2, A) > 0, J([A, C, D].map((s) => [xpOf(on.r2, s), xpOf(nf.r2, s)])));
-    T('[15] ... logged once as such, not as settled without the floor, and not counted there',
-      (on.r2.out.match(/team-drop-no-entry [^\n]*: seat 1 gone when the match turned, no start or result of his own for it -- settled without a rating move/g) || []).length === 1 && !/no team floor for team/.test(on.r2.out) && J(sumRow(on.r2)) === '[1,0,1,0,0]',
+    T('[15] ... logged once as such (its own summary row 1), not as settled without the floor, nor as a named-loser / no-loser hold (Q149 / Q136)',
+      (on.r2.out.match(/team-drop-no-entry [^\n]*: seat 1 gone when the match turned, no start or result of his own for it -- settled without a rating move/g) || []).length === 1 && !/no team floor for team/.test(on.r2.out) && J(sumRow(on.r2)) === '[1,0,1,0,0]'
+      && noEntryRow(on.r2) === 1 && !/  (named-loser|no-loser) /.test(on.r2.out),
       on.r2.out.split('\n').filter((l) => /team-drop/.test(l)).join(' | ').slice(0, 500) + ' ' + J(sumRow(on.r2)));
     // every other turned match: byte for byte as off
     const bytes = (x) => J([x.r1, x.r2, x.r3].map((q) => [5, 6, 7].map((b) => ALL4.map((s) => writesFor(q, b, s).map((w) => w.replace(/%5B.*$|\[.*$/, ''))))));
@@ -725,6 +731,61 @@ try {
     const qs = threeRuns(quitSt(H15 + 6), { env: NE }), qsOff = threeRuns(quitSt(H15 + 6));
     T('[15] B left with his start written (exit record + start): entered -- byte for byte as off', qs.allOk && bytes(qs) === bytes(qsOff) && !/team-drop-no-entry/.test(qs.r1.out + qs.r2.out + qs.r3.out),
       J(ALL4.map((s) => [ptsOf(rq(qs), s), ptsOf(rq(qsOff), s)])));
+    // O1247 review (12-17): the other branches of the reading, each with its mutant
+    // (a) a seat of team 1 never entered (seat 2, C): the whole table moves nothing; off: A +30 / B +3 / D -10
+    const SCt1 = [9000, 7000, 100, 5000], TD1 = () => CHARS(4).concat(TD(3, 4, { abs: { 2: [3, 4, 5, 6] } }));
+    const team1 = (h) => [[0, 1], [1, 2], [3, 3]].map(([seat, rank]) => settle(6, h, seat, ROS, { rank, win: 1, scores: SCt1, tail: TD1() })).concat([0, 1, 3].map((seat) => startRec(6, h, seat, ROS)));
+    const runOf = (x, h, mt) => [x.r1, x.r2, x.r3].find((y) => processedOf(y).has(keyOf(mt || 6, h))) || x.r3;
+    const t1 = threeRuns(team1(H15 + 7), { env: NE }), t1off = threeRuns(team1(H15 + 7));
+    T('[15] a seat of team 1 never entered: the three move nothing (off: A +30 / B +3 / D -10); the summary row counts it',
+      t1.allOk && processedOf(t1.r3).has(keyOf(6, H15 + 7)) && [A, B, D].every((s) => [t1.r1, t1.r2, t1.r3].every((y) => writesFor(y, 7, s).length === 0))
+      && J([A, B, D].map((s) => ptsOf(runOf(t1off, H15 + 7), s))) === J([2530, 2503, 2490]) && noEntryRow(runOf(t1, H15 + 7)) === 1 && noEntryRow(runOf(t1off, H15 + 7)) === 0
+      && /team-drop-no-entry [^\n]*: seat 2 gone when the match turned/.test(runOf(t1, H15 + 7).out),
+      J([A, B, D].map((s) => [ptsOf(runOf(t1, H15 + 7), s), ptsOf(runOf(t1off, H15 + 7), s)])) + ' ' + noEntryRow(runOf(t1, H15 + 7)));
+    // (b) / (c) a couch pair (O989) on a ranked 3V3: seat 1 is the guest of A (seat 0), no account of its own (an empty roster seat)
+    //   (a couch pair is on the matchmade quick family only -- 3V3 = code 8 -- its account seats ranked by the seat mask, the guest never)
+    const PPg = require(path.join(__dirname, '..', 'points-plan.js')), MTG = 8 | (0b111101 << PPg.RANKED_SEAT_SHIFT) | (0b10 << PPg.GUEST_SEAT_SHIFT);
+    const ROSG = [A, '0', C, D, E, F], SCG = [9000, 0, 6000, 8000, 200, 5000];
+    const couch = (h, mask, abs, writers) => writers.map(([seat, rank]) => settle(MTG, h, seat, ROSG, { rank, win: 1, scores: SCG, tail: CHARS(6).concat(TD(2, mask, { abs })) }))
+      .concat(writers.map(([seat]) => startRec(MTG, h, seat, ROSG)));
+    //   (b) the guest seat alone in the mask, his main played it out: the guest goes where his main goes -- entered, as off
+    const gb = (h) => couch(h, 0b10, { 1: [2, 3] }, [[0, 1], [2, 3], [3, 2], [4, 5], [5, 4]]);
+    const g1 = threeRuns(gb(H15 + 8), { env: NE }), g1off = threeRuns(gb(H15 + 8));
+    const gbytes = (x) => J([x.r1, x.r2, x.r3].map((y) => [5, 6, 7].map((b) => [A, C, D, E, F].map((s) => writesFor(y, b, s).map((w) => w.replace(/%5B.*$|\[.*$/, ''))))));
+    T('[15] a couch pair: the guest seat gone, his main played it out -- entered (as off, nothing unrated)',
+      g1.allOk && g1off.allOk && processedOf(runOf(g1, H15 + 8, MTG)).has(keyOf(MTG, H15 + 8)) && gbytes(g1) === gbytes(g1off) && [C, D, E, F].some((s) => ptsOf(runOf(g1, H15 + 8, MTG), s) != null)
+      && !/team-drop-no-entry/.test(g1.r1.out + g1.r2.out + g1.r3.out), J([C, D, E, F].map((s) => [ptsOf(runOf(g1, H15 + 8, MTG), s), ptsOf(runOf(g1off, H15 + 8, MTG), s)])));
+    //   (c) the couch machine gone from the start, the main wrote nothing (no start, no result): both seats never entered -- nobody moves
+    const gc = (h) => couch(h, 0b11, { 0: [2, 3], 1: [2, 3] }, [[2, 3], [3, 1], [4, 4], [5, 2]]);
+    const g2 = threeRuns(gc(H15 + 9), { env: NE }), g2off = threeRuns(gc(H15 + 9));
+    T('[15] a couch pair gone from the start, the main wrote nothing: both seats never entered -- C..F move nothing (off: they do)',
+      g2.allOk && processedOf(runOf(g2, H15 + 9, MTG)).has(keyOf(MTG, H15 + 9)) && [C, D, E, F].every((s) => [g2.r1, g2.r2, g2.r3].every((y) => writesFor(y, 7, s).length === 0))
+      && [C, D, E, F].some((s) => ptsOf(runOf(g2off, H15 + 9, MTG), s) != null) && /team-drop-no-entry [^\n]*: seats 0,1 gone when the match turned/.test(g2.r1.out + g2.r2.out + g2.r3.out),
+      J([C, D, E, F].map((s) => [ptsOf(runOf(g2, H15 + 9, MTG), s), ptsOf(runOf(g2off, H15 + 9, MTG), s)])) + ' ' + (g2.r1.out + g2.r2.out + g2.r3.out).split('\n').filter((l) => /team-drop|turned/.test(l)).join(' | ').slice(0, 400));
+    // (d) seen agreeing earlier, his record rotated off since: B (gone when it turned, came back, no start) wrote his finished
+    //   record on run 1 (deferred by the start floor: his agreement is noted), gone from the shards on runs 2 / 3 -- entered, as off.
+    //   No start record of anybody's: the entry is the pacing gate's first sighting (synth), so his record is on pend.agreed only
+    //   (with starts the key's entry also keeps him on pend.settled, and the agreement is not what lets him in)
+    const H15d = H15 + 10;
+    const noStarts = () => backNoStart(H15d).filter((x) => x.d[0] !== 0xB2);
+    const agreedRuns = (env, script) => {
+      const r1 = runCron(boardsWith(noStarts()), null, env, script);
+      const rest = noStarts().filter((x) => x.sid !== B);
+      const r2 = runCron(boardsWith(rest), advance(r1.state, FLOOR + 1000), env, script);
+      const r3 = runCron(boardsWith(rest), advance(r2.state, v.LEAVE_CONFIRM_MS), env, script);
+      return { r1, r2, r3, allOk: r1.code === 0 && r2.code === 0 && r3.code === 0 };
+    };
+    const ag = agreedRuns(NE), agOff = agreedRuns();
+    T('[15] seen agreeing earlier, his record rotated off: entered -- by place as off, nothing unrated',
+      ag.allOk && agOff.allOk && processedOf(ag.r3).has(keyOf(6, H15d)) && bytes(ag) === bytes(agOff) && [A, C, D].some((s) => ptsOf(runOf(ag, H15d), s) != null)
+      && !/team-drop-no-entry/.test(ag.r1.out + ag.r2.out + ag.r3.out) && /record gone but seen agreeing earlier/.test(ag.r2.out + ag.r3.out),
+      J(ALL4.map((s) => [ptsOf(runOf(ag, H15d), s), ptsOf(runOf(agOff, H15d), s)])) + ' ' + (ag.r2.out + ag.r3.out).split('\n').filter((l) => /leaver|team-drop/.test(l)).join(' | ').slice(0, 400));
+    // (e) Q161's named-loser count skips a turned match: B (never entered, signals of his own) is no unwritten team loss
+    const sigB = { SIGNALS_FILE: { players: { [v.pid(B)]: { g: 3, w: 0, v: 0, f: 0, ns: 0, disp: [0, 0, 0, 0, 0, 0, 0], s1: 0, s2: 0, smax: 0, at: Date.now() } } } };
+    const nlRun = (script) => threeRuns(turnedTable(6, H15 + 11, { noStartB: true }), { env: NE, files: sigB, script });
+    const nl = nlRun();
+    T('[15] Q161 does not count a turned match: B never entered, has signals -- no nl, no named-loser line',
+      nl.allOk && !(sigOf(nl.r3, B).nl | 0) && !/named-loser/.test(nl.r1.out + nl.r2.out + nl.r3.out) && (sigOf(nl.r3, B).g | 0) >= 3, J(sigOf(nl.r3, B)));
     const q = threeRuns(turnedTable(5, H15 + 4, { noStartB: true }), { env: NE });
     T('[15] a quick 2V2: settled, XP paid, nothing else as before', q.allOk && processedOf(q.r2).has(keyOf(5, H15 + 4)) && xpOf(q.r2, A) > 0 && !anyOf(q), String(xpOf(q.r2, A)));
     {
@@ -739,6 +800,16 @@ try {
     M15('the switch not read', [["const TEAM_DROP_NO_ENTRY = process.env.TEAM_DROP_NO_ENTRY === '1';", 'const TEAM_DROP_NO_ENTRY = true;']], 'n3', (script) => threeRuns(turnedTable(6, H9, { noStartB: true }), { script }), (x) => ptsOf(x.r2, A) !== 2530);
     M15('his exit record counts as entering (the B reading)', [['return !!(sid && own.has(pid(sid))); };', 'return !!(sid && (own.has(pid(sid)) || leavers0.some((x) => x.seat === s))); };']], 'n5',
       (script) => threeRuns(quitCs(H15 + 5), { env: NE, script }), (x) => !/team-drop-no-entry/.test(x.r1.out + x.r2.out + x.r3.out));
+    M15('only team 0\'s seats read (r1)', [['for (let s = 0; s < 2 * teamSizeOfMt(matchType); s++) if (((turned.mask >> s) & 1) && !entered(s)', 'for (let s = 0; s < teamSizeOfMt(matchType); s++) if (((turned.mask >> s) & 1) && !entered(s)']], 'r1',
+      (script) => threeRuns(team1(H15 + 7), { env: NE, script }), (x) => [A, B, D].some((s) => [x.r1, x.r2, x.r3].some((y) => writesFor(y, 7, s).length > 0)));
+    M15('the guest does not go where his main goes (r3)', [['!(isGuestSeat(matchType, s) && entered(s - 1))', '!(false && entered(s - 1))']], 'r3',
+      (script) => threeRuns(gb(H15 + 8), { env: NE, script }), (x) => gbytes(x) !== gbytes(g1off));
+    M15('seen agreeing earlier does not count as entered (r2)', [['if (parts.some((p) => p.seat === s) || agreedSeats.indexOf(s) >= 0) return true;', 'if (parts.some((p) => p.seat === s)) return true;']], 'r2',
+      (script) => agreedRuns(NE, script), (x) => bytes(x) !== bytes(agOff));
+    M15('a turned match logged as a named-loser hold too (r4)', [['    if (noRating && !turned && namedLose.length) {', '    if (noRating && namedLose.length) {']], 'r4',
+      (script) => threeRuns(turnedTable(6, H9, { noStartB: true }), { env: NE, script }), (x) => /  named-loser /.test(x.r1.out + x.r2.out + x.r3.out));
+    M15('Q161 counts a turned match (r9)', [['    if (noRating && !turned) {   // O1094: a turned match', '    if (noRating) {   // O1094: a turned match']], 'r9',
+      (script) => nlRun(script), (x) => (sigOf(x.r3, B).nl | 0) > 0);
     M15('a seat gone counts as never entered whatever he wrote', [['& 1) && !entered(s) && ', '& 1) && ']], 'n4', (script) => threeRuns(turnedTable(6, H15), { env: NE, script }), (x) => ptsOf(x.r3, A) !== 2530);
   }
 
