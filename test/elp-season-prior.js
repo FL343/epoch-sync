@@ -18,7 +18,8 @@
 //   [6] a first-day placement (three runs) is seeded on the season's starting lines, lower than on the fixed priors
 //   [7] the real job across the real season turn: season 0 alike with the switch on and off; the opening held back = season 0 still; the
 //       first run of season 1 logs the lines, keeps them and publishes a season-1 table of them with no player counted; the next run
-//       writes nothing; the next day and 15 days on (season 0's tables gone) publish the same lines
+//       writes nothing; the next day and 15 days on (season 0's tables gone) publish the same lines; a placement that settles in that
+//       first run itself (three runs seen before the season has a table: an opening held back, a stalled job) is seeded on them too
 //   [8] wiring pins, the workflow's line
 //   [M] mutations, each must turn its check red
 // Usage: node test/elp-season-prior.js
@@ -196,6 +197,15 @@ function sJob(script) {
   if (a.r.code !== 0 || !/season 1 starts from the lines of season 0 as of 20261231: solo 14\/29\/34\/40\/52\/76\/109/.test(a.line)) e.push('the first run\'s line: ' + a.r.code + ' ' + a.line + a.r.out.slice(-300));
   if (!a.tc || a.tc.season !== 1 || J(passOf(a.tc)) !== J(LAST) || FAMS.some((f) => a.tc.byFam[f].N !== 0)) e.push('the table published: ' + J(a.tc));
   if (!a.solo.elp3 || !a.solo.elp3.sp || J(a.solo.elp3.sp['1'] && a.solo.elp3.sp['1'].byFam) !== J(LAST)) e.push('kept: ' + J(a.solo.elp3));
+  // a placement settled by the opening run itself: the lines are kept before the pass settles, not after
+  const placeAt = (env) => {
+    const x = clone(w), p = v.pid(H.SID(13));
+    [24, 25, 26].forEach((d, i) => v.ratingHistUpsert(x.SOLO_FILE, p, 'solo', 1, 900 + i, d, OPEN + (1 + i) * 60000, 2, 9920 + i, { v7: true, quit: false, v8: true }));
+    const r = job(OPEN + 5 * 60000, x, env, script), c = ((r.solo.hist || {})[v.elpAllKey(p, 1)]) || {};
+    return { code: r.r.code, lp: c.placed ? c.lp : null, Ls: [(c.lv8 && c.lv8.solo ? c.lv8.solo.L : 0)].concat(((c.lvs8 || {}).solo || []).map((y) => y.L)) };
+  };
+  const pOn = placeAt(null), pOff = placeAt({ ELP_SEASON_PRIOR: '' }), wantLp = Math.max.apply(null, pOn.Ls.map((L) => PP.elpLevelSeed8(L, LAST.solo, LAST.solo)));
+  if (pOn.code !== 0 || pOff.code !== 0 || pOn.lp == null || pOn.lp !== wantLp || !(pOff.lp > pOn.lp)) e.push('a placement settled by the opening run: ' + J(pOn) + ', expected ' + wantLp + ', with the switch off ' + J(pOff));
   // the published row on the board from here on (the stub's boards start empty every run): only what the job decides to record counts
   const b = job(OPEN + 12 * 60000, a.r.state, null, script), tabsOf = (x) => (x.solo.elpTab || []).filter((t) => (t.season | 0) === 1);
   if (b.r.code !== 0 || b.line || tabsOf(b).length !== 1) e.push('the next run records again: ' + J([b.line, tabsOf(b).length]));
@@ -260,6 +270,8 @@ caught('damaged lines taken as they are', [['const elpStartLinesOk = (p) => Arra
 caught('the client\'s fixed prior left out of the starts', [["elpCandidateTabs8(st, s, at, nowMs).map((tb) => tb[fam]), [pointsPlan.ELP8.PRIOR[fam]]));", "elpCandidateTabs8(st, s, at, nowMs).map((tb) => tb[fam]), []));"]], sClient);
 caught('the catch-up reads the starting lines as a table of last season\'s players', [['return (b && Array.isArray(b.pass) && b.pass.length === LP_SEG.length) ? { pass: b.pass, n: b.N | 0 } : null;', 'return (b && Array.isArray(b.pass) && b.pass.length === LP_SEG.length) ? { pass: b.pass, n: b.N | 0 } : { pass: elpSeasonPrior8(st, s)[fam], n: 824 };']], sLines);
 caught('the note not called by the lane', [['{ const line = elpSeasonPriorNote(st, seasonId, nowMs); if (line) { stamped = true; console.log(line); } }', '']], sJob, true);
+caught('the lines kept after the pass settled: the opening run places on the fixed priors', [['    { const line = elpSeasonPriorNote(st, seasonId, nowMs); if (line) { stamped = true; console.log(line); } }\n', ''],
+  ['    const done = elpSettleAll(st, seasonId, nowMs);\n', '    const done = elpSettleAll(st, seasonId, nowMs);\n    { const line = elpSeasonPriorNote(st, seasonId, nowMs); if (line) { stamped = true; console.log(line); } }\n']], (p) => sJob(p).filter((x) => /settled by the opening run/.test(x)), true);
 caught('on without the switch', [["SEASON_PRIOR: String(process.env.ELP_SEASON_PRIOR || '') === '1',", 'SEASON_PRIOR: true,']], sJob, true);
 
 console.log(failN ? 'ELP-SEASON-PRIOR: ' + failN + ' FAIL' : 'ELP-SEASON-PRIOR: ALL PASS');
