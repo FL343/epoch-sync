@@ -248,7 +248,7 @@ jobs:
           #   TOP_CURVE_HIGH_LOSS). '0' = off: every line settles by the same function as before; '1' = on: a code push of this one
           #   line, asked for on its own. A number out of its range = off with a warning. Literal lines: the recovery layers replay
           #   this step's env. test/top-curve.js [7] pins them (main channel only).
-          TOP_CURVE: '0'
+          TOP_CURVE: '1'
           TOP_CURVE_FROM: '8000'
           TOP_CURVE_TO: '9999'
           TOP_CURVE_LOSS: '0.6'
