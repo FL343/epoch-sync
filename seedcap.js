@@ -566,7 +566,21 @@ function seatOnlyRecs(m, g, starts) {
   const gated = g.filter((r) => r && r.d && ro[r.d[5] | 0] === v.pid(String(r.w || '')));
   return v.seatOnlyDispute(gated.map((r) => Object.assign({}, r, { steamID: r.w }))) ? gated : null;
 }
-// opt (optional): { starts } -- the reconcile's start rosters (the Q418 seat-only audit; without them that shape is not read)
+// O1310: the records of a team match the reconcile settles without the one who dropped early on the opening host's side
+//   (validate.earlyRefusalAlone): the agreeing records, the ones that settle -- his short record made the vectors differ, and the key was
+//   never capped. Gated by the start roster as seatOnlyRecs. The reconcile lets the start entry go soon after it settled the key, and this
+//   job may come later: with no entry left, the roster the records name stands in for it (read here only; it can only bring an audit
+//   about). null = not this shape, or the switch is off here (seedcap.yml T2_EARLY_SETTLE).
+function earlyAloneRecs(m, g, starts) {
+  if (!v.T2_EARLY || !starts || !g || !g.length || !v.isSubScoreMt(g[0].d[2] | 0)) return null;
+  const named = v.rosterConsensus(g);
+  const p = starts[m] || { roster: Object.fromEntries(Object.keys(named).map((s) => [s, v.pid(String(named[s]))])) }, ro = v.seatGateRoster(p);
+  if (!ro) return null;
+  const seated = g.filter((r) => r && r.d && v.pid(String(r.w || '')) === ro[r.d[5] | 0]);
+  const ea = v.earlyRefusalAlone(seated.map((r) => Object.assign({}, r, { steamID: String(r.w), dispCode: r.d[10 + (r.d[8] | 0)] | 0, src: r })), p);
+  return ea ? ea.rest.map((r) => r.src) : null;
+}
+// opt (optional): { starts } -- the reconcile's start rosters (the Q418 seat-only audit, O1310; without them those shapes are not read)
 function pendingOfGroup(st, m, g, opt) {
   const g0 = g;   // O1006 chars=: every record of the match key, before the Q415 rejoin-aside / Q438 common rewrite / Q68 narrowing below (a record left out of the audited subset still says who played; the union only grows = the cap only loosens)
   // cloud audit Q415: a writer's own earlier 'host-left' / 'level-begin-timeout' / 'migrate-disband' result of a friends' room he
@@ -597,7 +611,9 @@ function pendingOfGroup(st, m, g, opt) {
       const nos = (d) => { const p = d[8] | 0; return p >= 1 && d.length > 10 + p && (d[10 + p] | 0) === v.DISP_NOSUMMARY && !v.isEndlessMt(d[2] | 0); };
       const vk = (r) => r.d.slice(10, 10 + pc0).join(',');
       const vg = g.filter(r => !nos(r.d));
-      if (vg.length && vg.length < g.length && g.every(r => (r.d[8] | 0) === pc0) && vg.every(r => vk(r) === vk(vg[0]))) g = vg;
+      const alone = earlyAloneRecs(m, g, opt && opt.starts);   // O1310
+      if (alone) g = all = alone;
+      else if (vg.length && vg.length < g.length && g.every(r => (r.d[8] | 0) === pc0) && vg.every(r => vk(r) === vk(vg[0]))) g = vg;
       else {
         const ee = v.earlyEndVerdict(g);   // cloud audit Q414: the reconcile sets the early writer's records aside (see pickAuditable); read where Q339 does not claim the group
         // cloud audit Q339: records that differ only by the lifts a host migration left unchecked, every seat they name gone
@@ -732,6 +748,16 @@ function pickAuditable(st, groups, opt) {
     const x = pendingOfGroup(st, m, groups[m]);
     if (x) { x.re = 1; x.ee = 1; pending.push(x); }
   }
+  // O1310: the early refusal lands minutes before the others' records too -- an audit taken on it alone is taken again, once, on theirs
+  //   (marked al, as ee above)
+  const aloneNow = (m) => !!(opt && opt.starts && earlyAloneRecs(m, groups[m], opt.starts));
+  for (const x of pending) if (!x.al && aloneNow(x.m)) x.al = 1;
+  for (const m of Object.keys(groups)) {
+    const a = st.audited[m];
+    if (!a || a.al || !aloneNow(m)) continue;
+    const y = pendingOfGroup(st, m, groups[m], { starts: opt.starts });
+    if (y) { y.re = 1; y.al = 1; pending.push(y); }
+  }
   return pending;
 }
 // groups the pending list cannot audit (forged pick log): remembered as audited-with-error (fail-open, once), removed from the list
@@ -863,6 +889,7 @@ function applyAudit(st, pending, cliMap, processed, t, opt) {
     const k = coreOfVerdict(r, primary), ov = r.via === 'overlap';   // O198 v1: which world answered (k) + overlap max
     st.audited[x.m] = { c: capEff, s: Math.max.apply(null, x.scores), o: overSeats.length ? 1 : 0, t, k };
     if (ov) st.audited[x.m].ov = 1;
+    if (x.al) st.audited[x.m].al = 1;   // O1310 (pickAuditable, as ee)
     if (x.ee) st.audited[x.m].ee = 1;   // Q414: audited on the finishers' vector (pickAuditable takes no other audit of the key after it)
     // O784: only a first audit counts toward the core's honest audits (the O285 (1) observation exit) and its hourly over-cap
     //   rate (the O198 alert): a re-audit of a group the state forgot would fill a new core's window with old matches
@@ -1451,7 +1478,7 @@ async function main() {
     ' suspects=' + Object.keys(st.suspects).length + ' corrections=' + st.corrections.length);
 }
 
-module.exports = { STARTS_FILE, seatOnlyRecs, LEGACY_AUDITED_KEEP, FOLD_MIN, SEEN_W, SEEN_W_MIN, SEEN_MAX_BYTES, seenToken, seenValid, knownAudit, auditLossOf, pruneAudits,
+module.exports = { STARTS_FILE, earlyAloneRecs, seatOnlyRecs, LEGACY_AUDITED_KEEP, FOLD_MIN, SEEN_W, SEEN_W_MIN, SEEN_MAX_BYTES, seenToken, seenValid, knownAudit, auditLossOf, pruneAudits,
   coreFirstSeen, honestSince, observationOf, observedAlerts, SC_OBS_H, SC_OBS_N, pendingOfGroup, coreOfVerdict, coreStat, coreRate24, coreAlerts, standingT1, convictedFor, replayCandidates, applyReplay, headHashOf, coreHashOf,
   REPLAY_DAYS, REPLAY_MAX, CONVICTION_KEEP, SC_RATE_PERMIL, SC_RATE_MIN_OVER, CORE_HOURS_KEEP,
   reversedFor, selectCores, resolveCores, mergeCaps, corePathOf, OVERLAP_GRACE_MS, OVERLAP_MAX_MS, cliSupportsRerolls, cliSupportsClassic, cliSupportsBuilds, cliSupportsFee, cliSupportsRv, cliSupportsChars, cliSupportsPact, needPact, pactAltOf, linesFor, linesOfAll, foldPactAlt, charsOfGroup, charsTokOf, capParamsOf, cliLineOf, cliSupportsBuild, chainKey, chainStartBank, tailOf, coreForBuildNum, selfSeatsOf, pickAuditable, takeSkips, applyAudit, pruneState, readGroups, coresForNow, auditPending, runCli, loadState, saveState, SC_STATE_FILE, VETO_KEEP_MIN, CHAIN_LEGACY_KEEP_MIN, CHAIN_KEEP_MIN, offensePlanOf, writeOffense, mailDecision, sendAlertMail, alertMailText, rejectWindowsOf, OFFENSE_LB, OFFENSE_MAGIC, SC_MAIL_MIN_OVER, SC_MAIL_SUS_MIN };

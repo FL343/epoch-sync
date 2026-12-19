@@ -1,0 +1,221 @@
+'use strict';
+// O1310 (2026-12-20): a quick / ranked 2V2 or 3V3 one player dropped out of around the team gamble, who never came back. His client wrote the
+//   early refusal at the drop, the key read as a lone dissent (Q51), and a first strike left the match unsettled for everybody. Now, when he
+//   sat on the opening host's own side and every other account of the start roster wrote an agreeing record, it settles without him
+//   (validate.js earlyRefusalAlone, the switch T2_EARLY_SETTLE); he is excused: no leave, no points moved. Anything else: the old rule.
+//   [1] the shape, in process: what it takes (quick, ranked, a 2V2, a couch pair at the table, a match that turned into a brawl) and everything
+//       it must leave alone
+//   [2] the real main() over the live order (starts; his refusal; the others' records minutes on): held for the grace, then settled --
+//       the five are paid, he is no leaver and pays nothing; the same writes and state as the Q443 settle of a second strike (the marks of
+//       the strike aside); beside a match he wrote nothing for: the five get the same
+//   [3] left alone, through the main(): the opposing side, a sixth account without a record, the switch off, a key judged free before
+//   [4] the stored verdict: a later run settles it with him still excused when his record is gone; his finished record that comes before
+//       the settle settles everybody
+//   [5] the strike: marked er, counts towards settling a later match of his, never towards convicting him (with the Q443 hold off too)
+//   [6] seedcap: the key is audited on the five's scores; audited before on the refusal alone = taken again, once; switch off = as before
+//   [7] wiring: the line in validate.yml and in seedcap.yml's main-channel step, nowhere else
+//   [M] mutants
+// Usage: node test/early-refusal-alone.js
+const fs = require('fs'), path = require('path');
+for (const k of ['PT_MODE', 'APPLY_MMR', 'ABSENT_GRACE_MS', 'STARTS_MATURITY_MS', 'GITHUB_STEP_SUMMARY', 'T2LD_K', 'T2LD_WINDOW_MS', 'T2LD_HOLD_LONE']) delete process.env[k];
+process.env.STATE_SALT = 's'; process.env.T2_EARLY_SETTLE = '1';
+const H = require('./lib/settle-stub.js');
+const v = require(path.join(H.ROOT, 'validate.js')), sc = require(path.join(H.ROOT, 'seedcap.js'));
+
+let failN = 0;
+const T = (label, cond, detail) => { if (cond) console.log('  ok    ' + label); else { failN++; console.log('  FAIL  ' + label + (detail ? ' -- ' + detail : '')); } };
+const J = JSON.stringify, MIN = 60000, HOUR = 3600000, DAY = 24 * HOUR;
+const P = [7310, 7311, 7312, 7313, 7314, 7315].map(H.SID);   // 3V3: seats 0-2 the opening host's side, 3-5 the other
+const FIN = [9200, 8100, 7400, 6900, 6300, 5800], DIS = [3100, 2800, 2500, 2600, 2200, 1900];
+const X = 1;   // the seat that drops
+const pids = (ros) => Object.fromEntries(ros.map((s, i) => [i, s]).filter(([, s]) => s !== '0').map(([i, s]) => [i, v.pid(s)]));
+// his own side wins unless o.win; o.conv = the match turned into a brawl (ranks = places by money), its block on every finished record
+const TDB = (from, mask) => [0xEB | (1 << 8) | (4 << 16), from, mask, 0, 0];
+function resD(mt, hash, seat, o) {
+  o = o || {};
+  const ros = o.ros || P, ts = ros.length / 2, win = o.win | 0, team = (seat / ts) | 0, sco = o.sc || FIN.slice(0, ros.length);
+  const rank = o.rank != null ? o.rank : o.conv ? 1 + sco.filter((x) => x > sco[seat]).length : (team === win ? 1 + seat % ts : ts + 1 + seat % ts);
+  const d = H.rec(0xB1, mt, hash, seat, rank, rank === 1 || (!o.conv && team === win && rank > 0), ros, sco, o.disp | 0);
+  if (o.lv != null) d[7] = (o.lv << 1) | (d[7] & 1);
+  d[9] = o.dur || 780;
+  if (o.tag != null) d.push(0x74320000 | o.tag);
+  if (o.conv) d.push(...TDB(o.conv[0], o.conv[1]));
+  return d;
+}
+const earlyD = (mt, hash, o) => { o = o || {}; const ros = o.ros || P; return resD(mt, hash, o.seat != null ? o.seat : X, Object.assign({ rank: 0, disp: 2, lv: 2, dur: 300, sc: DIS.slice(0, ros.length) }, o, { conv: null })); };
+const parsed = (sid, d, i) => ({ steamID: sid, shard: i | 0, d, dispCode: d[10 + (d[8] | 0)] | 0, disp: v.dispName(d[10 + (d[8] | 0)] | 0), roster: v.decodeRoster(d) });
+// the key as it stands after the grace: his refusal, the others' finished records
+function group(mt, hash, o) {
+  o = o || {}; const ros = o.ros || P, at = o.seat != null ? o.seat : X;
+  return ros.map((sid, s) => (sid === '0' ? null : s === at ? parsed(sid, earlyD(mt, hash, Object.assign({ ros, seat: at }, o.dis || {})), s) : parsed(sid, resD(mt, hash, s, Object.assign({ ros, win: o.win, conv: o.conv, sc: o.sc }, (o.fin && o.fin[s]) || {})), s))).filter(Boolean);
+}
+const start = (ros) => ({ t0: Date.now() - 20 * MIN, roster: pids(ros || P) });
+const vecOf = (r) => J(r.d.slice(10, 10 + (r.d[8] | 0)));
+const asSc = (r) => ({ d: r.d, roster: r.roster, w: String(r.steamID) });
+
+const mutants = [];
+function mutant(from, to, tag) {
+  const src = fs.readFileSync(path.join(H.ROOT, 'validate.js'), 'utf8');
+  if (src.split(from).length !== 2) { T(tag + ' mutant anchor found exactly once', false, from.slice(0, 90)); return null; }
+  const out = path.join(H.ROOT, '.mutant-early-alone-' + process.pid + '-' + mutants.length + '-validate.js');
+  fs.writeFileSync(out, src.replace(from, () => to)); mutants.push(out); return out;
+}
+
+const BOARDS = () => [{ id: 5, name: 'progress', entries: [] }, { id: 6, name: 'rating', entries: [] }, { id: 7, name: 'points', entries: P.map((s) => ({ steamID: s, score: 2000 })) }, { id: 8, name: 'cp_bank', entries: [] }, { id: 9, name: 'trust_tier', entries: [] }];
+// the live order. o.seat: who drops; o.none: he wrote nothing at all; o.miss: this seat's finished record never comes; o.back: his finished record
+//   comes with that step; o.gone: his refusal is off the shards from that step on; o.env / o.script / o.seed
+function play(mt, hash, o) {
+  o = o || {};
+  const at = o.seat != null ? o.seat : X, ros = P;
+  const st = ros.map((sid, s) => ({ sid, d: H.rec(0xB2, mt, hash, s, 0, false, ros, null) }));
+  const dis = { sid: ros[at], d: earlyD(mt, hash, { seat: at }) }, own = { sid: ros[at], d: resD(mt, hash, at, { win: o.win }) };
+  const fin = ros.map((sid, s) => ({ sid, d: resD(mt, hash, s, { win: o.win, conv: o.conv }) })).filter((_, s) => s !== at && s !== o.miss);
+  const at2 = (i) => st.concat(o.none || (o.gone != null && i >= o.gone) ? [] : [dis], i >= 2 ? fin : [], o.back != null && i >= o.back ? [own] : []);
+  const gaps = [0, 4 * MIN, 10 * MIN, 6 * MIN, 10 * MIN, 30 * MIN, 2 * HOUR, 10 * MIN], runs = [];
+  let state = null;
+  for (let i = 0; i < gaps.length; i++) {
+    const files = state ? H.advance(state, gaps[i]) : (o.seed ? JSON.parse(J(o.seed)) : null);
+    const r = H.runCron(H.shardBoards(i === 0 ? st : at2(i), BOARDS()), files, Object.assign({ T2_EARLY_SETTLE: '1' }, o.env || {}), o.script || null, 'early-alone');
+    runs.push(r); state = r.state;
+    if (r.code !== 0) break;
+  }
+  return { runs, key: H.keyOf(fin[0].d), ok: runs.length === gaps.length && runs.every((r) => r.code === 0) };
+}
+const last = (m) => m.runs[m.runs.length - 1], sg = (r) => r.state.SIGNALS_FILE || {};
+const verdict = (m) => (sg(last(m)).t2lv || {})[m.key] || {};
+const posts = (m, b, sid) => m.runs.reduce((a, r) => a.concat(H.postsOf(r, b, sid).map((x) => x.score)), []);
+const leaves = (m, sid) => Math.max(...m.runs.map((r) => ((r.state.LEAVERS_FILE || {})[v.pid(sid)] || {}).leaves | 0));
+const strikes = (m, sid) => (sg(last(m)).t2ld || {})[v.pid(sid)] || [];
+const others = (at) => P.filter((_, s) => s !== at);
+const pay = (m, at) => J(others(at).map((s) => [posts(m, 5, s), posts(m, 6, s).length, posts(m, 7, s)]));
+const settledRun = (m) => m.runs.findIndex((r) => posts({ runs: [r] }, 6, P[0]).length > 0);
+const prior = (mt, sid, n, extra) => ({ SIGNALS_FILE: { players: {}, t2ld: { [v.pid(sid)]: Array.from({ length: n }, (_, i) => Object.assign({ m: (111 + i) + '_222_' + mt, t: Date.now() - (5 + i) * DAY, h: v.pid(H.SID(7399)), o: 0 }, extra || {})) } } });
+
+console.log('=== a 2V2 / 3V3 one player dropped out of early on the opening host\'s side settles without him (O1310) ===');
+try {
+  // ---- [1] the shape ----
+  {
+    const E = (g, p) => v.earlyRefusalAlone(g, p === undefined ? start() : p, vecOf);
+    const g = group(8, 0x7310), x = E(g);
+    T('[1] quick 3V3: seat 1 named, the five agreeing records', !!x && x.sid === P[1] && x.seat === 1 && x.rest.length === 5 && x.rest.every((r) => r.steamID !== P[1]));
+    T('[1] ranked 3V3, a mixed table, his side losing, seat 2, and the codes 3 and 4', !!E(group(9, 0x7311)) && !!E(group(8 | (0x3F << 11), 0x7312)) && !!E(group(8, 0x7313, { win: 1 })) && !!E(group(8, 0x7314, { seat: 2 }))
+      && [3, 4].every((c) => !!E(group(8, 0x7315 + c, { dis: { disp: c } }))));
+    const q = P.slice(0, 4);
+    T('[1] a 2V2 (three agreeing)', !!E(group(5, 0x7320, { ros: q }), start(q)));
+    const c6 = [P[0], '0', P[2], P[3], '0', P[5]], cmt = 8 | (((1 << 1) | (1 << 4)) << 17);   // seats 1 and 4: guests of 0 and 3
+    T('[1] couch guests at the table (four accounts, six seats)', !!E(group(cmt, 0x7321, { ros: c6, seat: 2 }), start(c6)));
+    T('[1] a match that turned into a brawl, with and without his seat among the gone', !!E(group(8, 0x7322, { conv: [2, 1 << X] })) && !!E(group(8, 0x7323, { conv: [2, 1 << 4] })));
+    const no = (why, grp, p) => T('[1] left alone: ' + why, v.earlyRefusalAlone(grp, p === undefined ? start() : p, vecOf) === null);
+    no('he sat on the other side', group(8, 0x7330, { seat: 3 }));
+    no('he is the opening host himself', group(8, 0x7331, { seat: 0 }));
+    no('another account of the start roster wrote nothing', group(8, 0x7332).filter((r) => r.steamID !== P[4]));
+    no('the opening host wrote nothing', group(8, 0x7333).filter((r) => r.steamID !== P[0]));
+    no('a second one refused', group(8, 0x7334, { fin: { 2: { rank: 0, disp: 2, lv: 2, sc: DIS } } }));
+    no('the others disagree on the scores', group(8, 0x7335, { fin: { 5: { sc: FIN.map((s) => s + 1) } } }));
+    no('the others disagree on the winner', group(8, 0x7336, { fin: { 5: { rank: 1 } } }));
+    no('no start roster', group(8, 0x7337), null);
+    no('a start roster its voters split / a first-sighting entry', group(8, 0x7338), Object.assign(start(), { split: 1 }));
+    no('a first-sighting entry', group(8, 0x7339), Object.assign(start(), { synth: 1 }));
+    no('the start roster seats him elsewhere', group(8, 0x733A), { roster: Object.assign(pids(P), { 1: v.pid(P[2]), 2: v.pid(P[1]) }) });
+    no('the start roster seats an account the records do not know', group(8, 0x733B), { roster: Object.assign(pids(P), { 4: v.pid(H.SID(7398)) }) });
+    no('his record names a seat', group(8, 0x733C, { dis: { tag: 1 } }));
+    no('his record is as long as theirs', group(8, 0x733D, { dis: { lv: 6 } }));
+    no('his record ended by his own choice (5)', group(8, 0x733E, { dis: { disp: 5 } }));
+    no('a brawl code, a friends\' room', group(3, 0x733F));
+    { const a = group(8, 0x7340); a.t2Aside = [{ sid: P[0], seat: 0 }]; no('the opening host had dropped and come back himself', a); }
+    { const own = [P[0], P[1], P[2], '0', '0', '0']; no('nobody of the other side among the writers', group(8, 0x7341, { ros: own }), start(own)); }
+  }
+  // ---- [2] the main() ----
+  const PAID = {};
+  for (const [nm, mt, hash] of [['quick', 8, 0x7350], ['ranked', 9, 0x7351]]) {
+    const m = play(mt, hash), none = play(mt, hash, { none: true }), q443 = play(mt, hash, { env: { T2_EARLY_SETTLE: '' }, seed: prior(mt, P[X], 1) }), same = play(mt, hash, { seed: prior(mt, P[X], 1) });
+    PAID[mt] = m;
+    T('[2] ' + nm + ': held while his finished record may come, then settled: the five rated once, nobody a leaver', m.ok && settledRun(m) >= 3 && others(X).every((s) => posts(m, 6, s).length === 1) && P.every((s) => leaves(m, s) === 0)
+      && m.runs.slice(0, settledRun(m)).some((r) => /wrote only an early team-gamble refusal/.test(r.out)) && m.runs.some((r) => /settles without him: an early refusal on the opening host's side/.test(r.out)), J([m.ok, settledRun(m), others(X).map((s) => posts(m, 6, s).length), P.map((s) => leaves(m, s))]));
+    T('[2] ' + nm + ': nothing of his moves (no rating, no points, no fine); flagged once; the verdict stored with his excuse', posts(m, 6, P[X]).length === 0 && posts(m, 7, P[X]).length === 0 && verdict(m).v === 'settle' && J(verdict(m).ex) === J([v.pid(P[X])])
+      && strikes(m, P[X]).length === 1 && strikes(m, P[X])[0].er === 1, J([posts(m, 6, P[X]), posts(m, 7, P[X]), verdict(m), strikes(m, P[X])]));
+    // the settle of a second strike under the Q443 hold is the treatment he had before: every write the same, the state too but for the marks
+    const clean = (r) => { const s = JSON.parse(J(sg(r))); for (const k of Object.keys(s.t2ld || {})) for (const e of s.t2ld[k]) { delete e.er; delete e.hd; delete e.t; } const t = s.t2lv || {}; for (const k of Object.keys(t)) delete t[k].t; return J([s.t2ld, t]); };
+    T('[2] ' + nm + ': as the Q443 settle of a second strike, but for the mark on the strike', pay(same, X) === pay(q443, X) && clean(last(same)) === clean(last(q443)) && settledRun(same) === settledRun(q443), J([pay(same, X), pay(q443, X)]));
+    T('[2] ' + nm + ': the five get what they get when he wrote nothing (there he is a leaver)', pay(m, X) === pay(none, X) && leaves(none, P[X]) === 1, J([pay(m, X), pay(none, X), leaves(none, P[X])]));
+  }
+  {
+    const lost = play(9, 0x7352, { win: 1 }), lostNone = play(9, 0x7352, { win: 1, none: true });
+    T('[2] ranked, his side lost: his teammates pay no more than when he wrote nothing', lost.ok && [0, 2].every((s) => posts(lost, 7, P[s]).slice(-1)[0] >= posts(lostNone, 7, P[s]).slice(-1)[0]), J([0, 2].map((s) => [posts(lost, 7, P[s]), posts(lostNone, 7, P[s])])));
+    // (a match that turned moves no hidden rating, whoever wrote what)
+    for (const [why, seat] of [['his seat among the gone', X], ['another seat gone', 4]]) {
+      const conv = play(9, 0x7353 + seat, { conv: [2, 1 << seat] }), convNone = play(9, 0x7353 + seat, { conv: [2, 1 << seat], none: true });
+      T('[2] ranked, turned into a brawl (' + why + '): the five get what they get when he wrote nothing, he pays nothing', conv.ok && others(X).every((s) => posts(conv, 7, s).length === 1) && pay(conv, X) === pay(convNone, X)
+        && posts(conv, 7, P[X]).length === 0 && leaves(conv, P[X]) === 0 && leaves(convNone, P[X]) === 1, J([pay(conv, X), pay(convNone, X)]));
+    }
+  }
+  // ---- [3] left alone ----
+  const free = (m, at) => m.ok && verdict(m).v === 'free' && P.every((s) => posts(m, 6, s).length === 0) && strikes(m, P[at]).length === 1 && strikes(m, P[at])[0].er == null;
+  T('[3] on the other side: unsettled as before', free(play(8, 0x7360, { seat: 3 }), 3));
+  T('[3] a sixth account whose record never came: unsettled as before', (() => { const m = play(8, 0x7361, { miss: 4 }); return m.ok && verdict(m).v !== 'settle' && P.every((s) => posts(m, 6, s).length === 0); })());
+  T('[3] the switch off (unset, \'0\', \'on\'): unsettled as before', ['', '0', 'on'].every((e, i) => free(play(8, 0x7362 + i, { env: { T2_EARLY_SETTLE: e } }), X)));
+  {
+    const key = H.keyOf(resD(8, 0x7366, 0)), seed = { SIGNALS_FILE: { players: {}, flagged: { [key]: Date.now() - HOUR }, t2ld: { [v.pid(P[X])]: [{ m: key, t: Date.now() - HOUR, h: v.pid(P[0]), o: 0 }] }, t2lv: { [key]: { p: v.pid(P[X]), t: Date.now() - HOUR, v: 'free' } } } };
+    const m = play(8, 0x7366, { seed });
+    T('[3] judged free before the rule came: stays free', m.ok && verdict(m).v === 'free' && P.every((s) => posts(m, 6, s).length === 0));
+  }
+  // ---- [4] the stored verdict ----
+  {
+    const at = settledRun(PAID[8]);
+    const gone = play(8, 0x7370, { gone: at });
+    T('[4] his refusal off the shards when it settles: he is excused all the same', gone.ok && others(X).every((s) => posts(gone, 6, s).length === 1) && leaves(gone, P[X]) === 0, J([at, others(X).map((s) => posts(gone, 6, s).length), leaves(gone, P[X])]));
+    const back = play(8, 0x7371, { back: 3 });
+    T('[4] his finished record came while the key was held: all six settle, nobody struck', back.ok && P.every((s) => posts(back, 6, s).length === 1) && strikes(back, P[X]).length === 0, J([P.map((s) => posts(back, 6, s).length), strikes(back, P[X])]));
+  }
+  // ---- [5] the strike ----
+  {
+    const next = (extra, env, seat) => play(9, 0x7380, { seat: seat == null ? 3 : seat, seed: prior(9, P[seat == null ? 3 : seat], 1, extra), env });
+    const held = next({ er: 1 }), was = next({});
+    T('[5] a later refusal on the other side, after one of these: settles as after any strike, he is excused', held.ok && verdict(held).v === 'settle' && leaves(held, P[3]) === 0 && pay(held, 3) === pay(was, 3), J([verdict(held), leaves(held, P[3])]));
+    const off = { T2LD_HOLD_LONE: '0' }, convict = next({}, off), spare = next({ er: 1 }, off);
+    T('[5] with the Q443 hold off: a plain first strike convicts on the second, one of these does not', leaves(convict, P[3]) === 1 && leaves(spare, P[3]) === 0 && verdict(spare).v === 'settle', J([leaves(convict, P[3]), leaves(spare, P[3]), verdict(spare)]));
+    const again = play(9, 0x7381, { seed: prior(9, P[X], 3), env: off });
+    T('[5] with the hold off and three strikes behind him: this shape still settles without convicting him', again.ok && verdict(again).v === 'settle' && leaves(again, P[X]) === 0);
+  }
+  // ---- [6] seedcap ----
+  {
+    const g = group(8, 0x7390).map(asSc), m = H.keyOf(g[0].d), starts = { [m]: start() }, st = () => ({ audited: {}, chain: {} });
+    const x = sc.pendingOfGroup(st(), m, g, { starts });
+    T('[6] audited on the five\'s scores, the five its claimants', !!x && J(x.scores) === J(FIN) && J(x.self) === J([0, 2, 3, 4, 5]) && x.w === 5, J(x && [x.scores, x.self, x.w]));
+    const outside = g.concat([Object.assign(asSc(parsed(H.SID(7397), resD(8, 0x7390, 4, { sc: DIS }), 9)))]);
+    T('[6] a record of an account the start roster does not seat changes nothing', (() => { const y = sc.pendingOfGroup(st(), m, outside, { starts }); return !!y && J(y.scores) === J(FIN); })());
+    const p = sc.pickAuditable(st(), { [m]: g }, { starts });
+    T('[6] picked once, marked al', p.length === 1 && p[0].al === 1 && !p[0].re);
+    const alone = { audited: { [m]: { c: 50000, s: 3100, o: 0, t: 1, k: 'root' } }, chain: {} }, p2 = sc.pickAuditable(alone, { [m]: g }, { starts });
+    T('[6] audited before on the refusal alone: taken again, once, on the five\'s scores', p2.length === 1 && p2[0].re === 1 && p2[0].al === 1 && J(p2[0].scores) === J(FIN)
+      && sc.pickAuditable({ audited: { [m]: { c: 1, s: 1, o: 0, t: 1, k: 'root', al: 1 } }, chain: {} }, { [m]: g }, { starts }).length === 0);
+    T('[6] settled already, its start entry gone: audited all the same, by the roster the records name', (() => { const y = sc.pendingOfGroup(st(), m, g, { starts: {} }); return !!y && J(y.scores) === J(FIN) && J(y.self) === J([0, 2, 3, 4, 5]); })());
+    T('[6] a start entry its voters split, a caller without the starts file, or the other side: not auditable, as before', sc.pendingOfGroup(st(), m, g, {}) === null && sc.pendingOfGroup(st(), m, g, { starts: { [m]: Object.assign(start(), { split: 1 }) } }) === null && (() => { const h = group(8, 0x7391, { seat: 3 }).map(asSc), k = H.keyOf(h[0].d); return sc.pendingOfGroup(st(), k, h, { starts: { [k]: start() } }) === null; })());
+    const r = require('child_process').spawnSync(process.execPath, ['-e', 'const s=require(process.argv[1]);process.stdout.write(String(s.earlyAloneRecs(process.argv[2],JSON.parse(process.argv[3]),JSON.parse(process.argv[4]))))', path.join(H.ROOT, 'seedcap.js'), m, J(g), J(starts)], { env: Object.assign({}, process.env, { T2_EARLY_SETTLE: '' }), encoding: 'utf8' });
+    T('[6] the switch off in the audit step: not auditable, as before', r.status === 0 && r.stdout === 'null', r.stderr.slice(0, 200));
+    T('[6] applyAudit keeps the mark', /if \(x\.al\) st\.audited\[x\.m\]\.al = 1;/.test(fs.readFileSync(path.join(H.ROOT, 'seedcap.js'), 'utf8')));
+  }
+  // ---- [7] wiring ----
+  {
+    const y = (f) => fs.readFileSync(path.join(H.ROOT, '.github/workflows', f), 'utf8'), n = (s) => (s.match(/^ {10}T2_EARLY_SETTLE: '1'/gm) || []).length;
+    const sy = y('seedcap.yml'), step = sy.slice(sy.lastIndexOf('- name:', sy.indexOf('SEEDCAP_CHANNEL: ea')), sy.indexOf('run: node seedcap.js', sy.indexOf('SEEDCAP_CHANNEL: ea')));
+    T('[7] validate.yml and the main channel\'s audit step carry the same line; the other channels none', n(y('validate.yml')) === 1 && n(sy) === 1 && n(step) === 1 && n(y('demo.yml')) === 0 && n(y('playtest.yml')) === 0);
+  }
+  // ---- [M] mutants ----
+  {
+    const E = (file, grp, p) => { const mv = require(file); return mv.earlyRefusalAlone(grp, p === undefined ? start() : p, vecOf); };
+    const unit = (tag, from, to, grp, p) => { const s = mutant(from, to, tag); if (s) T('[M] ' + tag + ' -> [1]', v.earlyRefusalAlone(grp, p === undefined ? start() : p, vecOf) === null && E(s, grp, p) !== null); };
+    unit('the side is not asked', 'if (!ld || ld.opp || !ld.host', 'if (!ld || !ld.host', group(8, 0x73A0, { seat: 3 }));
+    unit('the others on the start roster are not asked', "  for (const s of Object.keys(ro)) if (ro[s] != null && ro[s] !== me && !wrote.has(ro[s])) return null;\n", '', group(8, 0x73A1).filter((r) => r.steamID !== P[4]));
+    unit('his record may be as long as theirs', ' || !rejoinEarlyOnly(ld.recs, ld.rest)) return null;\n  const me', ') return null;\n  const me', group(8, 0x73A2, { dis: { lv: 6 } }));
+    unit('the host who came back is not asked', "  if ((g.t2Aside || []).some((a) => (a.seat | 0) === 0)) return null;\n", '', (() => { const a = group(8, 0x73A3); a.t2Aside = [{ sid: P[0], seat: 0 }]; return a; })());
+    unit('his seat on the start roster is not asked', "  if (ro[ld.seat] !== me) return null;\n", '', group(8, 0x73A4), { roster: Object.assign(pids(P), { 1: v.pid(P[2]), 2: v.pid(P[1]) }) });
+    { const own = [P[0], P[1], P[2], '0', '0', '0']; unit('the other side is not asked', "  if (!ld.rest.some((r) => teamOfSeat(r.d[5] | 0, ts) !== teamOfSeat(0, ts))) return null;\n", '', group(8, 0x73A5, { ros: own }), start(own)); }
+    const ms = mutant("else if (vd === 'settle' && list.some((e) => e && e.er) &&", "else if (false && vd === 'settle' && list.some((e) => e && e.er) &&", 'the mark not read');
+    if (ms) T('[M] the mark on the strike not read -> [5] convicts him', leaves(play(9, 0x73B0, { seat: 3, seed: prior(9, P[3], 1, { er: 1 }), env: { T2LD_HOLD_LONE: '0' }, script: ms }), P[3]) === 1);
+    const ex = mutant("if (alone) { vd = 'alone'; cur.er = 1;", "if (alone) { vd = 'settle'; cur.er = 1;", 'he is not excused');
+    if (ex) T('[M] settled but not excused (the hold off) -> [2] he is a leaver', leaves(play(9, 0x73B1, { env: { T2LD_HOLD_LONE: '0' }, script: ex }), P[X]) === 1);
+  }
+} finally { for (const f of mutants) { try { fs.unlinkSync(f); } catch (e) {} } }
+console.log(failN ? ('early-refusal-alone: ' + failN + ' FAIL') : 'early-refusal-alone: all ok');
+process.exit(failN ? 1 : 0);
