@@ -300,8 +300,8 @@ jobs:
           #   included, never under their tier. '' = off: recorded and logged, no point moves. On = all seven numbers, e.g.
           #   'days=2 games=2 loss=100 from=8000 top=100 first=20261224 stop=120' (first: the first day judged, at 14:00 UTC of that
           #   date; stop: a job that stood still this many minutes inside the window judges nobody; anything else reads as off and warns). From season 1 on nothing reads this line. A literal: the
-          #   recovery layers replay this step's env. The quick stop without a push: the secret SEASON_DECAY = shadow (the recovery
-          #   layers do not have it). test/decay-s0.js pins the line (main channel only).
+          #   recovery layers replay this step's env. The quick stop without a push: the secret SEASON_DECAY = shadow (a recovery
+          #   layer never takes points: validate.js MAIN_CHAIN). test/decay-s0.js pins the line (main channel only).
           DECAY_S0: ''
           # O1152 H3: three switches with no code push (the coordinator 2026-12-02 / 12-04), each a repository SECRET (gh secret set):
           #   not a repository variable -- the disaster-recovery layers rebuild this step's env and refuse to settle on any `${{ vars.X }}`

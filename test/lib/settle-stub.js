@@ -37,7 +37,7 @@ const SCRUB_LISTED = ['PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'ALLOW_TEST', 'DE
   'SHARD_STRICT_BODY', 'CP_LB', 'TRUST_LB', 'REPORT_LB', 'START_CONFIRM_MS', 'SIG_PAIR_WINDOW_MS', 'RS_THRESHOLD', 'RS_UPSET_BONUS', 'RS_STRONG_UPSET_LOSS',
   'RS_SOLO_VS_TRIO', 'RS_TRIO_WIN', 'LEAVER_LP_PENALTY', 'CRON_PULSE_LB', 'TIERCUT_CARRIER_SID', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_EASE', 'LP_LAST_HOLD_MS', 'MSIG_BOTS', 'MSIG_PAIR',
   'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB', 'PASS_WRITES_PER_RUN', 'PASS_PROMOTE_PER_RUN', 'PASS_WRITE_BUDGET_S', 'PASS_STOP_AT_S',   // O1014
-  'ROW_LAST_HOLD_MS', 'ROW_MISS_READ', 'GIVEBACK_PER_RUN', 'SEASON_GRANTS', 'SEASON_GRANTS_PER_RUN', 'SEASON_GRANT_EXCLUDE', 'SEASON_OPEN_HOLD', 'SEASON_DECAY', 'DECAY_MIN_GATE',   // O1220; O1152 H3; O1152 H3 + the opening hold
+  'ROW_LAST_HOLD_MS', 'ROW_MISS_READ', 'GIVEBACK_PER_RUN', 'SEASON_GRANTS', 'SEASON_GRANTS_PER_RUN', 'SEASON_GRANT_EXCLUDE', 'SEASON_OPEN_HOLD', 'SEASON_DECAY', 'DECAY_MIN_GATE', 'GITHUB_ACTIONS',   // O1220; O1152 H3; O1152 H3 + the opening hold
   'EVT_PASS', 'EVT_OFF', 'EVT_TUNE', 'EVT_ROWS_PER_RUN', 'EVT_STOP_AT_S', 'EVT_WRITE_BUDGET_S', 'EVT_BOX_LB', 'EVT_CFG_LB',   // O1115
   'EB_LAST_HOLD_MS', 'CUP_SETTLE_LAG_MS', 'SAVE_PRUNE_READS', 'SAVE_PRUNE_STOP_MS'];   // O1224
 const SCRUB = Array.from(new Set(SCRUB_LISTED.concat(RUN_STEP_VARS)));
@@ -123,6 +123,7 @@ function runCron(boards, files, env, script, tag) {
     for (const k of Object.keys(files || {})) if (stateEnv[k]) fs.writeFileSync(stateEnv[k], JSON.stringify(files[k]));
     const e = childEnv({
       STEAM_PUBLISHER_KEY: 'k', APPID: '1', LB_PREFIX: 'shard_', RANKED_LB: 'rating', LP_LB: 'points', XP_LB: 'progress', STATE_SALT: 's',
+      GITHUB_ACTIONS: 'true',   // the main chain, as the live job (validate.js MAIN_CHAIN); a recovery layer: a test sets it to ''
       STUB_FIXTURE: fxPath, STUB_LOG: logPath, GITHUB_STEP_SUMMARY: sumPath, CONCURRENCY: '1', STRICT_BOARDS: '0', READ_RETRY_MS: '0',
       SEASON_NOW: '2026-10-01T00:00:00Z',   // preseason: points on the base board (a season start would move them to points_s<N>)
     }, stateEnv, env);

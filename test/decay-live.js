@@ -15,6 +15,7 @@
 //   [7] day after day through the real job: 6400 -> 6350 ... -> 6121 (his tier's line + 121), then nothing more
 //   [8] the rating row of a ranked settle while in force carries the countdown tail (10 ints, the settle's minute)
 //   [9] the same evening judged again on an older state: the receipt on his row names the evening, nothing more is taken
+//   [10] a recovery layer (no GITHUB_ACTIONS) in force: nothing taken on either board, the day marked, the tails kept
 //   [M] mutations: the day marker saved after the writes / the settling hold gone / the notail hold gone / in force without
 //       the gate -> red
 // Usage: node test/decay-live.js
@@ -189,6 +190,14 @@ function case9(script) {   // the job judged and its state was lost (a run cut b
   return [p0[0].score, posts(r1, POINTS1, A).length, posts(r2, POINTS1, A).map((p) => p.score).join()].join('/');
 }
 { const c = case9(null); T('[9] the same evening judged again on the state of before it: nothing more (his receipt names the evening); the next evening takes on', c === '6350/0/6300', c); }
+// ---- [10] a recovery layer ----
+function case10(script) {
+  const r = run1({ DECAY_STATE_FILE: decay0(), SOLO_FILE: solo0() }, { GITHUB_ACTIONS: '' }, script), back = H.runCron(boardsOf(rows0()), H.advance(r.state, 10 * MIN), at(NOW6 + 10 * MIN), script || null, 'decay-live');
+  const lp = (((r.state.SOLO_FILE || {}).hist || {})[v.pid(E) + '|all|1'] || {}).lp, e2 = posts(r, ENDL1, E2);
+  return [r.code, posts(r, POINTS1, A).length, lp, J(r.state.DECAY_STATE_FILE.day), e2.length > 0 && e2.every((p) => !!PP.elpRowOf(p.details).decay), posts(back, POINTS1, A).length, (r.out.match(/this is not the main chain/g) || []).length].join(' ');
+}
+const WANT10 = '0 0 7000 {"1:versus":6,"1:endless":6} true 0 2';
+{ const c = case10(null); T('[10] a recovery layer in force: nothing taken on either board, the day marked so the main chain does not make it up, the tails kept', c === WANT10, c); }
 // ---- [8] the rating row's tail ----
 {
   const Q = H.SID(7201), m = match(2, 0x72001, [Q, P]), t0 = NOW6 + 2 * 3600000;
@@ -221,6 +230,7 @@ function case9(script) {   // the job judged and its state was lost (a run cut b
     (p) => { const c = case6(p); return c.pa.length !== 1 || !!decayRec(c.pa[c.pa.length - 1].details) || c.pa.length > 1; });
   caught('the evening on the receipt not read -> [9] taken twice', [["decayShadow.dayOfRow(row.det) >= day ? 'landed' : (decayHold && decayHold.has(sid)) ? 'settling' : !decayShadow", "(decayHold && decayHold.has(sid)) ? 'settling' : !decayShadow"]],
     (p) => case9(p) !== '6350/0/6300');
+  caught('a recovery layer takes as the main chain does -> [10]', [['if (live && !MAIN_CHAIN) {', 'if (false) {']], (p) => case10(p) !== WANT10);
   caught('the notail hold gone -> [1] the one never shown the tail loses too', [["!decayShadow.versusTailed(ds, k) ? 'notail' : ", '']],
     (p) => posts(case1(p).r, POINTS1, A2).length > 0);
   caught('places by the raw board position (a row still placing takes one) -> [1] he is #2', [['          return placed ? Object.assign({}, e, { rank: ++n }) : null; }).filter((e) => e && e.rank <= D.TOP); }', '          return Object.assign({}, e, { rank: ++n }); }).filter((e) => e && e.rank <= D.TOP); }']],

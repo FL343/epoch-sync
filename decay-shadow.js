@@ -112,6 +112,7 @@ function due(st, s, mode, day) { return day >= 0 && st.day[dayKey(s, mode)] !== 
 function markDay(st, s, mode, day) { st.day[dayKey(s, mode)] = day; }
 // segment 129 P2: how long after a day began the job judges it, and how recent an unsettled match must be to hold its player
 const JUDGE_LAG_MS = 2 * 3600000;
+const JUDGE_SPAN_MS = 2 * 3600000;   // O1324 part B, season 0: an evening is judged within this long of its hour, or let go
 const PENDING_MS = 86400000;
 // the day of the season opened at start that instant nowMs judges: its day once JUDGE_LAG_MS of it passed, else -1 (none yet)
 function judgeDayOf(start, nowMs) {
@@ -352,5 +353,5 @@ function lineOf(mode, s, j, rowsN, plog, live) {
     + (take ? ' [' + take + ']' : '') + (held ? '; held: ' + held : '') + (live ? ' (O1152, in force)' : ' (O1152, shadow: nothing applied)');
 }
 
-module.exports = { MODES, KEEP, JUDGE_LAG_MS, PENDING_MS, stateOf, modeOf, observe, versusMins, versusTailed, endlessMins, due, markDay, judgeDayOf,
+module.exports = { MODES, KEEP, JUDGE_LAG_MS, JUDGE_SPAN_MS, PENDING_MS, stateOf, modeOf, observe, versusMins, versusTailed, endlessMins, due, markDay, judgeDayOf,
   versusPending, endlessPending, judgeBoard, lineOf, S0_DEFAULT, S0_RANGE, CLOSE_GUARD_MS, s0RuleOf, s0DateOf, s0WindowFrom, firstSeen, tookOf, dayOfRow, noteTake, takeLanded, waitVerdict, newestTake, dropTake, openMatches, noteOpen, noteVoid, matchesOf, noteStall, stalledMin, CLOSED_LEAD_MS, judgeTopS0 };

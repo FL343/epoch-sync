@@ -250,26 +250,43 @@ function lost6(script) {   // the write landed, the run's state was lost: the sa
   const sc = (r) => [A, C, L].map((s) => posts(r, POINTS, s).map((p) => p.score));
   return { first: sc(r0), again: sc(r1), stale: sc(r1s), next: sc(r2), l: lines(r1)[0] || '', tk: (r1.state.DECAY_STATE_FILE.tk || []).map((x) => x.slice(2).join()) };
 }
-// a recovery layer takes over on a mirror of the state and hands it back; the same evening asked again at every hand-over, by the board's rows
+// a recovery layer (no GITHUB_ACTIONS) takes over on a mirror of the state and hands it back: it takes nothing, and the main chain neither makes the
+//   layer's evening up nor takes its own twice, on whatever state it comes back
+const LAYER = { GITHUB_ACTIONS: '' };
 function round6(script) {
-  const rows = rows0(), own = { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, took = {};
-  const go = (name, ms, st) => { const r = run(rows, st, at(ms), script); took[name] = [A, C, L].map((s) => posts(r, POINTS, s).length).join(''); land(rows, r); return r; };
-  // evening 1: the main chain stalls before it judges, the layer judges on the mirror (= the state of before) and writes
-  const f = go('layer judges', N27, own);
-  go('main resumes with the state handed back', N27 + 10 * MIN, f.state);
-  const m = go('main resumes on its own older state', N27 + 15 * MIN, own);   // the hand-back left the file out, or lost
-  // evening 2: the main chain judges, then the layer takes over on a mirror taken before that
-  const m2 = go('main judges the next evening', N27 + DAY, m.state);
-  const f2 = go('the layer on the older mirror', N27 + DAY + 10 * MIN, m.state);
-  go('main again with what the layer hands back', N27 + DAY + 15 * MIN, f2.state);
-  go('main again with its own', N27 + DAY + 20 * MIN, m2.state);
-  return { took, end: [A, C, L].map((s) => rows.find((e) => e.steamID === s).score) };
+  const rows = rows0(), own = { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, took = {}, said = [];
+  const go = (name, ms, st, env) => { const r = run(rows, st, at(ms, env), script); took[name] = [A, C, L].map((s) => posts(r, POINTS, s).length).join(''); if (env && /this is not the main chain/.test(r.out)) said.push(name); land(rows, r); return r; };
+  // evening 1: the main chain is down, the layer has it (a take of the main chain still waits for its write: the layer leaves it alone)
+  const f = go('layer, evening 1', N27, own, LAYER), m = go('main back with the state handed over', N27 + 10 * MIN, f.state);
+  go('main back after midnight on its own older state', N27 + 3 * HOUR, own);
+  const wst = run(rows, own, at(N27, { STUB_FAIL_POST: J({ points: 500 }) }), script).state, lw = go('layer, a take waiting', N27 + 10 * MIN, wst, LAYER);
+  const kept = (lw.state.DECAY_STATE_FILE.wait || []).length;
+  // evening 2: the main chain judges, then the layer on a mirror from before that, then the main chain again
+  const m2 = go('main, evening 2', N27 + DAY, m.state), f2 = go('layer on the older mirror', N27 + DAY + 10 * MIN, m.state, LAYER);
+  go('main with what the layer hands back', N27 + DAY + 15 * MIN, f2.state); go('main with its own', N27 + DAY + 20 * MIN, m2.state); go('main with the state of before', N27 + DAY + 25 * MIN, m.state);
+  return { took, kept, said: said.length, end: [A, C, L].map((s) => rows.find((e) => e.steamID === s).score) };
 }
-const WANT6 = { took: { 'layer judges': '111', 'main resumes with the state handed back': '000', 'main resumes on its own older state': '000', 'main judges the next evening': '111', 'the layer on the older mirror': '000',
-  'main again with what the layer hands back': '000', 'main again with its own': '000' }, end: [9799, 8600, 8121] };
+const WANT6 = { took: { 'layer, evening 1': '000', 'main back with the state handed over': '000', 'main back after midnight on its own older state': '000', 'layer, a take waiting': '000', 'main, evening 2': '111', 'layer on the older mirror': '000',
+  'main with what the layer hands back': '000', 'main with its own': '000', 'main with the state of before': '000' }, kept: 3, said: 2, end: [9899, 8700, 8145] };
+// an evening first asked for two hours and more past its hour (the board unreadable, a shard missing, the job away): let go; a minute inside: judged
+function span6(script) { return [119, 121].map((m) => pl(run(rows0(), { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27 - 5 * MIN + m * MIN), script), A) || '-').join('/'); }
+// he wins 20 and Steam refuses the write (9320 waits in the job's backlog, the board reads 9300), still refusing when he is judged; then Steam is back
+//   with his records gone from the shards (w2) / the line is switched off first (w3) / his records still there (w1): the 20 are never carried off by a take given up
+function unwritten6(script) {
+  const rows = rows0(); rows[0].score = 9300;
+  const m = match(2, 0x73801, [A, P]), F = { STUB_FAIL_POST: J({ points: 500 }) }, ds = Object.assign(ready(), { day: { '0:versus': 39 } });
+  const r0 = run(rows, { XP_FILE: xp9(), DECAY_STATE_FILE: ds }, at(N27 - 70 * MIN, F), script, m.S), r1 = run(rows, r0.state, at(N27 - 60 * MIN, F), script, m.all), win = (((r1.state.PENDING_WRITES_FILE || {})[v.pid(A)] || {}).w || {}).v | 0;
+  const j = run(rows, r1.state, at(N27, F), script, m.all), w = (r) => ((((r.state.PENDING_WRITES_FILE || {})[v.pid(A)] || {}).w || {}).v | 0) - win;
+  const off = run(rows, j.state, at(N27 + 10 * MIN, Object.assign({ DECAY_S0: '' }, F)), script, m.all), back = run(rows, j.state, at(N27 + 10 * MIN), script, m.all);
+  return { win: win > 9300, held: /unwritten 1/.test(lines(j)[0] || ''), take: (j.state.DECAY_STATE_FILE.tk || []).filter((x) => x[1] === v.pid(A)).length, left: w(j), w2: w(run(rows, j.state, at(N27 + 10 * MIN), script)), w3: w(off), w1: Number(pl(back, A)) - win };
+}
+const WANTU = { win: true, held: true, take: 0, left: 0, w2: 0, w3: 0, w1: 0 };
 {
   const ro = round6(null);
-  T('[6] a recovery layer takes over and hands back, twice: one take an evening and player, whatever state each side holds', J(ro) === J(WANT6), J(ro));
+  T('[6] a recovery layer takes nothing, leaves a waiting take alone, and the main chain back on any state neither makes its evening up nor takes its own twice', J(ro) === J(WANT6), J(ro));
+  const sp = span6(null), uw = unwritten6(null);
+  T('[6] an evening is judged within two hours of its hour or let go', sp === '9899/-', sp);
+  T('[6] points he won that Steam has not taken yet: he is not judged on them, and no take given up carries them off', J(uw) === J(WANTU), J(uw));
   const b = run(rows0(), { XP_FILE: xp9() }, at(N27));
   T('[6] no decay-state.json yet: the run goes on, takes nothing, and writes the file with everybody on the board in it', b.code === 0 && posts(b, POINTS, A).length === 0 && (b.state.DECAY_STATE_FILE || {}).since === N27 && Object.keys(b.state.DECAY_STATE_FILE.vs).length === 5, J(b.state.DECAY_STATE_FILE || null));
 }
@@ -410,7 +427,7 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   // the days around the first judgement are enough to turn a chain red
   const few = (t) => t <= PUSH + 5 * MIN || (t >= Date.UTC(2026, 11, 23, 12) && t <= Date.UTC(2026, 11, 23, 12, 5)) || (t >= Date.UTC(2026, 11, 27, 2) && t <= Date.UTC(2026, 11, 27, 14, 5));
   T('[M] (the short chain the mutations run on takes what [3] takes on 12-27, unmutated)', J(chain(null, { only: few }).took.filter((x) => x[1] === 0)) === J(D27.filter((x) => x[1] === 0)), J(chain(null, { only: few }).took));
-  caught('the warm-up as since + 5 days (the layer\'s own) -> [3] judged on 12-27 in the morning, hours of its window never recorded', [['warm: from < st.since,', 'warm: nowMs < st.since + R.days * pp.DECAY_DAY_MS,'], [' && e.f * 60000 <= from)', ')']], [],
+  caught('the warm-up as since + 5 days (the layer\'s own) -> [3] judged on 12-27 in the morning, hours of its window never recorded', [['warm: from < st.since,', 'warm: nowMs < st.since + R.days * pp.DECAY_DAY_MS,'], [' && e.f * 60000 <= from)', ')']], [['((force && !live) || gone)', '(force && !live)']],
     (mu) => pure(mu) && chain(mu.p, { only: few }).took.some((x) => x[0] < '12-27T14:00'));
   caught('no warm-up at all -> [2] / [3]', [['warm: from < st.since,', 'warm: false,']], [], pure);
   caught('a player first seen inside the window judged all the same -> [2]', [[' && e.f * 60000 <= from)', ')']], [], pure);
@@ -422,9 +439,13 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   caught('the named first day not read -> [2]', [["if (s0DateOf(season.start, day) < R.first) { hold('not-yet'); continue; }", '']], [], pure);
   caught('no guard before the close -> [2]', [["if (closing) { hold('closing'); continue; }", '']], [], pure);
   caught('the season 0 round for every season -> [5] season 1 differs', [], [['if (season.id === 0) { await decayRoundS0', 'if (DECAY_S0.rule) { await decayRoundS0']], (mu) => case5(mu.p).some((x) => !x[1]));
-  caught('on while the line is off -> [4] the shipped line takes points', [], [['const live = !!DECAY_S0.rule && SEASON_DECAY', 'const live = SEASON_DECAY']],
+  caught('a recovery layer takes as the main chain does -> [6]', [], [['live = force && MAIN_CHAIN;', 'live = force;']], (mu) => J(round6(mu.p)) !== J(WANT6));
+  caught('what does not say where it runs reads as the main chain -> [6]', [], [["process.env.GITHUB_ACTIONS === 'true'", "process.env.GITHUB_ACTIONS !== 'false'"]], (mu) => J(round6(mu.p)) !== J(WANT6));
+  caught('an evening made up the next day -> [6]', [], [['((force && !live) || gone)', '(force && !live)']], (mu) => span6(mu.p) !== '9899/-');
+  caught('judged on points the board has not taken -> [6]', [], [[" : (live && !lpWritten[sid] && lpWaiting(sid)) ? 'unwritten' : null };", ' : null };']], (mu) => J(unwritten6(mu.p)) !== J(WANTU));
+  caught('on while the line is off -> [4] the shipped line takes points', [], [['const force = !!DECAY_S0.rule && SEASON_DECAY', 'const force = SEASON_DECAY']],
     (mu) => posts(run(rows0(), { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27, { DECAY_S0: '' }), mu.p), POINTS, A).length > 0);
-  caught('the secret does not stop it -> [6]', [], [["const live = !!DECAY_S0.rule && SEASON_DECAY === 'live' && APPLY_MMR;", 'const live = !!DECAY_S0.rule && APPLY_MMR;']],
+  caught('the secret does not stop it -> [6]', [], [["const force = !!DECAY_S0.rule && SEASON_DECAY === 'live' && APPLY_MMR,", 'const force = !!DECAY_S0.rule && APPLY_MMR,']],
     (mu) => posts(run(rows0(), { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27, { SEASON_DECAY: 'shadow' }), mu.p), POINTS, A).length > 0);
   caught('the day marker not on disk before the writes -> [6] taken again', [], [['const saved = live && saveDecayState(ds);', 'const saved = live;']], (mu) => cut6(mu.p).again > 0);
   caught('the row\'s own receipt not read -> [6] taken twice when the state was lost', [["{ hold('landed'); out.landed.push({ k: r.k, lp, amount: took < led ? led - took : Math.min(R.loss, -took) }); (st.led = st.led || {})[r.k] = took; continue; }", '{}']], [], (mu) => J(lost6(mu.p).again) !== J([[], [], []]) && J(round6(mu.p)) !== J(WANT6));
@@ -436,10 +457,10 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   caught('the top read from Steam\'s copy -> [6] his win written over', [], [["'&format=json&cb=' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));", "'&format=json');"]], (mu) => J(combos6(mu.p)) !== J(WANTC));
   caught('a waiting take sent past a match this state has not settled -> [6]', [], [['decayShadow.matchesOf(ds, open, k, 0, nowMs).open || ', '']], (mu) => J(combos6(mu.p)) !== J(WANTC));
   caught('a failed take left in the job\'s common queue of waiting writes -> [6] his win written over', [], [['clear: 0, rev: day + 1 }], {}); return !!(res && res.ok);', 'clear: 0, rev: day + 1 }], { retry: true }); return !!(res && res.ok);']], (mu) => J(combos6(mu.p)) !== J(WANTC) || J(wait6(mu.p)) !== J(WANTW));
-  caught('a take left waiting once switched off -> [6]', [], [['if (!live && Array.isArray(ds.wait) && ds.wait.length) {', 'if (false) {']], (mu) => J(wait6(mu.p)) !== J(WANTW));
+  caught('a take left waiting once switched off -> [6]', [], [['if (!force && Array.isArray(ds.wait) && ds.wait.length) {', 'if (false) {']], (mu) => J(wait6(mu.p)) !== J(WANTW));
   caught('season 0 stamps as in force -> [6] lv carried into season 1', [], [['catchTab.rankedGamesOf(xs0[k]) }; }), season.id, now, live);', 'catchTab.rankedGamesOf(xs0[k]) }; }), season.id, now, true);']], (mu) => Object.values((settling6(mu.p).s.r1.state.DECAY_STATE_FILE || {}).vs).some((e) => e.lv === 1));
   caught('a failed take left to a run that can name him -> [6] the one who plays nothing keeps his points', [], [['waits = live && Array.isArray(ds.wait) && ds.wait.length > 0;', 'waits = false;']], (mu) => fail6(mu.p).a1.length === 0);
-  caught('the pending hold gone -> [6]', [], [["hold: mt.open ? 'pending' : (decayHold && decayHold.has(sid)) ? 'settling' : null };", "hold: (decayHold && decayHold.has(sid)) ? 'settling' : null };"]], (mu) => held6(mu.p).a.length > 0);
+  caught('the pending hold gone -> [6]', [], [["hold: mt.open ? 'pending' : ", 'hold: ']], (mu) => held6(mu.p).a.length > 0);
   const O = (f, want) => (mu) => J(f(mu.p)) !== J(want);
   caught('only the last 24 hours\' unsettled matches hold him -> [8]', [['&& first(m) >= fromMs)', '&& first(m) >= nowMs - 24 * 3600000)']], [], O(open8, WANT8));
   caught('unsettled matches known by a record alone do not hold him -> [8]', [], [['recs.concat(starts), (m) => processed.has(m)', '[], (m) => processed.has(m)']], O(open8, WANT8));
@@ -455,7 +476,7 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   caught('the state\'s own clock not read -> [8]', [], [['if (RUN.pulseUnread && Number(ds.last) > 0', 'if (false && Number(ds.last) > 0']], (mu) => unread8(mu.p) !== '/9899');
   caught('a partial read judged -> [8]', [], [["} else if (judge && !shardsComplete) console", "} else if (judge && false) console"]], (mu) => shard8(mu.p).a !== '');
   caught('the voids of the kept matches not noted -> [8]', [['{ noteVoid(st, p, m); ch = true; }', '{}']], [], O(void8, WANTV));
-  caught('the settling hold gone -> [6] a second write over the settle\'s', [], [["hold: mt.open ? 'pending' : (decayHold && decayHold.has(sid)) ? 'settling' : null };", "hold: mt.open ? 'pending' : null };"]], (mu) => settling6(mu.p).a.length !== 1);
+  caught('the settling hold gone -> [6] a second write over the settle\'s', [], [["hold: mt.open ? 'pending' : (decayHold && decayHold.has(sid)) ? 'settling' : ", "hold: mt.open ? 'pending' : "], [" : (live && !lpWritten[sid] && lpWaiting(sid)) ? 'unwritten' : null };", ' : null };']], (mu) => settling6(mu.p).a.length !== 1);
 }
 
 console.log(failN ? ('decay-s0: ' + failN + ' FAIL') : 'decay-s0: all ok');

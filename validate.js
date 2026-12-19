@@ -81,6 +81,11 @@ const SEASON_DECAY = decayShadow.modeOf(process.env.SEASON_DECAY);
 //   off: season 0 is recorded and logged, no point moves. In force only with SEASON_DECAY 'live' too, so that secret set to
 //   'shadow' stops it without a code push. Read for season id 0 alone (decayRoundS0).
 const DECAY_S0 = decayShadow.s0RuleOf(process.env.DECAY_S0);
+// O1324 part B: only the main chain (a GitHub Actions run) takes decay points, in either season. A recovery layer runs this file with the
+//   same step env, on a mirror of the state that can be older than the board: it records, marks the evening and takes nothing -- so the
+//   secret SEASON_DECAY stops the decay everywhere. Anything that does not say it is GitHub reads as a recovery layer.
+const MAIN_CHAIN = process.env.GITHUB_ACTIONS === 'true';
+const DECAY_AWAY = 'left alone, nothing taken from anyone -- this is not the main chain (O1324)';
 // O1107 shadow (companion FU5 notes rank-top-a98.md; sprint-shadow.js): a ranked versus line in a player's first 20 ranked matches
 //   logs his sprint target and what the new-player sprint at K 3 would add. Log only: nothing applied, written or read back;
 //   points-plan.js untouched. SPRINT_SHADOW=off switches it off; a throw warns and the settle goes on as ever.
@@ -16208,7 +16213,7 @@ async function main() {
   };
   const decayRoundS0 = async (season, now) => {
     const ds = decayStateNow(), R = DECAY_S0.rule || decayShadow.S0_DEFAULT;
-    const live = !!DECAY_S0.rule && SEASON_DECAY === 'live' && APPLY_MMR;
+    const force = !!DECAY_S0.rule && SEASON_DECAY === 'live' && APPLY_MMR, live = force && MAIN_CHAIN;   // force without live = a recovery layer
     if (DECAY_S0.bad) ghWarn('decay: the DECAY_S0 line is not a rule (' + DECAY_S0.bad + ') -- off, nothing taken (O1324)');
     const day = decayShadow.judgeDayOf(season.start, now);
     let dirty = DECAY_ST_FRESH;
@@ -16229,7 +16234,7 @@ async function main() {
       if (!isEndlessMt(vk.p.mt | 0) && seatAppliesLp(vk.p.mt | 0, seat | 0) && (vk.p.settled || []).indexOf(p) >= 0 && !left(p, vk.m) && decayShadow.noteVoid(ds, p, Math.floor((Number(vk.p.t0) || nowMs) / 60000))) dirty = true; }
     noteCand();
     // switched off with takes still waiting: they are given up
-    if (!live && Array.isArray(ds.wait) && ds.wait.length) {
+    if (!force && Array.isArray(ds.wait) && ds.wait.length) {
       for (const k of ds.wait) { const t = decayShadow.newestTake(ds, k); if (decayShadow.waitVerdict(ds, t, null, null, false) === 'drop') { decayShadow.dropTake(ds, t); console.log('  decay versus ' + k.slice(0, 8) + ': switched off before the take of day ' + t[0] + ' landed -- given up (O1324)'); } }
       ds.wait = []; dirty = true;
     }
@@ -16268,7 +16273,12 @@ async function main() {
           if (!decayHold) rowSaveNow();
         }
         const from = decayShadow.s0WindowFrom(season.start, day, R), stood = judge ? decayShadow.stalledMin(ds, from, now) : 0;
-        if (judge && stood >= R.stop) {
+        // an evening nobody judged within JUDGE_SPAN_MS is let go, never made up the next day (the job back from a recovery layer's hours on its own state)
+        const gone = now >= season.start + day * pointsPlan.DECAY_DAY_MS + decayShadow.JUDGE_LAG_MS + decayShadow.JUDGE_SPAN_MS;
+        if (judge && ((force && !live) || gone)) {
+          decayShadow.markDay(ds, 0, 'versus', day);
+          console.log('decay' + (live ? '' : '-shadow') + ' versus season 0 day ' + day + ': ' + (gone ? 'left alone, nothing taken from anyone -- more than ' + (decayShadow.JUDGE_SPAN_MS / 3600000) + ' h past its hour (O1324)' : DECAY_AWAY));
+        } else if (judge && stood >= R.stop) {
           decayShadow.markDay(ds, 0, 'versus', day);
           console.log('decay' + (live ? '' : '-shadow') + ' versus season 0 day ' + day + ': not judged, nothing taken from anyone -- the job stood still ' + stood + ' min inside the window (' + R.stop + ' or more: O1324)');
         } else if (judge && !shardsComplete) console.log('decay versus season 0 day ' + day + ': a record shard was not read in full this run -- the next run judges (O1324)');
@@ -16279,7 +16289,8 @@ async function main() {
             if (live && lpBoardId && seasonId === 0) { const w = lpWritten[sid], pw = lpWaiting(sid); row = w ? { score: w.score, det: w.det } : pw ? { score: pw.v | 0, det: Array.isArray(pw.d) ? pw.d : [] } : (lpFresh(sid, row, 'decay') || row); }
             const mt = decayShadow.matchesOf(ds, open, k, from, nowMs);
             return { sid, k, rank: e.rank, lp: row.score | 0, det: row.det, mins: seen.has(k) ? decayShadow.versusMins(ds, k, 0) : null, voided: mt.voided,
-              hold: mt.open ? 'pending' : (decayHold && decayHold.has(sid)) ? 'settling' : null };
+              // points of his the board has not taken yet wait in the backlog: a take built on them and given up later would carry them off
+              hold: mt.open ? 'pending' : (decayHold && decayHold.has(sid)) ? 'settling' : (live && !lpWritten[sid] && lpWaiting(sid)) ? 'unwritten' : null };
           });
           const j = decayShadow.judgeTopS0(ds, rows, season, now, R);
           decayShadow.markDay(ds, 0, 'versus', day);
@@ -16324,6 +16335,7 @@ async function main() {
       for (const mode of decayShadow.MODES) {
         if (!decayShadow.due(ds, S, mode, day)) continue;
         if (live && Date.now() - (Number(RUN.t0) || Date.now()) >= DECAY_STOP_AT_MS) { console.log('decay ' + mode + ' season ' + S + ' day ' + day + ': the run is ' + Math.round((Date.now() - RUN.t0) / 1000) + ' s old -- the day is left to the next run (O1152)'); continue; }
+        if (live && !MAIN_CHAIN) { decayShadow.markDay(ds, S, mode, day); dirty = true; console.log('decay ' + mode + ' season ' + S + ' day ' + day + ': ' + DECAY_AWAY); continue; }
         const name = mode === 'versus' ? (LP_LB ? seasonBoardName(LP_LB, S) : null) : seasonBoardName(ENDLESS_RATING_LB, S), bid = name ? byName0(name) : null;   // read only: never created here
         decayShadow.markDay(ds, S, mode, day); dirty = true;
         if (live) { if (!saveDecayState(ds)) { ghWarn('decay ' + mode + ': the day marker did not save -- nothing taken today (O1152)'); continue; } dirty = false; }
