@@ -8934,6 +8934,10 @@ const RATING = {
   //   "being rated", so never before that gate. Until then the live workflow keeps 7. points-plan.js ELP.VER (8) is still never
   //   what the job publishes.
   PUB_VER: Number(process.env.ELP_PUB_VER || 6),
+  // O1152 (the user 2026-12-05): a new season starts from the lines the season before ended on, not from the fixed priors (elpSeasonPriorNote).
+  //   ELP_SEASON_PRIOR '1' = on (the workflow's line); anything else = the fixed priors, as before. A literal in the workflow, not a
+  //   secret: the standby layers copy it, and turning it off is one line there.
+  SEASON_PRIOR: String(process.env.ELP_SEASON_PRIOR || '') === '1',
   // O942 D6 lever: the instant (ms) the gate of the version 7 package went up (ELP_CUTOVER_MS; 0 = off): every version 6 run still
   //   open or parked then settles at the depth it reached under version 6 rules (elpRunReady); set with ELP_PUB_VER=7
   //   O991 D6 (the user's Q6, 2026-11-23): the same lever at the gate of the version 8 package, set with ELP_PUB_VER=8 to that
@@ -9686,12 +9690,14 @@ function elpCandidateTabs(st, s, firstSeen, nowMs, maxVer) {
   return out;
 }
 // O991 (version 8): the pass lines of family fam in force at instant t of season s on the version 8 scale: the newest recorded table of
-//   version 8 or later at or before t (the job records them once it publishes version 8: RATING.PUB_VER), else the version 8 prior
+//   version 8 or later at or before t (the job records them once it publishes version 8: RATING.PUB_VER), else the lines the season
+//   starts from (elpSeasonPrior8: the season before it ended on them; none = the version 8 prior). The instants before the season's
+//   first table (elpCandidateTabs8 looks a day back) and those older than the tables kept (TAB_DAYS) read the same lines
 function elpLinesAt8(st, fam, s, t) {
   let at = null;
   for (const x of ((st && st.elpTab) || [])) if ((x.season | 0) === (s | 0) && x.ms <= t && (!at || x.ms > at.ms) && elpTabVer(x) >= 8) at = x;
   const p = at && at.byFam && at.byFam[fam] && at.byFam[fam].pass;
-  return (Array.isArray(p) && p.length === LP_SEG.length) ? p : pointsPlan.ELP8.PRIOR[fam];
+  return (Array.isArray(p) && p.length === LP_SEG.length) ? p : elpSeasonPrior8(st, s)[fam];
 }
 // O1197 R-A: the table a run's catch-up reads the place on -- the newest recorded version 8 (or later) table of season s at or before t
 //   (the run's first sight), as { pass, n } of family fam (n = its placed players); null = none recorded (the prior lines: nobody is
@@ -10379,7 +10385,9 @@ function elpLvExtra8Before(st, p, c, h, fam, s, runId, at, nowMs, ctx) {
 //   first seen no later than it (newest first) and the version 8 lines it may read. The two priors are always among the lines (a
 //   client that holds no table of that version reads its copy's prior: the contract with the client is "the table of that version it
 //   holds, else ELP7.PRIOR / ELP8.PRIOR") -- review 2026-11-23: without the version 8 prior, a client still on it a day after the job
-//   recorded a version 8 table read a lower target than every reading here, and its pass at that target was judged a miss
+//   recorded a version 8 table read a lower target than every reading here, and its pass at that target was judged a miss.
+//   O1152: the fixed version 8 prior stays here in a season that starts from other lines too (elpSeasonPrior8) -- the client takes only a
+//   table of the season it plays, else its copy's fixed prior
 function elpStartInputs8(st, fam, s, h, runId, at, nowMs) {
   const rid = runId >>> 0;
   const depths = ((h && Array.isArray(h.runs)) ? h.runs : []).filter((x) => x[3] && (x[0] >>> 0) !== rid && (x[2] || 0) <= at).map((x) => x[1] | 0).reverse();
@@ -11059,14 +11067,48 @@ function tiercutDay(nowMs) { const d = new Date(nowMs); return d.getUTCFullYear(
 // the rules a recorded table was made under (a change records a new table at once)
 // O942: the version and the priors are the PUBLISHED ones (RATING.PUB_VER, elpPriorPub), not points-plan.js ELP.VER: bumping the rules
 //   version must not republish (and break) the table of the clients still playing version 6
-function elpPriorPub() { return RATING.PUB_VER >= 8 ? pointsPlan.ELP8.PRIOR : RATING.PUB_VER >= 7 ? pointsPlan.ELP7.PRIOR : ELP.PRIOR; }   // O991: 8 -> the version 8 priors
-function elpTableKey() { return JSON.stringify([RATING.PUB_VER, ELP.GAP_UP, ELP.GAP_DOWN, ELP.STAKE_STEP, ELP.SPREAD, elpPriorPub(), RATING.N_PRIOR_ONLY, RATING.N_FULL, ELP.TEAM_GAIN, ELP.TEAM_GATE]); }
+//   O1152: of season s (with the chain memory st) the lines it starts from (elpSeasonPrior8); without them the fixed ones, the same object
+function elpPriorPub(st, s) { return RATING.PUB_VER >= 8 ? elpSeasonPrior8(st, s) : RATING.PUB_VER >= 7 ? pointsPlan.ELP7.PRIOR : ELP.PRIOR; }   // O991: 8 -> the version 8 priors
+function elpTableKey(st, s) { return JSON.stringify([RATING.PUB_VER, ELP.GAP_UP, ELP.GAP_DOWN, ELP.STAKE_STEP, ELP.SPREAD, elpPriorPub(st, s), RATING.N_PRIOR_ONLY, RATING.N_FULL, ELP.TEAM_GAIN, ELP.TEAM_GATE]); }
+// O1152, the lines a season starts from (the user 2026-12-05: "the lines measured last season"). Every family's lines blend in as its
+//   players place (elpLinesOf: 20 or fewer = the prior alone), so a season's first days ran on the fixed priors -- far easier than what
+//   the players of the season before measured (solo on 2026-12-19: 14 / 29 / 34 / 40 / 52 / 76 / 109 against 22 / 24 / 26 / 28 / 31 / 34 / 40) --
+//   and whoever placed on the first day was placed high. The season's first run keeps the newest version 8 table of the season
+//   before, as it was published, in st.elp3.sp[season] = { day (that table's), ms (kept at), byFam: { fam: [7 lines] } }: once, never moved
+//   again (the tables themselves leave after TAB_DAYS). That table is already the blend: a family of 20 players or fewer carried
+//   the prior, so it starts from it again. No such table, or a family's lines damaged = the fixed prior of that family. elp3: the
+//   part of the chain memory the once-a-season lifts use -- the lane's guard restores it, and a job before this one leaves it alone.
+//   Its count is the new season's own (0): nobody is caught up on these lines (elpTabAt8 reads recorded tables only).
+//   Reads the chain memory, never throws: this first runs at the season's opening.
+const elpStartLinesOk = (p) => Array.isArray(p) && p.length === LP_SEG.length && p.every((x, i) => Number.isInteger(x) && x >= 1 && (i === 0 || x > p[i - 1]));
+function elpSeasonPrior8(st, s) {
+  const sp = (RATING.SEASON_PRIOR && st && st.elp3 && st.elp3.sp && typeof st.elp3.sp === 'object') ? st.elp3.sp[String(s | 0)] : null, b = sp && sp.byFam;
+  if (!b || typeof b !== 'object' || !pointsPlan.ELP_FAMS.some((f) => elpStartLinesOk(b[f]))) return pointsPlan.ELP8.PRIOR;
+  const out = {}; for (const f of pointsPlan.ELP_FAMS) out[f] = elpStartLinesOk(b[f]) ? b[f] : pointsPlan.ELP8.PRIOR[f];
+  return out;
+}
+// the season's first run (the job's own season number, so an opening held back holds this too): keep the lines -> the log line, else null.
+//   st.elp3 must be there. The entry of the season before stays for its late runs; older ones leave.
+function elpSeasonPriorNote(st, s, nowMs) {
+  if (!RATING.SEASON_PRIOR || !(RATING.PUB_VER >= 8) || !((s | 0) >= 1) || !st || !st.elp3 || typeof st.elp3 !== 'object') return null;
+  const sp = (st.elp3.sp && typeof st.elp3.sp === 'object' && !Array.isArray(st.elp3.sp)) ? st.elp3.sp : {};
+  if (sp[String(s | 0)]) return null;
+  let at = null;
+  for (const x of (Array.isArray(st.elpTab) ? st.elpTab : [])) if (x && (x.season | 0) === (s | 0) - 1 && elpTabVer(x) >= 8 && (!at || x.ms > at.ms)) at = x;
+  const byFam = {};
+  for (const f of pointsPlan.ELP_FAMS) { const b = at && at.byFam && at.byFam[f]; if (b && elpStartLinesOk(b.pass)) byFam[f] = b.pass.slice(); }
+  const keep = {}; for (const k of Object.keys(sp)) if (Number(k) >= (s | 0) - 1) keep[k] = sp[k];
+  keep[String(s | 0)] = { day: at ? (at.day | 0) : 0, ms: nowMs, byFam };
+  st.elp3.sp = keep;
+  return 'endless points: season ' + (s | 0) + ' starts from ' + (at ? 'the lines of season ' + ((s | 0) - 1) + ' as of ' + (at.day | 0) : 'the fixed priors (no version 8 table of season ' + ((s | 0) - 1) + ' kept)')
+    + ': ' + pointsPlan.ELP_FAMS.map((f) => f + ' ' + (byFam[f] ? byFam[f].join('/') : 'fixed')).join(', ') + ' (O1152)';
+}
 // the newest recorded table of the chain memory (or null)
 function elpTabNewest(st) { let at = null; for (const x of ((st && st.elpTab) || [])) if (!at || x.ms > at.ms) at = x; return at; }
-function tiercutDue(st, seasonId, dayNow) { const t = elpTabNewest(st); return !t || (t.season | 0) !== (seasonId | 0) || (t.day | 0) !== (dayNow | 0) || t.key !== elpTableKey(); }
+function tiercutDue(st, seasonId, dayNow) { const t = elpTabNewest(st); return !t || (t.season | 0) !== (seasonId | 0) || (t.day | 0) !== (dayNow | 0) || t.key !== elpTableKey(st, seasonId); }
 // record today's table (byFam = { fam: { N, pass } }) in the chain memory; tables older than TAB_DAYS leave
 function elpTabRecord(st, seasonId, day, nowMs, byFam) {
-  st.elpTab = ((st.elpTab || []).filter((x) => nowMs - x.ms < RATING.TAB_DAYS * 86400000)).concat([{ day: day | 0, season: seasonId | 0, ms: nowMs, key: elpTableKey(), byFam }]);
+  st.elpTab = ((st.elpTab || []).filter((x) => nowMs - x.ms < RATING.TAB_DAYS * 86400000)).concat([{ day: day | 0, season: seasonId | 0, ms: nowMs, key: elpTableKey(st, seasonId), byFam }]);
 }
 function tiercutEncode(seasonId, byFam) { return pointsPlan.elpTableDetails(seasonId, byFam, RATING.PUB_VER); }   // O942: the published version
 function tiercutDecode(score, det) { return pointsPlan.elpTableOf(score, det); }
@@ -16226,6 +16268,8 @@ async function main() {
     // version 6: the first run under the three-run rule stamps when it came (the old-client window, elpOldUntil); never moved again
     let stamped = false;
     if (!st.elp3) { st.elp3 = { at: nowMs }; stamped = true; console.log('endless points: the three-run placement rule starts with this run (ELP version ' + ELP.VER + '); runs first seen in the next ' + Math.round(RATING.OLD_CLIENT_MS / 3600000) + ' h are also read as a five-run client showed them'); }
+    // O1152: the lines the season starts from, kept by its first run -- before this pass settles or records anything (same snapshot)
+    { const line = elpSeasonPriorNote(st, seasonId, nowMs); if (line) { stamped = true; console.log(line); } }
     // Q432: the season's one-time lift, before this pass settles anything (st.elp3 is in the lane's snapshot: a throw restores it)
     if (st.elp3 && !(st.elp3.q432 && (st.elp3.q432.season | 0) === (seasonId | 0))) {
       const lf = elpQ432Lift(st, seasonId, nowMs);
@@ -16290,7 +16334,7 @@ async function main() {
     if (tiercutDue(st, seasonId, day)) {
       const bans = await banSetOnce();   // Q338: null (not read) = the lines over everyone
       const byFam = {};
-      for (const [fam] of RATING_FAMS) byFam[fam] = elpLinesSkipBanned(elpHiddensOf(st, fam, seasonId), bans, elpPriorPub()[fam]);   // O942: the published version's priors
+      for (const [fam] of RATING_FAMS) byFam[fam] = elpLinesSkipBanned(elpHiddensOf(st, fam, seasonId), bans, elpPriorPub(st, seasonId)[fam]);   // O942: the published version's priors; O1152: the season's
       elpTabRecord(st, seasonId, day, nowMs, byFam);
       for (const [fam] of RATING_FAMS) console.log('tiercut ' + fam + ': N=' + byFam[fam].N + ' w=' + byFam[fam].w.toFixed(3) + ' pass=[' + byFam[fam].pass.join(',') + ']' + (byFam[fam].nb ? ' (' + byFam[fam].nb + ' banned left out: each line the lower of with / without them)' : bans ? '' : ' (ban board not read: banned players counted)'));
       ch = true;
@@ -22005,7 +22049,7 @@ Object.assign(module.exports, { seatOnlyDispute, SEAT_ONLY_TAIL_MAX, SEAT_ONLY_A
 Object.assign(module.exports, { RATING, RATING_FAMS, ENDLESS_RATING_LB, ELP_ALL, elpAllKey, elpAllOf, elpEntryOk, elpFamEntries, elpMergeByStart, elpPassOrder, elpPlaceAt, elpLeftOf, elpOldUntil, elpMins, elpSeedNow, ratingOwed, ratingOwedLive, ratingWriteCode, elpPassOrders, elpTryOrder, elpPickOrders, ELP_ORDER_CAP, SEASON_UNSCHEDULED, elpSettledRuns, elpRunsBefore, elpSaveAt, elpOpenAt, elpBeforeItems, elpBeforeLists, elpBorrowCounts, elpBorrowOrders, ELP_BORROW_CAP, elpRowSkill, elpMemberReadings, elpTeamPick, elpLinesByFam, elpSkillsOf, elpCandidateTabs, ENDLESS_RATING_LB_SOLO, ENDLESS_RATING_LB_DUO, ENDLESS_RATING_LB_TRIO, ENDLESS_RATING_LB_QUAD, ENDLESS_TIERCUT_LB, ratingFamOf, fnv32, ratingRunId, ratingHistKey,
   ratingHistUpsert, ratingHistRemove, ratingHistFinal, elpRunRk, ratingScoreOf, ratingPlan, ratingTierOf, tiercutDay, tiercutEncode, tiercutDecode, tiercutDue, pruneRatingHist,
   elpSettledDepths, elpLinesAt, elpCandidates, elpSettleRun, elpTrim, elpSettleAll, elpRunReady, elpNewerRun, elpPendingSettles, elpHoldNote, elpRunHeld, elpGiveUpDue, elpTeamNote, elpMemberHiddenBefore, elpTeamHidden, elpTeamTrim, elpLinesOf, elpHiddensOf, elpLinesSkipBanned, elpTableKey, elpTabNewest, elpTabRecord });
-Object.assign(module.exports, { ELP_R_V7, ELP_R_QUIT, elpSegLv, elpTabVer, elpPriorPub, elpLevelBefore, elpMemberLevelBefore, elpTeamLevel, elpRowFresh, elpRowLevel, elpSettleRunLv, elpLevelReplay });
+Object.assign(module.exports, { ELP_R_V7, ELP_R_QUIT, elpSegLv, elpTabVer, elpPriorPub, elpSeasonPrior8, elpSeasonPriorNote, elpTabRecord, elpTabNewest, elpLevelBefore, elpMemberLevelBefore, elpTeamLevel, elpRowFresh, elpRowLevel, elpSettleRunLv, elpLevelReplay });
 Object.assign(module.exports, { ELP_LV_SET_MAX, elpLvSetOf, elpLvSet, elpQ432Lift });   // Q432   // O942 version 7 (test/endless-level.js)
 Object.assign(module.exports, { ELP_RESTART_BACK, elpRestartOn, elpRestartStart, elpRestartOwn, elpRestartChainAt, elpRestartReads, elpO1015Lift, elpLvChoose });   // O1015 (test/elp-restart-start.js)
 Object.assign(module.exports, { ELP_LVX_MAX, ELP_Q451_SKIP, elpLvExtra, elpLvExtraPut, elpLvExtraReads, elpLvChooseExtra, elpLvOwnFirst, elpLvRewalk, elpLvExtra8Before, elpStartLines7, elpQ451Lift });   // Q451 (test/elp-level-rewalk.js)
