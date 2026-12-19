@@ -9,7 +9,7 @@
 //   [4] the shape: a gain never grows with the score, 0 at the end; a loss never over what it was nor under x 0.6 of it; nobody gains
 //       or loses more than without the curve; a line that leaves the top tier lands at 7850 as before; never -0
 //   [5] nothing goes round it: the catch-up, the rush, a turned brawl and its floor, a pair, a team; by each player's own points; the
-//       result carries d0 after the curve, top0 before it, and is no series landing
+//       result carries `was` = the line without the curve, and is no series landing
 //   [6] the second loss factor (TOP_CURVE_HIGH_*): the same random tables at x 0.5, x 2 and x 4 from 9500: at 1 or less nobody loses
 //       more than without the curve, over 1 only who stands at 9500 and over -- never a PROTECTED loss or a turned brawl
 //   [7] the numbers: the ranges, anything else = off and said why; the lines of validate.yml (literals the recovery layers can replay)
@@ -60,7 +60,7 @@ function byBook(t, p, end, hi) {
     const d = PP.settleLine(p.lp, r, p.rank, t.ps.length, { topSoft: true, rush: t.rush, sprint }).d0, conv = !!(r && r.conv), safe = conv || !!(r && r.flag === 2), slope = 1 - 0.4 * w;
     const b = (Math.round(d > 0 ? d * (1 - w) : d * (!hi || p.lp < 9500 ? slope : safe ? Math.min(slope, hi) : hi)) || 0);
     const prot = !!(r && r.flag === 2 && !conv), e = p.lp + b >= 8000 || conv ? b : prot ? 8000 - p.lp : Math.min(b, 7850 - p.lp);
-    return { d0: b, d: e, nv: Math.max(0, Math.min(9999, p.lp + e)), moved: b !== d };
+    return { d0: b, d: e, nv: Math.max(0, Math.min(9999, p.lp + e)) };
   };
   const own = one(row && row.floor ? Object.assign({}, row, { floor: null }) : row, t.sprint);
   if (row && row.conv && row.floor) { const fl = one(row.floor, 0); if (fl.nv > own.nv) { fl.floor = true; return fl; } }
@@ -83,7 +83,7 @@ function onOff(M, sets, tables) {
       t.ps.forEach((p, k) => {
         const x = a[k], y = o[k], at = t.kind + ' ' + p.lp + ' ' + y.d + ' -> ' + x.d;
         if (p.lp < 8000) { if (J(x) !== J(y)) say('under 8000: ' + at); return; }
-        if (x.top0 !== undefined) moved++; if (x.floor) floors++;
+        if (x.was) moved++; if (x.floor) floors++;
         if (x.nv > Math.max(p.lp, y.nv)) say('gained more: ' + at); 
         if (x.nv < Math.min(p.lp, y.nv)) { const row = pl && pl[p.steamID]; more++; if (!(hi > 1 && p.lp >= 9500 && !(row && (row.conv || row.flag === 2)))) say('lost more: ' + at); }
         if (p.lp < 9999 && x.nv > 9998) say('reached 9999: ' + at);
@@ -93,7 +93,7 @@ function onOff(M, sets, tables) {
         if (Object.is(x.d, -0) || Object.is(x.d0, -0)) say('-0: ' + at);
         const b = byBook(t, p, end, hi);
         if (x.d0 !== b.d0 || x.d !== b.d || x.nv !== b.nv || !!x.floor !== !!b.floor) say('not by the book (' + J(b) + '): ' + at + ' ' + J(x));
-        if ((x.top0 !== undefined) !== b.moved) say('top0: ' + at);
+        if (!!x.was !== (b.d0 !== y.d0 || b.d !== y.d || !!b.floor !== !!y.floor) || (x.was && J(x.was) !== J(y))) say('was: ' + at + ' ' + J(x));
       });
     }
     if (!(moved > N / 2 && floors > N / 60) || (hi > 1) !== (more > 0)) say('the curve moved only ' + moved + ' lines, ' + floors + ' of them on the floor; ' + more + ' lost more');
@@ -141,7 +141,7 @@ const CFG = TC.parse(ENV, PP).cfg;
 const landOff = (M) => { const L = onOf(M, { TOP_CURVE_FROM: '8000', TOP_CURVE_TO: '8010', TOP_CURVE_LOSS: '0.6' }), a = line(L, 8005, 6, 6), b = line(L, 8005, 6, 6, 1, PROT), c = line(L, 8005, 4, 4, 1, CONV), g = line(onOf(M, { TOP_CURVE_TO: '8010', TOP_CURVE_LOSS: '0.1' }), 8009, 6, 6, 1, PROT);
   return J([[a.nv, a.d0, a.clamped, !!a.held], [b.nv, b.d0, b.clamped, !!b.held], [c.nv, c.d0, c.clamped, !!c.held], [g.nv, g.d0, g.clamped, 'held' in g]]) === J([[7850, -16, true, false], [8000, -10, false, true], [7997, -8, false, false], [8007, -2, false, false]]) ? null : J([a, b, c, g]); };
 T('[4] bent and under the line: 8005 - 16 lands at 7850, a protected - 10 stops on 8000, a turned brawl\'s - 8 stands at 7997; a protected - 12 the curve keeps over the line (- 2) is no hold', landOff(TC) === null, landOff(TC));
-const zeroOff = (M) => { const c = M.parse(envOf({ TOP_CURVE_LOSS: '0' }), PP).cfg; return Object.is(M.bend(c, 9999, -20), 0) && Object.is(line(M.wrap(PP, c), 9999, 6, 6).d, 0); };
+const zeroOff = (M) => { const c = M.parse(envOf({ TOP_CURVE_LOSS: '0.001' }), PP).cfg; return Object.is(M.bend(c, 9999, -20), 0) && Object.is(line(M.wrap(PP, c), 9999, 6, 6).d, 0); };
 T('[4] a loss that rounds to nothing is 0, never -0', zeroOff(TC));
 
 // ---- [5] nothing goes round it ----
@@ -151,7 +151,7 @@ function roundIt(M) {
   const ask = (what, parts, mt, tm, rush, id) => {
     const pl = PP.matchPlan(parts, mt, tm || {}, rush || 1), p = parts.find((x) => x.steamID === id), m = Object.assign({ topSoft: true }, rush > 1 ? { rush } : {});
     const a = PP.settleLine(p.lp, pl && pl[id], p.rank, parts.length, m), b = S1(p.lp, pl && pl[id], p.rank, parts.length, m), w = (p.lp - 8000) / 1999, want = Math.round(a.d * (a.d > 0 ? 1 - w : 1 - 0.4 * w));
-    if (!(a.d !== 0 && want !== a.d && b.d === want && b.d0 === want && b.top0 === a.d0 && !b.clamped && b.won === a.won && !!b.floor === !!a.floor)) bad.push(what + ' ' + J(a) + ' -> ' + J(b) + ' want ' + want);
+    if (!(a.d !== 0 && want !== a.d && b.d === want && b.d0 === want && J(b.was) === J(a) && !b.clamped && b.won === a.won && !!b.floor === !!a.floor)) bad.push(what + ' ' + J(a) + ' -> ' + J(b) + ' want ' + want);
   };
   ask('the catch-up', two(9000, 9900), 2, null, 1, 'a');
   ask('the catch-up doubled', two(9000, 9900), 2, null, 2, 'a');
@@ -166,7 +166,7 @@ function roundIt(M) {
   ask('a pair', [1, 2, 3, 4].map((r) => ({ steamID: 'abcd'[r - 1], seat: r - 1, mmr: 1500, rank: r, lp: r < 3 ? 9000 : 8200 })), 2 | (1 << 4), null, 1, 'a');
   return bad;
 }
-{ const bad = roundIt(TC); T('[5] the catch-up, the rush (a gain, a loss), a team win, each by his own points, a turned brawl, its floor, a pair: all on the curve, top0 = the line before it, no series mark', bad.length === 0, bad.join(' | ').slice(0, 900)); }
+{ const bad = roundIt(TC); T('[5] the catch-up, the rush (a gain, a loss), a team win, each by his own points, a turned brawl, its floor, a pair: all on the curve, `was` = the line without it, no series mark', bad.length === 0, bad.join(' | ').slice(0, 900)); }
 
 // ---- [6] the second loss factor ----
 function highOff(M) {
@@ -182,7 +182,7 @@ T('[6] TOP_CURVE_HIGH_FROM 9500, _LOSS 2: a loss x 2 from 9500 on (doubled: x 2 
 
 // ---- [7] the numbers ----
 const BADNUM = [{ TOP_CURVE: 'on' }, { TOP_CURVE: '2' }, { TOP_CURVE: 'true' }, { TOP_CURVE_FROM: '7999' }, { TOP_CURVE_FROM: '' }, { TOP_CURVE_FROM: '8000.5' }, { TOP_CURVE_TO: '8000' }, { TOP_CURVE_TO: '10000' }, { TOP_CURVE_TO: undefined }, { TOP_CURVE_TO: '9e3' },
-  { TOP_CURVE_LOSS: '1.1' }, { TOP_CURVE_LOSS: '-0.1' }, { TOP_CURVE_LOSS: '.6' }, { TOP_CURVE_LOSS: '' }, { TOP_CURVE_LOSS: 'NaN' }, { TOP_CURVE_HIGH_FROM: '9500' }, { TOP_CURVE_HIGH_LOSS: '2' }, { TOP_CURVE_HIGH_FROM: '7000', TOP_CURVE_HIGH_LOSS: '2' }, { TOP_CURVE_HIGH_FROM: '9500', TOP_CURVE_HIGH_LOSS: '4.1' }];
+  { TOP_CURVE_LOSS: '1.1' }, { TOP_CURVE_LOSS: '-0.1' }, { TOP_CURVE_LOSS: '.6' }, { TOP_CURVE_LOSS: '' }, { TOP_CURVE_LOSS: 'NaN' }, { TOP_CURVE_LOSS: '0' }, { TOP_CURVE_HIGH_FROM: '9500', TOP_CURVE_HIGH_LOSS: '0' }, { TOP_CURVE_HIGH_FROM: '9500' }, { TOP_CURVE_HIGH_LOSS: '2' }, { TOP_CURVE_HIGH_FROM: '7000', TOP_CURVE_HIGH_LOSS: '2' }, { TOP_CURVE_HIGH_FROM: '9500', TOP_CURVE_HIGH_LOSS: '4.1' }];
 const numOff = (M) => BADNUM.filter((o) => { const p = M.parse(envOf(o), PP); return p.cfg !== null || !p.bad; });
 T('[7] a number missing, malformed or out of its range, or a switch that is neither 0 nor 1: off, and it says which', numOff(TC).length === 0, J(numOff(TC)));
 T('[7] the numbers in force', J(CFG) === J({ from: 8000, to: 9999, loss: 0.6, highFrom: 0, highLoss: 0 }) && J(TC.parse(envOf({ TOP_CURVE_HIGH_FROM: '9500', TOP_CURVE_HIGH_LOSS: '1.5' }), PP).cfg) === J({ from: 8000, to: 9999, loss: 0.6, highFrom: 9500, highLoss: 1.5 }), J(CFG));
@@ -198,7 +198,7 @@ T('[7] the numbers in force', J(CFG) === J({ from: 8000, to: 9999, loss: 0.6, hi
 // ---- [8] the real main() ----
 const v = require(H.VALIDATE), A = H.SID(6324), B = H.SID(6325), C = H.SID(6326), POINTS = 7, RATING = 6, MIN = 60000;
 const XPN = (n) => ({ lastWinDay: 0, games: n, cm: { '1:0': [n, 500 * n, Math.ceil(n / 2), n] } });
-const boards = (recs, lp) => H.shardBoards(recs, [{ id: 5, name: 'progress', entries: [] }, { id: RATING, name: 'rating', entries: [] }, { id: POINTS, name: 'points', entries: Object.keys(lp).map((s) => ({ steamID: s, score: lp[s] })) }, { id: 8, name: 'cp_bank', entries: [] }]);
+const boards = (recs, lp) => H.shardBoards(recs, [{ id: 5, name: 'progress', entries: [] }, { id: RATING, name: 'rating', entries: [] }, { id: POINTS, name: 'points', entries: Object.keys(lp).map((s) => ({ steamID: s, score: lp[s] })) }, { id: 8, name: 'cp_bank', entries: [] }, { id: 61, name: 'version_gate', entries: [{ steamID: H.SID(6399), score: 2026121401 }] }]);
 // steps: [[ms since the run before, the records on the shards]] -> the runs' reading
 function play(env, lp, steps, files, script) {
   const rs = []; let state = null;
@@ -244,7 +244,27 @@ function lone(env, script) {
   const off = lone(OFFENV), on = lone(ENV);
   T('[8] the lone-1V1 payment (the job\'s other points line): a win at 9000 pays half of what it paid', off.ok && on.ok && off.pts(W) > 9000 && on.pts(W) - 9000 === Math.round((off.pts(W) - 9000) * (1 - 1000 / 1999)) && on.pts(L) === null, J([off.pts(W), on.pts(W), on.pts(L)]));
 }
-// a leaver's late result: what his line and his partner's gain would have been -- on the same curve as the settle
+// two absences of one player (5000 points) in a doubled week: first from a party whose other member wins at 8550, the next day alone. The
+//   first takes his fine whole (his party's share covers it), so the grace of the week is the second's -- with the curve as without it
+//   (read on the curve the share no longer covers it: the grace would go to the first to save a few points, and the second be fined
+//   whole, 33 -> 61). His entry keeps the share on the curve: what a late result gives back is counted by what the mate really got
+const QX = H.SID(6330), QM = H.SID(6331), QR = [1, 2, 3, 4].map((i) => H.SID(6331 + i));
+function absences(env, script) {
+  const a = [QM, QX, QR[0], QR[1]], b = [QX, QR[2], QR[3]], s1 = [8000, 100, 5000, 3000], s2 = [100, 6000, 4000], lp = { [QX]: 5000, [QM]: 8550 }; for (const s of QR) lp[s] = 8000;
+  const of = (ros, magic, mt, h, sc, rank) => ros.map((s, i) => ({ sid: s, d: H.rec(magic, mt, h, i, magic === 0xB1 ? rank[i] : 0, magic === 0xB1 && rank[i] === 1, ros, sc) })).filter((r, i) => magic === 0xB2 || ros[i] !== QX);
+  const A0 = of(a, 0xB2, 2 | (1 << 4), 0x501, s1), A1 = A0.concat(of(a, 0xB1, 2 | (1 << 4), 0x501, s1, [1, 4, 2, 3])), B0 = A1.concat(of(b, 0xB2, 2, 0x502, s2)), B1 = B0.concat(of(b, 0xB1, 2, 0x502, s2, [3, 1, 2]));
+  const e = Object.assign({ SEASON_NOW: '2026-12-28T00:00:00Z', ABSENT_GRACE_N: '1', LEAVER_EASE: '1' }, env), m = play(e, lp, [[0, A0], [8 * MIN, A1], [150 * MIN, A1], [1440 * MIN, B0], [8 * MIN, B1], [150 * MIN, B1]], { RULES_CFG_FILE: { rev: 1, vals: { COUCH_SOLO_LOSS: 0.8, COUCH_PAIR_WIN: 0.85, COUCH_DUO_MULT: 1, COUCH_LP_MULT: 1, RUSH_X: 1 } } }, script);
+  const st = m.state.CONFESSIONS_FILE || {}, of1 = (h) => { const k = Object.keys(st).find((x) => x.startsWith(v.pid(QX) + '|' + h + '_')); return k ? [st[k].ded, st[k].g, st[k].gr || 0] : null; };
+  return J([of1(0x501), of1(0x502), m.pts(QX), m.pts(QM)]);
+}
+{
+  const off = absences(OFFENV), on = absences(ENV);
+  T('[8] two absences in a week cost with the curve what they cost without it (33 + 0, the grace on the second), while the mate\'s win is on the curve', off === '[[33,38,0],[0,0,1],4967,8590]' && on === '[[33,28,0],[0,0,1],4967,8579]', off + ' / ' + on);
+}
+// the mates' gain: the smaller of the two, the one without the curve third; a landing that only the curve avoids (8050 - 51) is no gain
+const gainsOf = (file) => { for (const k of Object.keys(ENV)) process.env[k] = ENV[k]; delete require.cache[require.resolve(file)]; try { const V2 = require(file), r = (lp, d, alt) => V2.lateShadow([{ steamID: 'm', seat: 0, mmr: 1500, rank: 1, lp }], { steamID: 'x', seat: 1, mmr: 1500, rank: 4, lp: 5000 }, { m: TC.plainNv({ nv: d[0] }) }, new Set(), () => ({ m: alt }), new Set([0]), null, { m: d[1] }).g; return J([r(9000, [20, 40], { adjDelta: 2, flag: 0, won: true }), r(8050, [-50, -200], { adjDelta: -60, flag: 0, won: false })]); } finally { for (const k of Object.keys(ENV)) delete process.env[k]; delete require.cache[require.resolve(file)]; } };
+T('[8] lateShadow, the gain of a mate at 9000 (+ 20 for + 40; with him there + 1 for + 2): 19, 38 without the curve; none where both land under the line without it', gainsOf(H.VALIDATE) === '[[["m",19,38]],[]]', gainsOf(H.VALIDATE));
+// a leaver's late result: his own line and his partner's gain -- on the same curve as the settle
 function lateOff(file) {
   const row = (id, seat, rank, lp) => ({ steamID: id, seat, mmr: 1500, rank, lp }), at = (o) => {
     for (const k of Object.keys(ENV)) if (o) process.env[k] = o[k]; else delete process.env[k];
@@ -254,6 +274,9 @@ function lateOff(file) {
   return J([at(null), at(ENV)]);
 }
 T('[8] lateShadow (a late result\'s own line): - 20 off, - 14 on', lateOff(H.VALIDATE) === '[-20,-14]', lateOff(H.VALIDATE));
+// a turned brawl whose floor wins without the curve and ties with it: the line changes by the choice alone, and the log says so
+const tieOff = (M) => { const row = Object.assign({}, CONV, { adjDelta: 0, flag: 2, floor: { adjDelta: 10, flag: 1, won: true, conv: true } }), l = line(onOf(M), 9984, 3, 4, 1, row); return J([l.d, !!l.floor, M.tag(l), M.plainNv(l)]); };
+T('[8] 9984 in a turned brawl, + 10 by the floor without the curve, the brawl\'s own + 0 with it: tagged', tieOff(TC) === J([0, false, ' [TOP CURVE +10 -> +0]', 9994]), tieOff(TC));
 
 // ---- [M] mutations ----
 function mut(name, from, to, red) {
@@ -263,14 +286,15 @@ function mut(name, from, to, red) {
 const offRed = (M) => [{ TOP_CURVE: '0' }, { TOP_CURVE: undefined }].some((o) => { const p = M.parse(envOf(o), PP); return p.cfg !== null || M.wrap(PP, p.cfg) !== PP.settleLine; });
 mut('on without the switch', "const sw = get('TOP_CURVE');", "const sw = get('TOP_CURVE') || '1';", offRed);
 mut('off is another function of the same numbers', 'if (!cfg) return line;', 'if (!cfg) return (...a) => line(...a);', offRed);
-mut('every line takes it, the endless too', 'if (!m.topSoft || c < cfg.from', 'if (c < cfg.from', (M) => endlessDiff(M));
+mut('every line takes it, the endless too', 'if (!m.topSoft || (cur | 0) < cfg.from', 'if ((cur | 0) < cfg.from', (M) => endlessDiff(M));
 mut('the 8000 line the wrong way round', 'if (cur < cfg.from || !d) return d;', 'if (cur > cfg.from || !d) return d;', (M) => onOff(M).length);
 mut('a start under the top tier taken', 'from >= top && ', '', (M) => numOff(M).length);
+mut('the choice of a turned brawl by itself not seen', '(out.d0 === was.d0 && out.d === was.d)', '(out === was)', (M) => onOff(M).length);
 mut('a line with a plan goes round it (the catch-up, a team, a pair)', 'if (d0 === l.d0) return l;', 'if (d0 === l.d0 || plan) return l;', (M) => roundIt(M).length);
 mut('a doubled line goes round it', 'if (d0 === l.d0) return l;', 'if (d0 === l.d0 || l.rush) return l;', (M) => roundIt(M).length);
 mut('a turned brawl goes round it', 'if (d0 === l.d0) return l;', 'if (d0 === l.d0 || conv) return l;', (M) => roundIt(M).length);
-mut('the floor of a turned brawl picked before the curve', 'if (conv && plan && plan.floor) {', 'if (false) {', (M) => onOff(M).length);
-mut('the landing skipped', "const out = Object.assign({}, l, b, { top0: l.d0 });", "const out = Object.assign({}, l, { d0, d: d0, nv: Math.max(0, Math.min(PP.LP_MAX, cur + d0)), top0: l.d0 });", (M) => landOff(M));
+mut('the floor of a turned brawl picked before the curve', 'let out = one(cur, floor ? Object.assign({}, plan, { floor: null }) : plan, rank, pc, m, conv);\n    if (floor) {', 'let out = one(cur, plan, rank, pc, m, conv);\n    if (false) {', (M) => onOff(M).length);
+mut('the landing skipped', "const out = Object.assign({}, l, b);", "const out = Object.assign({}, l, { d0, d: d0, nv: Math.max(0, Math.min(PP.LP_MAX, cur + d0)) });", (M) => landOff(M));
 mut('a hold of before the curve left on the line', 'if (!b.held) delete out.held;', '', (M) => landOff(M));
 mut('a gain left at the end', 'let k = d > 0 ? 1 - t :', 'let k = d > 0 ? 1 - 0.9 * t :', (M) => climbOff(M));
 mut('a win of at least + 1', 'return Math.round(d * k) || 0;', 'return Math.round(d * k) || (d > 0 ? 1 : 0);', (M) => climbOff(M));
@@ -278,9 +302,9 @@ mut('-0 left in', 'return Math.round(d * k) || 0;', 'return Math.round(d * k);',
 mut('a protected loss pays the second factor', 'k = kept ? Math.min(k, cfg.highLoss) : cfg.highLoss;', 'k = cfg.highLoss;', (M) => onOff(M, HIGHS, 1500).length);
 mut('the second factor from the start on', 'cfg.highFrom && cur >= cfg.highFrom)', 'cfg.highFrom)', (M) => onOff(M, HIGHS, 1500).length);
 mut('the second factor on top of the slope', ': cfg.highLoss;', ': k * cfg.highLoss;', (M) => onOff(M, HIGHS, 1500).length);
-mut('the curve before the rush (the undoubled line bent, then doubled)', 'd0 = bend(cfg, c, l.d0, conv || flag === 2);', 'd0 = Math.round((l.rush || 1) * bend(cfg, c, Math.round(l.d0 / (l.rush || 1)), conv || flag === 2)) || 0;', (M) => onOff(M).length);
-mut('the curve before the catch-up (only the plain part bent)', 'd0 = bend(cfg, c, l.d0, conv || flag === 2);', 'cu = plan ? plan.catchUp | 0 : 0, d0 = bend(cfg, c, l.d0 - cu, conv || flag === 2) + cu;', (M) => roundIt(M).length);
-mut('a number out of range taken as it is', "if (!(loss >= 0 && loss <= 1)) return off('TOP_CURVE_LOSS: not 0..1');", '', (M) => numOff(M).length);
+mut('the curve before the rush (the undoubled line bent, then doubled)', 'd0 = bend(cfg, cur | 0, l.d0, conv || flag === 2);', 'd0 = Math.round((l.rush || 1) * bend(cfg, cur | 0, Math.round(l.d0 / (l.rush || 1)), conv || flag === 2)) || 0;', (M) => onOff(M).length);
+mut('the curve before the catch-up (only the plain part bent)', 'd0 = bend(cfg, cur | 0, l.d0, conv || flag === 2);', 'cu = plan ? plan.catchUp | 0 : 0, d0 = bend(cfg, cur | 0, l.d0 - cu, conv || flag === 2) + cu;', (M) => roundIt(M).length);
+mut('a number out of range taken as it is', "if (!(loss > 0 && loss <= 1)) return off('TOP_CURVE_LOSS: not over 0, up to 1');", '', (M) => numOff(M).length);
 // the wiring: a copy of validate.js with one line changed
 function vmut(name, from, to, red) {
   const f = path.join(H.ROOT, '.mutant-top-curve-' + process.pid + '.js'); let is = false, why = '';
@@ -290,6 +314,9 @@ function vmut(name, from, to, red) {
 vmut('the wrapped line not used by the job', 'settleLine = topCurve.wrap(pointsPlan, TOP_CURVE.cfg);', 'settleLine = pointsPlan.settleLine;', (f, s) => wireOff(s).length && lateOff(f) !== '[-20,-14]' && J(R3.map(three(ENV, f).pts)) === J([9020, 8700, 9480]) && lone(ENV, f).pts(W) === lone(OFFENV).pts(W));
 vmut('lateShadow not a versus line (a late result pays back another number than the settle took)', 'return settleLine(cur, rs, r.rank | 0, n, versusLine({', 'return settleLine(cur, rs, r.rank | 0, n, ({', (f) => lateOff(f) === '[-20,-20]');
 vmut('the lone-1V1 payment on the module\'s own line', 'const sl = settleLine(cur, (plan && plan[sid]) || null, 1, 2,', 'const sl = pointsPlan.settleLine(cur, (plan && plan[sid]) || null, 1, 2,', (f, s) => wireOff(s).length && lone(ENV, f).pts(W) === lone(OFFENV).pts(W));
+vmut('the grace of the week by the share on the curve (33 -> 61)', 'absentGraceSaves(cur, fineL, absentGraceFine(fineL, share0))', 'absentGraceSaves(cur, fineL, gFine)', (f) => /^\[\[28,28,1\],\[33,0,0\],/.test(absences(ENV, f)));
+vmut('the share without the curve kept for the give-back', 'const gain0 = was - (topCurve.plainNv(l) - (r.lp | 0)), gain = Math.min(gain0, (moved[r.steamID] | 0) - (l.nv - (r.lp | 0)));', 'const gain0 = was - (topCurve.plainNv(l) - (r.lp | 0)), gain = gain0;', (f) => gainsOf(f) !== gainsOf(H.VALIDATE));
+vmut('the mate\'s move without the curve not kept', ' if (sl.was) lpPlain[r.id] = topCurve.plainNv(sl) - cur;', '', (f) => absences(ENV, f) !== absences(ENV));
 vmut('no warning for numbers out of range', 'if (TOP_CURVE.bad) ghWarn(', 'if (false) ghWarn(', (f) => !/::warning::top curve/.test(three(envOf({ TOP_CURVE_TO: '99999' }), f).out));
 console.log('=== ' + (failN === 0 ? 'PASS' : 'FAIL') + ' -- ' + failN + ' fail (top-curve) ===');
 process.exit(failN === 0 ? 0 : 1);

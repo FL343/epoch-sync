@@ -6051,19 +6051,22 @@ const LATE_CAP = { N: Number(process.env.LATE_CAP_N || 2), MS: Number(process.en
 //   the plan's or lpDelta, the series clamp (and the placement rules), then 0..LP_MAX.
 //   Returns { w: his delta with his record there, g: [[steamID, gain]] for each rated player at a seat in mates whose
 //   delta at the settle was above the one with him there (gain > 0) }.
-function lateShadow(rows, x, moved, seeded, plan, mates, placing) {
+//   O1324: plain (optional): the rated players' deltas without the top curve, where it changed them. A mate's gain is then the smaller of
+//   the two -- on the curve, without it -- and where they differ the one without it stands third: [steamID, gain, gain without it].
+function lateShadow(rows, x, moved, seeded, plan, mates, placing, plain) {
   const all = rows.concat([x]), n = all.length, alt = plan(all);
-  const deltaOf = (r) => {   // the settle's own line (points-plan.js settleLine)
+  const lineOf = (r) => {   // the settle's own line (points-plan.js settleLine)
     const cur = r.lp | 0, rs = alt && alt[r.steamID];
-    return settleLine(cur, rs, r.rank | 0, n, versusLine({ seeded: !!(seeded && seeded.has(r.steamID)), placing: !!(placing && placing.has(r.steamID)), sprint: r.sprint | 0 })).nv - cur;   // O1107: each row's sprint, as the settle read it
+    return settleLine(cur, rs, r.rank | 0, n, versusLine({ seeded: !!(seeded && seeded.has(r.steamID)), placing: !!(placing && placing.has(r.steamID)), sprint: r.sprint | 0 }));   // O1107: each row's sprint, as the settle read it
   };
   const g = [];
   for (const r of rows) {
     if (moved[r.steamID] == null || !(mates && mates.has(r.seat | 0))) continue;
-    const gain = (moved[r.steamID] | 0) - deltaOf(r);
-    if (gain > 0) g.push([String(r.steamID), gain]);
+    const l = lineOf(r), was = plain && plain[r.steamID] != null ? plain[r.steamID] | 0 : moved[r.steamID] | 0;
+    const gain0 = was - (topCurve.plainNv(l) - (r.lp | 0)), gain = Math.min(gain0, (moved[r.steamID] | 0) - (l.nv - (r.lp | 0)));
+    if (gain0 > 0) g.push(gain === gain0 ? [String(r.steamID), gain] : [String(r.steamID), Math.max(0, gain), gain0]);
   }
-  return { w: deltaOf(x), g };
+  return { w: lineOf(x).nv - (x.lp | 0), g };
 }
 // ---- O717 placement matches of a season (companion KNIFE_O717 sections 3.1-3.3; points-plan.js placementOf / settleLine) ----
 // pure: the mode of one player's points line at a ranked settle. seeded = this settle seeded his points (his first settle this
@@ -20005,7 +20008,7 @@ async function main() {
     // skill.json/groups.json stay untouched and the changed/changedLp pools stay empty. The
     // leaver loop below still runs (exit-rate is a channel-neutral signal); its LP half
     // self-gates on the absent points board. =====
-    const lateSh = {}, lpMoved = {};   // Q228: per leaver convicted below, lateShadow; per rated player, his points delta
+    const lateSh = {}, lpMoved = {}, lpPlain = {};   // Q228: per leaver convicted below, lateShadow; per rated player, his points delta
     if (!PT_MODE) {
       const tsIn = parts.map(p => { const sk = skill[pid(p.steamID)] || ts.DEFAULTS; return { id: p.steamID, rank: rankOf[p.steamID], mu: sk.mu, sigma: sk.sigma }; });
       // O989: the guests beside them, each at his main's rating with a newcomer's uncertainty; rated against, never rated (noGuest)
@@ -20420,7 +20423,7 @@ async function main() {
           }
           const d0 = sl.d0, wonLike = sl.won, d = sl.d, nv = sl.nv;
           const rsR = (sl.floor && rs && rs.floor) ? rs.floor : rs;   // O1094: the row his line settled on (the other team's floor when it landed higher)
-          lp[r.id] = nv; changedLp[r.id] = nv; lpMoved[r.id] = nv - cur;
+          lp[r.id] = nv; changedLp[r.id] = nv; lpMoved[r.id] = nv - cur; if (sl.was) lpPlain[r.id] = topCurve.plainNv(sl) - cur;   // O1324: what he would have moved without the top curve (lateShadow)
           // O1093: the catch-up the plan added to this line (rs.catchUp: points-plan.js catchUpOf, from the deserved points this
           //   run found for him), counted for the run's summary. Under the floor the rule gives nothing: what it WOULD give
           //   there is still read and counted apart (shadow only -- the numbers a later look at the slow climb under diamond
@@ -20507,11 +20510,11 @@ async function main() {
           const planX = (all) => matchPlan(all, matchType, Object.assign(
             { scores, leaverSeats: lSeats.filter((s) => (s | 0) !== xs), winTeam: t2Win, absent: absentIn.filter((a) => (a.seat | 0) !== xs), finished: finishedIn },
             turned ? { conv: { mask: turned.mask, floor: turnedFloor } } : null), RUSH_RUN);   // O1094: the plan of the settle (O1152: + the run's rush)
-          lateSh[x.steamID] = lateShadow(planIn.concat(gx).map(withRank), withRank(xr), lpMoved, seededNow, planX, unitMates(xs), placingNow);
+          lateSh[x.steamID] = lateShadow(planIn.concat(gx).map(withRank), withRank(xr), lpMoved, seededNow, planX, unitMates(xs), placingNow, lpPlain);
           if (ownRows) {   // Q264: the gain of a mate who settled as before Q227, read the same way without the stand-ins
             const rk2 = rankWith(ownRows.concat([xr]).map((q) => ({ steamID: q.steamID, seat: q.seat | 0, score: scores[q.seat | 0] | 0 })));
             const with2 = (q) => Object.assign({}, q, { rank: rk2[q.steamID] });
-            const g2 = lateShadow(ownRows.map(with2), with2(xr), lpMoved, seededNow, planX, unitMates(xs), placingNow).g;
+            const g2 = lateShadow(ownRows.map(with2), with2(xr), lpMoved, seededNow, planX, unitMates(xs), placingNow, lpPlain).g;
             lateSh[x.steamID].g = lateSh[x.steamID].g.filter((y) => !stoodOwn.has(y[0])).concat(g2.filter((y) => stoodOwn.has(y[0])));
           }
         }
@@ -20619,7 +20622,10 @@ async function main() {
         // O778: his fine = the step of his ladder, capped by the fine of the day (LEAVER_LP_FINE); the grace reads that fine
         const lvl = ladderLevelOf(leavers[pid(x.steamID)]), fineL = ladderFine(leavers[pid(x.steamID)], cur, LEAVER_LP_FINE);
         const gFine = absentGraceFine(fineL, confState[cvKey].g);
-        const graced = absentGraceFree(leavers, pid(x.steamID), nowMs, absentGraceSaves(cur, fineL, gFine));
+        // O1324: whether the grace saves him something reads his party's share without the top curve, so it goes to the absence it went to
+        //   without it (a share the curve made smaller would spend it here to save a point or two, and the next absence is fined whole)
+        const share0 = lateSh[x.steamID] ? lateSh[x.steamID].g.reduce((a, y) => a + (y.length > 2 ? y[2] : y[1]), 0) : 0;
+        const graced = absentGraceFree(leavers, pid(x.steamID), nowMs, absentGraceSaves(cur, fineL, absentGraceFine(fineL, share0)));
         if (graced) { noteAbsentGrace(leavers, pid(x.steamID), nowMs, c.m); confState[cvKey].gr = 1; RUN.absentGraced = (RUN.absentGraced | 0) + 1; }
         const nv = leaverLpPenalty(cur, graced ? gFine : fineL);
         if (nv !== cur) { lp[x.steamID] = nv; changedLp[x.steamID] = nv; confState[cvKey].ded = cur - nv; }

@@ -276,7 +276,7 @@ function play2(o) {
     } finally { PP.configure({}); }
     T('[4] lateShadow at a sprinting table: the partner\'s gain by his absence = what she got - her would-be line WITH her sprint (' + actualC + ' - ' + wouldC + '), his own would-be line with his (' + wouldX + ')',
       s && s.w === wouldX && J(s.g) === J(actualC - wouldC > 0 ? [['c', actualC - wouldC]] : []) && wouldC !== plainC, J({ s, actualC, wouldC, wouldX, plainC }));
-    const mu = mutant([['placing: !!(placing && placing.has(r.steamID)), sprint: r.sprint | 0 })).nv - cur;', 'placing: !!(placing && placing.has(r.steamID)) })).nv - cur;']]);
+    const mu = mutant([['placing: !!(placing && placing.has(r.steamID)), sprint: r.sprint | 0 }));   // O1107: each row', 'placing: !!(placing && placing.has(r.steamID)) }));   // O1107: each row']]);
     let red = false;
     try {
       const V2 = mu.mod();
@@ -289,7 +289,7 @@ function play2(o) {
   const pins = [
     ['every plan row carries its own sprint target (lateShadow reads each row\'s)', '{ const spr = (rankedNow && seatLp(t.id)) ? spOf(skill[pid(t.id)]) : 0; if (spr > 0) row.sprint = spr; }'],
     ['the convicted leaver\'s would-be row reads his target', '{ const spX = spOf(skill[pid(x.steamID)]); if (spX > 0) xr.sprint = spX; }'],
-    ['lateShadow settles each row with its own sprint', 'placing: !!(placing && placing.has(r.steamID)), sprint: r.sprint | 0 })).nv - cur;'],
+    ['lateShadow settles each row with its own sprint', 'placing: !!(placing && placing.has(r.steamID)), sprint: r.sprint | 0 }));   // O1107: each row'],
     ['the lone 1V1 payment reads his target', 'lpPlan(sid, e ? e.det : null, null, evs).det), { sprint: spOf(skillL[pid(sid)]) })));'],
   ];
   for (const [name, s] of pins) T('[4] pin: ' + name, VSRC.split(s).length === 2, s.slice(0, 80));
