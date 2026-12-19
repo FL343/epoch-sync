@@ -281,10 +281,21 @@ function unwritten6(script) {
   return { win: win > 9300, held: /unwritten 1/.test(lines(j)[0] || ''), take: (j.state.DECAY_STATE_FILE.tk || []).filter((x) => x[1] === v.pid(A)).length, left: w(j), w2: w(run(rows, j.state, at(N27 + 10 * MIN), script)), w3: w(off), w1: Number(pl(back, A)) - win };
 }
 const WANTU = { win: true, held: true, take: 0, left: 0, w2: 0, w3: 0, w1: 0 };
+// the other order: the take's write fails first, then he wins and that write fails too (9320 waits in the job's backlog, the take in this state, the board
+//   still reads the 9300 the take was made from); Steam is back, his records gone from the shards: the take waits behind his win, it does not go out over it
+function behind6(script) {
+  const rows = rows0(); rows[0].score = 9300;
+  const m = match(2, 0x73901, [A, P]), F = { STUB_FAIL_POST: J({ points: 500 }) };
+  const r0 = run(rows, { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27, F), script), r1 = run(rows, r0.state, at(N27 + 10 * MIN, F), script, m.S), r2 = run(rows, r1.state, at(N27 + 20 * MIN, F), script, m.all);
+  const w = (r) => (((r.state.PENDING_WRITES_FILE || {})[v.pid(A)] || {}).w || {}).v | 0, r3 = run(rows, r2.state, at(N27 + 30 * MIN), script);
+  return { win: w(r2) > 9300, sent: pl(r3, A), kept: w(r3) === w(r2), waits: (r3.state.DECAY_STATE_FILE.wait || []).includes(v.pid(A)) };
+}
+const WANTB = { win: true, sent: '', kept: true, waits: true };
 {
   const ro = round6(null);
   T('[6] a recovery layer takes nothing, leaves a waiting take alone, and the main chain back on any state neither makes its evening up nor takes its own twice', J(ro) === J(WANT6), J(ro));
-  const sp = span6(null), uw = unwritten6(null);
+  const sp = span6(null), uw = unwritten6(null), bh = behind6(null);
+  T('[6] a take waiting for its write never goes out over a win that waits too', J(bh) === J(WANTB), J(bh));
   T('[6] an evening is judged within two hours of its hour or let go', sp === '9899/-', sp);
   T('[6] points he won that Steam has not taken yet: he is not judged on them, and no take given up carries them off', J(uw) === J(WANTU), J(uw));
   const b = run(rows0(), { XP_FILE: xp9() }, at(N27));
@@ -406,6 +417,14 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   const listed = (t) => { const ls = [...t.matchAll(/for f in ([^;\n]+); do/g)].map((x) => x[1].trim().split(/\s+/)).filter((x) => x.includes('processed.json')); return ls.length === 1 && ls[0].filter((x) => x === 'decay-state.json').length === 1; };
   T('[7] decay-state.json on validate.yml\'s one persist line', listed(y));
   T('[M] decay-state.json off the persist line / on a line of its own -> [7]', !listed(y.replace(' decay-state.json', '')) && !listed(y.replace(' decay-state.json', '').replace('state_files=""', 'state_files=""\n          for f in decay-state.json; do [ -f "$f" ] && state_files="$state_files $f"; done')));
+  // the recovery layers replay this env block: the name there would make them the main chain (validate.js MAIN_CHAIN)
+  const named = (t) => t.split('\n').some((l) => !/^\s*#/.test(l) && /\bGITHUB_ACTIONS\b/.test(l));   // in no env of the file (the step's, the job's, the workflow's), nor anywhere else but a comment
+  T('[7] validate.yml never names GITHUB_ACTIONS', !named(y));
+  T('[M] GITHUB_ACTIONS in the run step\'s env / in the workflow\'s -> [7]', named(y.replace(/^          DECAY_S0: /m, "          GITHUB_ACTIONS: 'true'\n          DECAY_S0: ")) && named(y.replace(/^jobs:/m, 'env: { GITHUB_ACTIONS: "true" }\njobs:')));
+  // the evening on a receipt has seven bits (its day + 1): the days of a season longer than 126 would come round again
+  const spans = (tab) => tab.slice(0, -1).map((x, i) => Math.ceil((tab[i + 1].start - x.start) / DAY)), tab = [{ start: START0 }].concat(v.SEASONS.filter((x) => x.id >= 1 && x.start !== x.prevClose));   // a row that opens as it closes = the placeholder for a season not dated yet
+  T('[7] no season of the table is longer than 126 days (seven bits for the evening on the receipt)', tab.length >= 2 && spans(tab).every((n) => n > 0 && n <= 126), J(spans(tab)));
+  T('[M] a season of 130 days -> [7]', !spans([{ start: 0 }, { start: 130 * DAY }]).every((n) => n <= 126));
   T('[7] DECAY_S0 on no other workflow', fs.readdirSync(WFD).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && /\bDECAY_S0\b/.test(fs.readFileSync(path.join(WFD, f), 'utf8'))).length === 0);
   T('[7] the rules file keeps the numbers the client shows from season 1 on (5 days, 3 matches, 50 a day, no first 5 days, no last 7, top 20, diamond up)',
     J(PP.SEASON_RULES.DECAY) === J({ TOP: 20, DAYS: 5, MATCHES: 3, PER_DAY: 50, GRACE_DAYS: 5, FLOOR_OVER: 121, MIN_TIER: 4 }) && PP.SEASON_RULES.RUSH_DAYS === 7);
@@ -441,6 +460,7 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   caught('the season 0 round for every season -> [5] season 1 differs', [], [['if (season.id === 0) { await decayRoundS0', 'if (DECAY_S0.rule) { await decayRoundS0']], (mu) => case5(mu.p).some((x) => !x[1]));
   caught('a recovery layer takes as the main chain does -> [6]', [], [['live = force && MAIN_CHAIN;', 'live = force;']], (mu) => J(round6(mu.p)) !== J(WANT6));
   caught('what does not say where it runs reads as the main chain -> [6]', [], [["process.env.GITHUB_ACTIONS === 'true'", "process.env.GITHUB_ACTIONS !== 'false'"]], (mu) => J(round6(mu.p)) !== J(WANT6));
+  caught('a waiting take sent over a win that waits too -> [6]', [["  if (w) return 'wait';\n", '']], [], (mu) => J(behind6(mu.p)) !== J(WANTB));
   caught('an evening made up the next day -> [6]', [], [['((force && !live) || gone)', '(force && !live)']], (mu) => span6(mu.p) !== '9899/-');
   caught('judged on points the board has not taken -> [6]', [], [[" : (live && !lpWritten[sid] && lpWaiting(sid)) ? 'unwritten' : null };", ' : null };']], (mu) => J(unwritten6(mu.p)) !== J(WANTU));
   caught('on while the line is off -> [4] the shipped line takes points', [], [['const force = !!DECAY_S0.rule && SEASON_DECAY', 'const force = SEASON_DECAY']],
