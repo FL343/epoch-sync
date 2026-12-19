@@ -242,6 +242,16 @@ jobs:
           TEAM_BACK_CAP: '1'
           TEAM_BACK_N: '2'
           TEAM_BACK_SHARE: 'one'
+          # O1324 (companion archive/O1324_LP_CEILING_2026-12-19/SPEC.md): the versus points near the end of the scale -- from
+          #   TOP_CURVE_FROM points on a win is worth less in a straight line, nothing from TOP_CURVE_TO on, and a loss costs less,
+          #   x TOP_CURVE_LOSS there (top-curve.js: the rule, the ranges, and the optional second loss factor TOP_CURVE_HIGH_FROM /
+          #   TOP_CURVE_HIGH_LOSS). '0' = off: every line settles by the same function as before; '1' = on: a code push of this one
+          #   line, asked for on its own. A number out of its range = off with a warning. Literal lines: the recovery layers replay
+          #   this step's env. test/top-curve.js [7] pins them (main channel only).
+          TOP_CURVE: '0'
+          TOP_CURVE_FROM: '8000'
+          TOP_CURVE_TO: '9999'
+          TOP_CURVE_LOSS: '0.6'
           # O778 (companion KNIFE_O778_LEAVER_EASE_PLAN; the user 2026-11-29 "push it, check it, then switch it on", and his nod
           #   for this line in the rules-073 session): the leaves eased -- the XP table (from 30 events: <= 10% no discount, 10-20%
           #   x0.75, more x0.5; the old one from 20: <= 5% none, 5-15% x0.5, more x0.3) and the ranked leave ladder (the 1st leave = his tier's last place + 10,

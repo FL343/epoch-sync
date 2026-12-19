@@ -37,10 +37,15 @@ const PP_OVERRIDES = pointsPlan.configure(Object.assign({ RS_THRESHOLD: process.
   RS_STRONG_UPSET_LOSS: process.env.RS_STRONG_UPSET_LOSS, RS_SOLO_VS_TRIO: process.env.RS_SOLO_VS_TRIO, RS_TRIO_WIN: process.env.RS_TRIO_WIN,
   LEAVER_LP_PENALTY: process.env.LEAVER_LP_PENALTY }, RULES_CFG.vals)).filter((k) => pointsPlan.CFG_KEYS.indexOf(k) < 0);   // (the cfg's own numbers are no environment override)
 const { RULES_VER, LP_MAX, LP_SEG, lpSeg, LP_SEED, seedLp, SOFT_RESET, softResetLp, seasonSeedLp, lpDelta, BOUNDARY_MARGIN, PROMO_LAND, RELEG_LAND,
-  boundaryOf, crosslineDelta, matchPlan, settleLine, baseMt, premadeMaskOf, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, appliesLp, isTeamMt, leaverLpPenalty,
+  boundaryOf, crosslineDelta, matchPlan, baseMt, premadeMaskOf, premadeTrioAtOf, teamSizeOfMt, teamOfSeat, appliesLp, isTeamMt, leaverLpPenalty,
   rankedSeatMaskOf, mtSansSeats, seatAppliesLp, anyAppliesLp, guestSeatMaskOf, isGuestSeat, guestSeatOfMain, accountSeatsOf,
   RS_MAGIC, reducedStakesPlan, teamLpPlan, RS_THRESHOLD, RS_UPSET_BONUS, RS_STRONG_UPSET_LOSS, RS_SOLO_VS_TRIO, RS_TRIO_WIN, LEAVER_LP_PENALTY,
   ratingDetails, RECEIPT_F, lpDetailsOf, lpDetails, receiptPush, pulseDetails, PLACEMENT_TARGET, placementOf } = pointsPlan;
+// O1324 the top curve of the versus points (top-curve.js; off unless validate.yml's run step says TOP_CURVE: '1'): every points line of
+//   this file is a call of this settleLine, so all four take it (the settle, its rush shadow, the lone-1V1 payment, lateShadow). Off = the
+//   module's own function. When the curve moves into points-plan.js, these lines and top-curve.js go out in the same push.
+const topCurve = require('./top-curve.js');
+const TOP_CURVE = topCurve.parse(process.env, pointsPlan), settleLine = topCurve.wrap(pointsPlan, TOP_CURVE.cfg);
 // O1093 skill catch-up (companion KNIFE_O1093 sections 3.1 / 5; catch-up.js builds the table, points-plan.js catchUpOf is the
 //   rule): a ranked versus player's deserved points -- the points at the place of the points board that matches his
 //   hidden-rating place -- are computed at the end of a run that settled matches, for the players whose rating row the run
@@ -14077,6 +14082,8 @@ async function main() {
   if (missing.length) { ghErr('missing env: ' + missing.join(', ')); process.exit(1); }
   RUN.t0 = Date.now();
   console.log('reconcile: start (concurrency ' + CONCURRENCY + ')');
+  if (TOP_CURVE.bad) ghWarn('top curve: off, its numbers are not usable (' + TOP_CURVE.bad + ') (O1324)');
+  else if (TOP_CURVE.cfg && !PT_MODE) console.log(topCurve.say(TOP_CURVE.cfg));
   if (RULES_CFG.bad) ghWarn('rules-cfg ' + require('path').basename(RULES_CFG_FILE) + ' is not usable (' + RULES_CFG.bad + '): the defaults are configured and every couch match waits until it is fixed (O989)');
   else if (RULES_CFG.rev) console.log('rules-cfg: rev ' + RULES_CFG.rev + ' ' + pointsPlan.CFG_KEYS.map((k) => k + '=' + RULES_CFG.vals[k]).join(' '));
   if (PP_OVERRIDES.length) ghWarn('points rules overridden by the environment (' + PP_OVERRIDES.map((k) => k + '=' + pointsPlan[k]).join(', ')
@@ -20450,6 +20457,7 @@ async function main() {
           noteReceipt(r.id, g[0].d[3] | 0, nv - cur, ((rsR && rsR.flag) & RECEIPT_F.RS) | (series ? RECEIPT_F.SERIES : 0) | (seededNow.has(r.id) ? RECEIPT_F.SEEDED : 0), 0xff, couchRev);
           if (rsR && rsR.flag) reveal[r.id] = { matchHash: g[0].d[3] | 0, seed: g[0].d[4] | 0, flag: rsR.flag, adjDelta: d, normalDelta: rsR.normalDelta };
           lpLine = ' | pts ' + cur + (d >= 0 ? '+' : '') + d + '->' + nv + (rsR && rsR.flag ? (' [' + (rsR.flag === 1 ? 'UPSET' : 'PROTECTED') + ' normal ' + rsR.normalDelta + ']') : '')
+            + topCurve.tag(sl)   // O1324 ('' unless the curve moved this line)
             + (caught > 0 ? (' [CATCH-UP +' + caught + ' toward ' + (cuOf(skill[pid(r.id)])) + ']') : '')
             + (turned ? (' [BRAWL' + (backL ? ', came back again: his team\'s loss (O1276)' : '') + (sl.floor ? ', team-win floor' : ((rs && (rs.why || []).indexOf('conv_cap') >= 0) ? ', held at ' + (d0 < 0 ? pointsPlan.CONV_MIN : pointsPlan.CONV_MAX) : '')) + ']') : '')
             + (series ? (' [SERIES ' + (wonLike ? 'PROMOTED' : 'RELEGATED') + ' from ' + d0 + ']') : '')
