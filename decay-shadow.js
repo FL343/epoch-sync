@@ -176,10 +176,13 @@ function judgeBoard(st, rows, season, nowMs) {
 //   - 'unseen': the job must have known his count since before the window began (e.f, firstSeen). The round reads the board's top
 //     every day from the first run on, so a player who plays nothing at all has a baseline and is judged like anyone;
 //   - 'not-yet': nothing is judged before the day named in the line (first: the players are told at least a day ahead);
-//   - 'landed': his row says more was taken than this state recorded. A run whose write landed and whose state was lost (the job gone
+//   - 'landed': his row says this very evening was taken already (the receipt carries the season day it was judged for: dayOfRow), or more
+//     than this state recorded. A run whose write landed and whose state was lost (the job gone
 //     before its persist step, a recovery layer on an older mirror) would take the day again: the row's own receipt (DECAY_MH, the sum
 //     taken) is set against the sum recorded before each write (led), and a difference is recorded, not taken. A stale read of the row
 //     shows neither the score nor the receipt of that write: the same absolute score goes out again;
+//   - 'receipt-gone': this state took from him before and his row shows no decay receipt: eight matches since pushed it out of the ring, or
+//     a write never went out. Nothing on the row can say what was taken, so this evening takes nothing and the next one starts over;
 //     Every take is also kept as a row of its own in the state (tk: [day, pid, before, after, landed]; noteTake / takeLanded): written
 //     before the write goes out; landed 1 once it is known to be on his row, -1 when the next take found a row without it (a run cut
 //     before that write) -- what a give-back would be read from;
@@ -218,6 +221,9 @@ function s0WindowFrom(start, day, R) { return start + (day - R.days) * pp.DECAY_
 function firstSeen(st, ks, nowMs) { for (const k of ks) { const e = st.vs[k]; if (e && typeof e === 'object' && !Number.isFinite(e.f)) e.f = Math.floor(nowMs / 60000); } }
 // the sum a row's decay receipt says was taken (<= 0; 0 without one)
 function tookOf(det) { const e = pp.receiptOf(det, pp.DECAY_MH); return e ? Math.min(0, e.delta | 0) : 0; }
+// the season day the row's decay receipt was judged for (-1: none on it). The receipt's bits 24-30 are the rules-cfg revision of a couch match
+//   (points-plan.js receiptCfgRev), which a decay receipt has none of; the client does not read them off a row
+function dayOfRow(det) { const e = pp.receiptOf(det, pp.DECAY_MH); return e ? pp.receiptCfgRev(e.flags) - 1 : -1; }
 // the takes' own rows: one a day and player (the same day again = the same row, its numbers renewed)
 //   took: what his row showed as taken when this one was judged, against led = what it should have shown; landed: it is on his row already
 function noteTake(st, day, k, before, after, landed, took) {
@@ -294,6 +300,22 @@ function noteStall(st, mark, nowMs, keepMs) {
 }
 // minutes the job stood still between fromMs and toMs
 function stalledMin(st, fromMs, toMs) { let ms = 0; for (const x of (Array.isArray(st.st) ? st.st : [])) ms += Math.max(0, Math.min(toMs, x[1]) - Math.max(fromMs, x[0])); return Math.floor(ms / 60000); }
+// a take whose write failed (it waits in this state alone, never in the job's common queue of waiting writes: that one sends a score as it was
+//   planned, over whatever he won since): what to do with it now. t = his newest take row, w = another write of his waiting (or null), row =
+//   { score, det } on the board, live = the decay in force -> 'landed' (his row shows it), 'send' (his row is still the one it was taken
+//   from), 'drop' (the decay is off, or his row moved since without it), 'wait' (another write of his goes first), 'gone' (given up before)
+function waitVerdict(st, t, w, row, live) {
+  if (!t) return 'gone';
+  const led = (st.led && st.led[t[1]]) | 0, took = row ? tookOf(row.det) : 0;
+  if (row && (dayOfRow(row.det) >= t[0] || took < led || (took < 0 && took === led))) return 'landed';
+  if (t[4] !== 0) return 'gone';
+  if (!live) return 'drop';
+  if (w) return 'wait';
+  return row && (row.score | 0) === (t[2] | 0) ? 'send' : 'drop';
+}
+function newestTake(st, k) { let t = null; for (const x of (Array.isArray(st.tk) ? st.tk : [])) if (x[1] === k && (!t || x[0] > t[0])) t = x; return t; }
+// a take given up: never landed, and no longer counted as taken
+function dropTake(st, t) { if (t[4] === 0) t[4] = -1; if (st.led && st.led[t[1]]) st.led[t[1]] = Math.min(0, (st.led[t[1]] | 0) + (t[2] - t[3])); }
 // the day's judgement of the versus top: rows as judgeBoard (rank = the board's place: season 0 has no placement) -> the same shape
 function judgeTopS0(st, rows, season, nowMs, R) {
   const day = pp.decayDayOf(season.start, nowMs), from = s0WindowFrom(season.start, day, R);
@@ -313,7 +335,9 @@ function judgeTopS0(st, rows, season, nowMs, R) {
     if (r.voided) { hold('voided'); continue; }
     const amount = Math.min(R.loss, lp - pp.decayFloorOf(lp));   // never under his tier's line + FLOOR_OVER
     if (!(amount > 0)) { hold('floor'); continue; }
-    if (tookOf(r.det) < ((st.led && st.led[r.k]) | 0)) { hold('landed'); out.landed.push({ k: r.k, lp, amount: ((st.led && st.led[r.k]) | 0) - tookOf(r.det) }); (st.led = st.led || {})[r.k] = tookOf(r.det); continue; }
+    const led = (st.led && st.led[r.k]) | 0, took = tookOf(r.det);
+    if (dayOfRow(r.det) >= day || took < led) { hold('landed'); out.landed.push({ k: r.k, lp, amount: took < led ? led - took : Math.min(R.loss, -took) }); (st.led = st.led || {})[r.k] = took; continue; }
+    if (led < 0 && !pp.receiptOf(r.det, pp.DECAY_MH)) { hold('receipt-gone'); st.led[r.k] = 0; for (const x of (st.tk || [])) if (x[1] === r.k && x[4] === 0) x[4] = -1; continue; }
     if (r.hold) { hold(r.hold); continue; }
     out.take.push({ sid: r.sid, k: r.k, rank: r.rank, lp, amount, n, det: r.det });
   }
@@ -329,4 +353,4 @@ function lineOf(mode, s, j, rowsN, plog, live) {
 }
 
 module.exports = { MODES, KEEP, JUDGE_LAG_MS, PENDING_MS, stateOf, modeOf, observe, versusMins, versusTailed, endlessMins, due, markDay, judgeDayOf,
-  versusPending, endlessPending, judgeBoard, lineOf, S0_DEFAULT, S0_RANGE, CLOSE_GUARD_MS, s0RuleOf, s0DateOf, s0WindowFrom, firstSeen, tookOf, noteTake, takeLanded, openMatches, noteOpen, noteVoid, matchesOf, noteStall, stalledMin, CLOSED_LEAD_MS, judgeTopS0 };
+  versusPending, endlessPending, judgeBoard, lineOf, S0_DEFAULT, S0_RANGE, CLOSE_GUARD_MS, s0RuleOf, s0DateOf, s0WindowFrom, firstSeen, tookOf, dayOfRow, noteTake, takeLanded, waitVerdict, newestTake, dropTake, openMatches, noteOpen, noteVoid, matchesOf, noteStall, stalledMin, CLOSED_LEAD_MS, judgeTopS0 };

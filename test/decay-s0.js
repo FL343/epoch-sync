@@ -48,7 +48,7 @@ function case1(D) {
 T('[1] the DECAY_S0 line: unset off, the seven numbers a rule, anything else off with a reason', case1(DS));
 
 // ---- [2] pure ----
-const rowWith = (d) => [0, 0, 0, 0, 0, 0, 0xC6, 1, PP.DECAY_MH, d, (PP.RULES_VER << 8) | 4];   // a row whose one receipt is the decay's
+const rowWith = (d, day) => [0, 0, 0, 0, 0, 0, 0xC6, 1, PP.DECAY_MH, d, (PP.RULES_VER << 8) | 4 | ((day == null ? 0 : day + 1) << 24)];   // a row whose one receipt is the decay's, judged for that season day
 const WF = (day) => START0 + (day - 5) * DAY;   // the first instant of day's five-day window
 const D40 = Math.floor((Date.UTC(2026, 11, 27, 14) - START0) / DAY), NOW40 = START0 + D40 * DAY + 2 * HOUR;
 function judge(D, o) {
@@ -65,12 +65,12 @@ function case2(D) {
     gm: why({ lp: 8245 }), gmLow: why({ lp: 8145 }), gmFloor: why({ lp: 8121 }), dia: why({ lp: 4200 }), diaFloor: why({ lp: 4100 }), plat: why({ lp: 3999 }), from8: why({ lp: 7999, R: Object.assign({}, RULE, { from: 8000 }) }),
     r20: why({ rank: 20 }), r21: why({ rank: 21 }), noMins: why({ mins: null }), noF: why({ f: null }), lateF: why({ f: w + 1 }), warm: why({ since: WF(D40) + 1 }), hold: why({ hold: 'pending' }), first: why({ R: Object.assign({}, RULE, { first: 20261227 }) }), notYet: why({ R: Object.assign({}, RULE, { first: 20261228 }) }),
     two2: why({ mins: [WF(D40) / MIN + 4 * 1440, WF(D40) / MIN + 4.5 * 1440], R: Object.assign({}, RULE, { days: 2, games: 2 }) }), one2: why({ mins: [WF(D40) / MIN + 4 * 1440], R: Object.assign({}, RULE, { days: 2, games: 2 }) }),
-    void1: why({ voided: true }), voidMet: why({ voided: true, mins: [w + 1, w + 2, w + 3] }), landed: why({ det: rowWith(-100) }), known: why({ det: rowWith(-100), led: -100 }), behind: why({ det: [], led: -100 }),
+    void1: why({ voided: true }), voidMet: why({ voided: true, mins: [w + 1, w + 2, w + 3] }), landed: why({ det: rowWith(-100) }), known: why({ det: rowWith(-100), led: -100 }), behind: why({ det: [], led: -100 }), today: why({ det: rowWith(-100, D40), led: -100 }), yest: why({ det: rowWith(-100, D40 - 1), led: -100 }),
     win3: why({ mins: [w + 1, w + 2, w + 3], R: Object.assign({}, RULE, { days: 3 }) }),
     closing: why({ now: CLOSE0 - HOUR, since: 0 }), last: why({ now: CLOSE0 - HOUR - 1, since: 0, f: 1 }) };
 }
 const WANT2 = { idle: -100, two: -100, three: 'met', edge: -100, old: -100, gm: -100, gmLow: -24, gmFloor: 'floor', dia: -79, diaFloor: 'floor', plat: 'tier', from8: 'tier', r20: -100, r21: 'top', noMins: 'unseen', noF: 'unseen',
-  lateF: 'unseen', warm: 'warm-up', hold: 'pending', first: -100, notYet: 'not-yet', two2: 'met', one2: -100, void1: 'voided', voidMet: 'met', landed: 'landed', known: -100, behind: -100, win3: -100, closing: 'closing', last: -100 };
+  lateF: 'unseen', warm: 'warm-up', hold: 'pending', first: -100, notYet: 'not-yet', two2: 'met', one2: -100, void1: 'voided', voidMet: 'met', landed: 'landed', known: -100, behind: 'receipt-gone', today: 'landed', yest: -100, win3: -100, closing: 'closing', last: -100 };
 { const got = case2(DS); T('[2] pure: who loses and who is held, every edge', J(got) === J(WANT2), J(got)); }
 
 // ---- the real job ----
@@ -191,7 +191,7 @@ function settling6(script) { const s = settleTwice(null, script); return { s, a:
 function cut6(script) {   // the run dies right after its first decay write; the next run the same day
   const rows = rows0(), r0 = run(rows, { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27, { STUB_EXIT_ON: J(['leaderboardid=' + POINTS + '&steamid=' + A]) }), script);
   const r1 = run(rows, r0.state, at(N27 + 5 * MIN), script);
-  const r2 = run(rows, r1.state, at(N27 + DAY), script);   // A's write landed on Steam in r0 (the stub board keeps the row of before: as if it had not)
+  const r2a = run(rows, r1.state, at(N27 + DAY), script), r2 = run(rows, r2a.state, at(N27 + 2 * DAY), script);   // A's write landed on Steam in r0 (the stub board keeps the row of before: as if it had not)
   return { next: (r2.state.DECAY_STATE_FILE.tk || []).filter((x) => x[1] === v.pid(C)).map((x) => x.slice(2).join()), first: posts(r0, POINTS, A).length, again: posts(r1, POINTS, A).length, tk: (r1.state.DECAY_STATE_FILE.tk || []).map((x) => x[4]).join('') };
 }
 function fail6(script) {   // every points write of the judgement fails; the next run (nobody played) sends them again; the one after nothing
@@ -200,13 +200,48 @@ function fail6(script) {   // every points write of the judgement fails; the nex
   const wn = (r) => (((r.state.DECAY_STATE_FILE || {}).wait) || []).length;
   return { a1: posts(f1, POINTS, A).map((p) => [p.score, decayRec(p.details)]), a2: posts(f2, POINTS, A).length, wait: [[wn(f0), wn(f1)]], tk: [f0, f1].map((r) => (r.state.DECAY_STATE_FILE.tk || []).map((x) => x[4]).join('')) };
 }
-function gone6(script) {   // his waiting write left the backlog: taken along by a settle (his row shows it) / given up (it does not)
-  const rows = rows0(), f0 = run(rows, { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27, { STUB_FAIL_POST: J({ points: 500 }) }), script);
-  const st = Object.assign({}, f0.state, { PENDING_WRITES_FILE: {} }), w = f0.state.PENDING_WRITES_FILE[v.pid(A)].w;
-  const shown = rows0(); shown[0].score = w.v; shown[0].details = w.d;
-  const tk = (r) => { const s = r.state.DECAY_STATE_FILE, e = s.tk.find((x) => x[1] === v.pid(A)); return [e[4], (s.wait || []).length, posts(r, POINTS, A).length].join(); };
-  return [tk(run(shown, st, at(N27 + 10 * MIN), script)), tk(run(rows0(), st, at(N27 + 10 * MIN), script))];
+const pl = (r, s) => posts(r, POINTS, s).map((p) => p.score).join();
+// ---- the two ways a row could pay twice or lose what was won (the O1247 review, 12-20) ----
+const ringOf = (n, from) => Array.from({ length: n }, (_, i) => [from + i, 20, PP.RULES_VER << 8]);
+const rowRing = (entries) => [0, 0, 0, 0, 0, 0, 0xC6, entries.length].concat(entries.flat());
+// taken once long ago, eight matches since (no decay receipt on the row), judged tonight by a run that knows it took before -- and the same evening
+//   judged twice, the second time on the state from before the first
+function evict6(script) {
+  const ds = Object.assign(ready(), { led: { [v.pid(A)]: -100 } }), rows = rows0(), one = { XP_FILE: xp9(), DECAY_STATE_FILE: ds };
+  const r0 = run(rows, one, at(N27), script), a0 = pl(r0, A), r1 = run(rows, r0.state, at(N27 + DAY), script), a1 = pl(r1, A); land(rows, r1);
+  // the row now carries one fresh receipt of -100; a mirror from before that evening, its own sum -100 of the first time
+  const m = Object.assign(ready(), { led: { [v.pid(A)]: -100 }, day: { '0:versus': 40 } }), r2 = run(rows, { XP_FILE: xp9(), DECAY_STATE_FILE: m }, at(N27 + DAY + 10 * MIN), script);
+  return [a0, a1, pl(r2, A)].join('/');
 }
+// the write of the take fails; it lands; he wins 20; then a run on the state of the failed write (his row: 9919 with the receipt) / the same without
+//   the write ever having landed (10 up from 9960, no receipt) / the line switched off before it landed
+function wait6(script) {
+  const base = rows0(), f0 = run(base, { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27, { STUB_FAIL_POST: J({ points: 500 }) }), script);
+  const won = rows0(); won[0].score = 9919; won[0].details = rowRing([[6001, 20, PP.RULES_VER << 8], [PP.DECAY_MH, -100, (PP.RULES_VER << 8) | 4 | (41 << 24)]].concat(ringOf(6, 7000)));
+  const moved = rows0(); moved[0].score = 9979;
+  const end = (r) => { const s = r.state.DECAY_STATE_FILE, t = s.tk.find((x) => x[1] === v.pid(A)); return [pl(r, A), t[4], (s.wait || []).includes(v.pid(A)) ? 'waits' : ''].join(); };
+  const offR = run(rows0(), f0.state, at(N27 + 10 * MIN, { DECAY_S0: '' }), script);
+  const still = end(run(rows0(), f0.state, at(N27 + 10 * MIN), script)), queued = Object.values(f0.state.PENDING_WRITES_FILE || {}).filter((x) => x.w).length;   // the row it was taken from: sent again; nothing in the job's common queue
+  return { still, queued, won: end(run(won, f0.state, at(N27 + 10 * MIN), script)), moved: end(run(moved, f0.state, at(N27 + 10 * MIN), script)), off: end(offR), led: (offR.state.DECAY_STATE_FILE.led || {})[v.pid(A)] | 0 };
+}
+const WANTW = { still: '9899,1,', queued: 0, won: ',1,', moved: ',-1,', off: ',-1,', led: 0 };
+// ---- the four ways a state and the board can disagree, each with a win of his after the take: one take an evening, the win kept ----
+// 22:05 the take lands (9999 -> 9899), 22:45 his match settles (+20: 9919). Then the evening again on the state of before the take.
+const hexOf = (rows) => rows.map((e) => ({ steamID: e.steamID, score: e.score, detailData: H.hexLE(e.details) }));
+function combos6(script) {
+  const before = { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, start = rows0(), rows = rows0(), r0 = run(rows, before, at(N27), script); land(rows, r0);
+  const m = match(2, 0x73701, [A, P]), played = rows[0].score; rows[0].score += 20; rows[0].details = PP.lpDetails(PP.lpDetailsOf(rows[0].details).rs, PP.receiptPush(PP.lpDetailsOf(rows[0].details).ring, m.mh, 20, 0, 0));
+  const T2 = N27 + HOUR, sc = (r) => pl(r, A) || '-', J9 = (r) => ((r.state.DECAY_STATE_FILE || {}).day || {})['0:versus'];
+  const older = run(rows, before, at(T2), script);                                                                     // the state older than the board, the board read fresh
+  const cached = run(rows, before, at(T2, { STUB_STALE: J({ points: hexOf(start) }) }), script);                        // ... and Steam's cached copy is from before the take
+  const blind = run(start, before, at(T2), script, m.all);                                                             // ... and even the fresh read is: his match still lies on the shards
+  const wst = Object.assign({}, run(rows0(), before, at(N27, { STUB_FAIL_POST: J({ points: 500 }) }), script).state);  // a state whose take still waits for its write (it landed since, and he won)
+  const waitOld = run(rows, wst, at(T2), script), waitCached = run(rows, wst, at(T2, { STUB_STALE: J({ points: hexOf(start) }) }), script), waitBlind = run(start, wst, at(T2), script, m.S);
+  const newer = Object.assign(ready(), { day: { '0:versus': 40 }, led: { [v.pid(A)]: -100 }, tk: [[40, v.pid(A), 9999, 9899, 0]] }), n1 = run(rows0(), { XP_FILE: xp9(), DECAY_STATE_FILE: newer }, at(T2), script);   // the state newer than the board: the take recorded, its write never out
+  return { played, older: sc(older), cached: sc(cached), blind: sc(blind), waitOld: sc(waitOld), waitCached: sc(waitCached), waitBlind: sc(waitBlind), newer: sc(n1), newerNext: sc(run(rows0(), n1.state, at(N27 + DAY), script)), evicted: evict6(script) };
+}
+const WANTC = { played: 9899, older: '-', cached: '-', blind: '-', waitOld: '-', waitCached: '-', waitBlind: '-', newer: '-', newerNext: '-', evicted: '/9899/' };
+function cutOne(D) { const st = { led: { a: -200 }, tk: [[39, 'a', 9999, 9899, 1], [40, 'a', 9899, 9799, 0]] }; D.noteTake(st, 41, 'a', 9899, 9799, false, -100); return st.tk.map((x) => [x[0], x[4]]); }
 function lost6(script) {   // the write landed, the run's state was lost: the same day again from the state before it
   const before = { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, rows = rows0(), stale = rows0();
   const r0 = run(rows, before, at(N27), script); land(rows, r0);
@@ -245,13 +280,16 @@ const WANT6 = { took: { 'layer judges': '111', 'main resumes with the state hand
   T('[6] a run that settles a match of his and judges the day: held (settling), his one write is the settle\'s', s.a.length === 1 && !!PP.receiptOf(s.a[0].details, s.s.m.mh) && !decayRec(s.a[0].details) && s.c.length === 1 && s.c[0].score === 8700 && /settling 1/.test(s.l), s.l + ' ' + J(s.a.map((p) => p.score)));
   const c = cut6(null);
   T('[6] a run cut right after its first decay write: the day was marked before it, the next run takes nothing more', c.first === 1 && c.again === 0 && c.tk === '000', J(c));
-  T('[6] a take whose write never went out stays marked so (-1) when the next day takes from the row without it', J(c.next) === J(['8800,8700,-1', '8800,8700,1']), J(c.next));
+  T('[6] a take whose write never went out: the next evening finds no receipt and takes nothing, the take is marked (-1), the one after takes again', J(c.next) === J(['8800,8700,-1', '8800,8700,1']), J(c.next));
   const f = fail6(null);
   T('[6] a failed decay write waits as his row and lands once (9899), no second take that day', J(f.a1) === J([[9899, { delta: -100, low: 4 }]]) && f.a2 === 0 && J(f.wait) === J([[3, 0]]) && J(f.tk) === J(['000', '111']), J(f));
   // FAIL on the points board fails every read of it (the settle's too): the run may stop early; what matters is that nothing was taken and the day stays open
   const g0 = run(rows0(), { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27, { STUB_THROW: J(['rangestart=1&rangeend=100&.*leaderboardid=' + POINTS + '&']) })), g1 = run(rows0(), Object.assign({ DECAY_STATE_FILE: ready() }, g0.state), at(N27 + 5 * MIN));
-  const g = gone6(null);
-  T('[6] a waiting write gone from the backlog: landed when his row shows it, unconfirmed when it does not', J(g) === J(['1,0,0', '0,0,0']), J(g));
+  const ev = evict6(null), wt = wait6(null), cb = combos6(null);
+  T('[6] the state older / newer than the board, the receipt pushed off, Steam\'s copy old: one take an evening, and what he won since is never written over', J(cb) === J(WANTC), J(cb));
+  T('[6] his decay receipt pushed off the row by eight matches: that evening takes nothing, the next one takes, and judged again on an older state with the same sum it takes nothing more', ev === '/9899/', ev);
+  T('[6] a waiting take looks at his row first: shown on it = landed, moved since = given up (what he won stays), switched off = given up', J(wt) === J(WANTW), J(wt));
+  T('[6] a take cut off between two that landed: the next one, built on a row short of it, marks it', J(cutOne(DS)) === '[[39,1],[40,-1],[41,0]]', J(cutOne(DS)));
   const lo = lost6(null);
   T('[6] the writes landed and the run\'s state was lost: the day judged again takes nothing more (landed), a stale read sends the same scores again, the next day goes on from there',
     J(lo.first) === J([[9899], [8700], [8145]]) && J(lo.again) === J([[], [], []]) && /landed 3/.test(lo.l) && J(lo.stale) === J(lo.first) && J(lo.next) === J([[9799], [8600], [8121]]) && J(lo.tk) === J(['9999,9899,1', '8800,8700,1', '8245,8145,1']), J(lo));
@@ -262,7 +300,6 @@ const WANT6 = { took: { 'layer judges': '111', 'main resumes with the state hand
 }
 
 // ---- [8] he played but it does not show ----
-const pl = (r, s) => posts(r, POINTS, s).map((p) => p.score).join();
 const K = '777_1234_2', start = (t0) => ({ [K]: { t0, mt: 2, roster: { 0: v.pid(A), 1: v.pid(P) }, settled: [], started: [v.pid(A), v.pid(P)] } });
 const day8 = (o, script) => run(rows0(), Object.assign({ XP_FILE: xp9(), DECAY_STATE_FILE: Object.assign(ready(), o.ds || {}) }, o.files || {}), at(N27, o.env), script, o.recs);
 const WIN = START0 + 35 * DAY;   // 12-22 12:00 UTC: the first instant of the five days judged on 12-27
@@ -321,6 +358,11 @@ function stall8(script) {
   return { three: pl(three, A), sum: pl(sum, A), short: pl(short, A), out: pl(out, A), edge: pl(edge, A), kept: (out.state.DECAY_STATE_FILE.st || []).length, live: pl(live, A), liveSt: ((live.state.DECAY_STATE_FILE || {}).st || []).length, next: pl(next, A), tomorrow: pl(tomorrow, A), said: /not judged, nothing taken from anyone -- the job stood still 180 min/.test(three.out) };
 }
 const WANTS = { three: '', sum: '', short: '9899', out: '9899', edge: '9899', kept: 1, live: '', liveSt: 1, next: '', tomorrow: '', said: true };
+// the pulse board unread in the run that comes back from a stall: the state's own clock says it (last kept 3 hours ago / 20 minutes ago)
+function unread8(script) {
+  const b = boardsOf(rows0()).concat(G8(N27 - 3 * HOUR)), go8 = (last) => pl(H.runCron(b, { XP_FILE: xp9(), DECAY_STATE_FILE: Object.assign(ready(), { last }) }, at(N27, { STUB_FAIL: J({ cron_pulse: 500 }) }), script || null, 'decay-s0'), A);
+  return [go8(N27 - 3 * HOUR), go8(N27 - 20 * MIN)].join('/');
+}
 function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 }) } }, script); return { code: r.code, a: pl(r, A), day: ((r.state.DECAY_STATE_FILE || {}).day || {})['0:versus'] }; }
 {
   const o = open8(null), w = void8(null), s = stall8(null), sh = shard8(null);
@@ -332,6 +374,8 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   T('[8] a match closed in the very run that judges, the other\'s result never came: not taken from who wrote his, taken from who wrote none', J(sm) === J(['true,', 'true,9899']), J(sm));
   T('[8] a match that closed without counting for him holds him; one that counted, one he left, one from before the window do not', J(w) === J(WANTV), J(w));
   T('[8] the job stood still two hours or more inside the window, in one piece or several, seen by the job itself: nobody loses that evening, and it is said; 20 minutes or before the window: judged', J(s) === J(WANTS), J(s));
+  const un = unread8(null);
+  T('[8] the pulse board unread in the run after a stall: the state\'s own clock says it', un === '/9899', un);
   T('[8] a record shard not read in full: nothing judged, the day left open for the next run', sh.a === '' && sh.day === undefined, J(sh));
   // what the job notes by itself: a ranked match of A, open after its start, closed after its settle
 }
@@ -383,10 +427,16 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   caught('the secret does not stop it -> [6]', [], [["const live = !!DECAY_S0.rule && SEASON_DECAY === 'live' && APPLY_MMR;", 'const live = !!DECAY_S0.rule && APPLY_MMR;']],
     (mu) => posts(run(rows0(), { XP_FILE: xp9(), DECAY_STATE_FILE: ready() }, at(N27, { SEASON_DECAY: 'shadow' }), mu.p), POINTS, A).length > 0);
   caught('the day marker not on disk before the writes -> [6] taken again', [], [['const saved = live && saveDecayState(ds);', 'const saved = live;']], (mu) => cut6(mu.p).again > 0);
-  caught('the row\'s own receipt not read -> [6] taken twice when the state was lost', [["{ hold('landed'); out.landed.push({ k: r.k, lp, amount: ((st.led && st.led[r.k]) | 0) - tookOf(r.det) }); (st.led = st.led || {})[r.k] = tookOf(r.det); continue; }", '{}']], [], (mu) => J(lost6(mu.p).again) !== J([[], [], []]) && J(round6(mu.p)) !== J(WANT6));
+  caught('the row\'s own receipt not read -> [6] taken twice when the state was lost', [["{ hold('landed'); out.landed.push({ k: r.k, lp, amount: took < led ? led - took : Math.min(R.loss, -took) }); (st.led = st.led || {})[r.k] = took; continue; }", '{}']], [], (mu) => J(lost6(mu.p).again) !== J([[], [], []]) && J(round6(mu.p)) !== J(WANT6));
   caught('a take called landed before its write did -> [6]', [], [['t.lp, t.lp - t.amount, false, took);', 't.lp, t.lp - t.amount, true, took);']], (mu) => fail6(mu.p).tk[0] !== '000');
-  caught('a take that never landed called landed by the next one -> [6]', [['for (const x of st.tk) if (x[1] === k && x[0] !== day && x[4] === 0) x[4] = -1;', ';']], [], (mu) => cut6(mu.p).next[0] !== '8800,8700,-1');
-  caught('a write given up called landed -> [6]', [], [['if (ds.wait.indexOf(k) >= 0 && decayShadow.tookOf(lpWritten[sid] ? lpWritten[sid].det : e.det) <= ((ds.led && ds.led[k]) | 0))', 'if (ds.wait.indexOf(k) >= 0)']], (mu) => J(gone6(mu.p)) !== J(['1,0,0', '0,0,0']));
+  caught('a take that never landed called landed by the next one -> [6]', [['for (const x of st.tk) if (x[1] === k && x[0] !== day && x[4] === 0) x[4] = -1;', ';']], [], (mu) => J(cutOne(mu.D)) !== '[[39,1],[40,-1],[41,0]]');
+  caught('the evening not read off the receipt -> [6] taken twice on an older state', [['dayOfRow(r.det) >= day || took < led', 'took < led']], [], (mu) => evict6(mu.p) !== '/9899/');
+  caught('a missing receipt taken as nothing taken -> [2]', [["hold('receipt-gone'); st.led[r.k] = 0;", "st.led[r.k] = 0;"], ["x[4] === 0) x[4] = -1; continue; }\n", "x[4] === 0) x[4] = -1; }\n"]], [], pure);
+  caught('the waiting take sent without a look at his row -> [6]', [["return row && (row.score | 0) === (t[2] | 0) ? 'send' : 'drop';", "return 'send';"], ["(took < 0 && took === led))) return 'landed';", "(took < 0 && took === led))) return 'send';"]], [], (mu) => J(wait6(mu.p)) !== J(WANTW));
+  caught('the top read from Steam\'s copy -> [6] his win written over', [], [["'&format=json&cb=' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));", "'&format=json');"]], (mu) => J(combos6(mu.p)) !== J(WANTC));
+  caught('a waiting take sent past a match this state has not settled -> [6]', [], [['decayShadow.matchesOf(ds, open, k, 0, nowMs).open || ', '']], (mu) => J(combos6(mu.p)) !== J(WANTC));
+  caught('a failed take left in the job\'s common queue of waiting writes -> [6] his win written over', [], [['clear: 0, rev: day + 1 }], {}); return !!(res && res.ok);', 'clear: 0, rev: day + 1 }], { retry: true }); return !!(res && res.ok);']], (mu) => J(combos6(mu.p)) !== J(WANTC) || J(wait6(mu.p)) !== J(WANTW));
+  caught('a take left waiting once switched off -> [6]', [], [['if (!live && Array.isArray(ds.wait) && ds.wait.length) {', 'if (false) {']], (mu) => J(wait6(mu.p)) !== J(WANTW));
   caught('season 0 stamps as in force -> [6] lv carried into season 1', [], [['catchTab.rankedGamesOf(xs0[k]) }; }), season.id, now, live);', 'catchTab.rankedGamesOf(xs0[k]) }; }), season.id, now, true);']], (mu) => Object.values((settling6(mu.p).s.r1.state.DECAY_STATE_FILE || {}).vs).some((e) => e.lv === 1));
   caught('a failed take left to a run that can name him -> [6] the one who plays nothing keeps his points', [], [['waits = live && Array.isArray(ds.wait) && ds.wait.length > 0;', 'waits = false;']], (mu) => fail6(mu.p).a1.length === 0);
   caught('the pending hold gone -> [6]', [], [["hold: mt.open ? 'pending' : (decayHold && decayHold.has(sid)) ? 'settling' : null };", "hold: (decayHold && decayHold.has(sid)) ? 'settling' : null };"]], (mu) => held6(mu.p).a.length > 0);
@@ -402,6 +452,7 @@ function shard8(script) { const r = day8({ env: { STUB_FAIL: J({ shard_7: 500 })
   caught('the stalls not read -> [8]', [], [['if (judge && stood >= R.stop) {', 'if (judge && stood >= 1e9) {']], O(stall8, WANTS));
   caught('only the longest stall counted -> [8]', [['ms += Math.max(0,', 'ms = Math.max(ms,']], [], O(stall8, WANTS));
   caught('the job\'s own stall mark not kept -> [8]', [], [['if (decayShadow.noteStall(ds, signals.stall, nowMs, keepMs)) dirty = true;', '']], O(stall8, WANTS));
+  caught('the state\'s own clock not read -> [8]', [], [['if (RUN.pulseUnread && Number(ds.last) > 0', 'if (false && Number(ds.last) > 0']], (mu) => unread8(mu.p) !== '/9899');
   caught('a partial read judged -> [8]', [], [["} else if (judge && !shardsComplete) console", "} else if (judge && false) console"]], (mu) => shard8(mu.p).a !== '');
   caught('the voids of the kept matches not noted -> [8]', [['{ noteVoid(st, p, m); ch = true; }', '{}']], [], O(void8, WANTV));
   caught('the settling hold gone -> [6] a second write over the settle\'s', [], [["hold: mt.open ? 'pending' : (decayHold && decayHold.has(sid)) ? 'settling' : null };", "hold: mt.open ? 'pending' : null };"]], (mu) => settling6(mu.p).a.length !== 1);

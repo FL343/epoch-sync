@@ -55,6 +55,7 @@ const STUB = [
   "const FAIL_POST = JSON.parse(process.env.STUB_FAIL_POST || '{}');",
   "const POST_RC = JSON.parse(process.env.STUB_POST_RC || '{}');",   // O1014: { boardName: result code } answered to every write to that board (27 = no longer owns the app)
   "const OWN = JSON.parse(process.env.STUB_OWN || '{}');",           // O1014: { sid: true | ISO time } = CheckAppOwnership owns (bought, kept, his own) since that time (true: the moment asked); absent = does not
+  "const STALE = JSON.parse(process.env.STUB_STALE || '{}');",   // O1324: { boardName: entries } = the old copy Steam answers a read of that board with, unless its address is new (cb=)
   "const THROW = JSON.parse(process.env.STUB_THROW || '[]').map((x) => new RegExp(x));",   // O1014 review: a request whose url + ' ' + body matches one of these throws (a network error)
   "const EXIT_ON = JSON.parse(process.env.STUB_EXIT_ON || '[]').map((x) => new RegExp(x));",   // O1014 review: a POST matching one of these lands (logged), then the process dies at once (a run cut by the step's limit)
   'const madeName = {};',
@@ -87,7 +88,7 @@ const STUB = [
   '  if (/GetLeaderboardEntries/.test(u)) {',
   '    const b = byId[/leaderboardid=([0-9]+)/.exec(u)[1]];',
   "    if (b && FAIL[b.name]) return resp({ error: 'injected' }, FAIL[b.name]);",
-  '    let ents = b ? b.entries : [];',
+  '    let ents = b ? ((STALE[b.name] && !/[&?]cb=/.test(u)) ? STALE[b.name] : b.entries) : [];',
   '    const around = /RequestAroundUser/.test(u) ? /steamid=([0-9]+)/.exec(u)[1] : null;',
   '    if (around) ents = ents.filter(e => String(e.steamID) === around);',
   '    const rs = /rangestart=([0-9]+)/.exec(u);',

@@ -6734,9 +6734,11 @@ function decaySeasonAt(nowMs) {
   const row = SEASONS.find((s) => s.id === p.id);
   return { id: p.id, start: row ? row.start : DECAY_S0_START, close: p.close == null ? 0 : p.close };
 }
-// the first n rows of board id in its order ({ steamID, score, rank, det }); throws on a failed read (the caller skips the day)
+// the first n rows of board id in its order ({ steamID, score, rank, det }); throws on a failed read (the caller skips the day). cb: a parameter new
+//   every time -- Steam answers this read from a copy up to 5 minutes old, kept per full address (measured 2026-12-15), and a take written over a
+//   row of before a win would undo the win
 async function readBoardTop(id, n, label) {
-  const er = await getJson(BASE + '/ISteamLeaderboards/GetLeaderboardEntries/v1/?key=' + KEY + '&appid=' + APPID + '&rangestart=1&rangeend=' + (n | 0) + '&datarequest=RequestGlobal&leaderboardid=' + id + '&format=json');
+  const er = await getJson(BASE + '/ISteamLeaderboards/GetLeaderboardEntries/v1/?key=' + KEY + '&appid=' + APPID + '&rangestart=1&rangeend=' + (n | 0) + '&datarequest=RequestGlobal&leaderboardid=' + id + '&format=json&cb=' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
   if (!er.ok || !er.json || !er.json.leaderboardEntryInformation) throw new Error(label + ' HTTP ' + er.status);
   const ents = er.json.leaderboardEntryInformation.leaderboardEntries || [];
   return ents.slice(0, n | 0).map((e, i) => ({ steamID: String(e.steamID), score: e.score | 0, rank: (e.rank | 0) > 0 ? (e.rank | 0) : i + 1, det: decodeDetails(e.detailData) }));
@@ -15113,7 +15115,7 @@ async function main() {
       let best = null;
       for (const e of br.ents) if ((e.score | 0) > 0 && (best == null || (e.score | 0) > best)) best = e.score | 0;
       return best;
-    } catch (e) { return null; }
+    } catch (e) { RUN.pulseUnread = true; return null; }   // O1324 part B reads the mark
   };
   // O1152: the closed season's standings final by their plain reading (seasonFinalAt: the ranked versus keys first seen before the
   //   close settled + the competitive endless runs of the closed season, off the chain memory as this run saved it) -- read by the
@@ -16197,9 +16199,13 @@ async function main() {
   // O1324 part B: the founding season's round (decay-shadow.js judgeTopS0), the versus points board only. Once a season day,
   //   JUDGE_LAG_MS after it began, from the first run on (the warm-up included): the top DECAY_READ_N rows are read, every player's
   //   ranked count taken (the baseline of the ones who do not play) and the top judged. In force (DECAY_S0 a rule, SEASON_DECAY
-  //   live, APPLY_MMR) the takes go out as decayRound's do: the marker on disk before any point moves, his row as this run knows it, the receipt DECAY_MH, a failed
-  //   write waiting in the backlog. No tail, no endless board, no point from anyone while off. A failed read leaves the day open:
+  //   live, APPLY_MMR) the takes go out as decayRound's do: the marker on disk before any point moves, his row as this run knows it, the receipt DECAY_MH; a failed
+  //   write waits in this state, not in the backlog. No tail, no endless board, no point from anyone while off. A failed read leaves the day open:
   //   nothing was taken, the next run reads again.
+  // a take's write: the receipt names the evening (rev); not left to the common queue when it fails (see waitVerdict) -> did Steam take it
+  const takeWrite = async (sid, score, det, change, day) => {
+    try { const res = await writeLpRow(sid, score, det, null, [{ mh: pointsPlan.DECAY_MH, change, set: RECEIPT_F.LEAVE, clear: 0, rev: day + 1 }], {}); return !!(res && res.ok); } catch (eW) { return false; }
+  };
   const decayRoundS0 = async (season, now) => {
     const ds = decayStateNow(), R = DECAY_S0.rule || decayShadow.S0_DEFAULT;
     const live = !!DECAY_S0.rule && SEASON_DECAY === 'live' && APPLY_MMR;
@@ -16210,6 +16216,10 @@ async function main() {
     // every run: the job's stalls, and the ranked matches of the players near the line -- open or closed (decay-shadow.js openMatches, noteOpen)
     const keepMs = (R.days + 2) * pointsPlan.DECAY_DAY_MS;
     if (decayShadow.noteStall(ds, signals.stall, nowMs, keepMs)) dirty = true;
+    // the pulse board unread: this run cannot tell whether the job stood still before it (the next one only sees this run's pulse). The state's own
+    //   clock, kept to half an hour, says it instead
+    if (RUN.pulseUnread && Number(ds.last) > 0 && nowMs - ds.last >= 45 * 60000 && decayShadow.noteStall(ds, { from: ds.last, at: nowMs }, nowMs, keepMs)) dirty = true;
+    if (!(nowMs - Number(ds.last) < 30 * 60000)) { ds.last = nowMs; dirty = true; }
     const open = decayShadow.openMatches(startsPending, recs.concat(starts), (m) => processed.has(m), (mt, seat) => !isEndlessMt(mt) && seatAppliesLp(mt, seat), pid);
     const left = (p, m) => { const w = leavers[p] && leavers[p].w; return Array.isArray(w) && w.some((x) => (x[0] | 0) === (parseInt(m, 10) | 0)); };   // he left match m (the leave window's entries)
     const openKeys = new Set(open.map((m) => m.key)), over = (m) => processed.has(m) || (shardsComplete && !openKeys.has(m));   // settled, or nothing of it left anywhere
@@ -16218,6 +16228,11 @@ async function main() {
     for (const vk of (startsRes.voided || [])) if (vk.p) for (const seat of Object.keys(vk.p.roster || {})) { const p = vk.p.roster[seat];
       if (!isEndlessMt(vk.p.mt | 0) && seatAppliesLp(vk.p.mt | 0, seat | 0) && (vk.p.settled || []).indexOf(p) >= 0 && !left(p, vk.m) && decayShadow.noteVoid(ds, p, Math.floor((Number(vk.p.t0) || nowMs) / 60000))) dirty = true; }
     noteCand();
+    // switched off with takes still waiting: they are given up
+    if (!live && Array.isArray(ds.wait) && ds.wait.length) {
+      for (const k of ds.wait) { const t = decayShadow.newestTake(ds, k); if (decayShadow.waitVerdict(ds, t, null, null, false) === 'drop') { decayShadow.dropTake(ds, t); console.log('  decay versus ' + k.slice(0, 8) + ': switched off before the take of day ' + t[0] + ' landed -- given up (O1324)'); } }
+      ds.wait = []; dirty = true;
+    }
     const late = Date.now() - (Number(RUN.t0) || Date.now()) >= DECAY_STOP_AT_MS;   // a long run: the day is left to the next one
     const judge = decayShadow.due(ds, 0, 'versus', day), waits = live && Array.isArray(ds.wait) && ds.wait.length > 0;
     if ((judge || waits) && !late) {
@@ -16234,18 +16249,20 @@ async function main() {
         dirty = true;
         ds.cand = top.filter((e) => e.score >= R.from - 500).map((e) => pid(e.steamID));
         noteCand();
-        // a take whose write failed waits in the backlog until a run can name him; he may play no match before the close, so name him
-        //   from the board: his waiting row goes out again (absolute, the details as planned). A run that settles him does it itself.
+        // a take whose write failed: he may play no match before the close, so name him from the board -- and go by his row (waitVerdict): shown on
+        //   it = landed, still the row it was taken from = written again on that row, moved since = given up
         if (waits) {
           const left = [];
-          for (const e of top) {
-            const sid = e.steamID, k = pid(sid), w = ds.wait.indexOf(k) >= 0 ? lpWaiting(sid) : null;
-            // no row of his waits any more: a settle took it along, or it was given up -- landed only when his row says so (else it stays unconfirmed)
-            if (!w || lpWritten[sid]) { if (ds.wait.indexOf(k) >= 0 && decayShadow.tookOf(lpWritten[sid] ? lpWritten[sid].det : e.det) <= ((ds.led && ds.led[k]) | 0)) decayShadow.takeLanded(ds, k); continue; }
-            if ((decayHold && decayHold.has(sid)) || goneHeld(sid, 'w')) { left.push(k); continue; }
-            let res = null;
-            try { res = await writeLpRow(sid, w.v | 0, Array.isArray(w.d) ? w.d : [], null, [], { retry: true }); } catch (eW) { res = null; }
-            if (res && res.ok) decayShadow.takeLanded(ds, k); else left.push(k);
+          for (const k of ds.wait) {
+            const e = top[ks.indexOf(k)], sid = e && e.steamID, t = decayShadow.newestTake(ds, k);
+            if (!e) { left.push(k); continue; }
+            const row = lpWritten[sid] || lpFresh(sid, { score: e.score, det: e.det }, 'decay') || e, v = decayShadow.waitVerdict(ds, t, lpWaiting(sid), row, true);
+            if (v === 'landed') { decayShadow.takeLanded(ds, k); continue; }
+            if (v === 'gone') continue;
+            if (v === 'drop') { decayShadow.dropTake(ds, t); console.log('  decay versus ' + plog(sid) + ': the take of day ' + t[0] + ' did not land and his row moved since (' + (row.score | 0) + ', not ' + t[2] + ') -- given up (O1324)'); continue; }
+            // a match of his this state has not settled: on a state older than the board the row may carry it already -- his settle goes first
+            if (v === 'wait' || decayShadow.matchesOf(ds, open, k, 0, nowMs).open || (decayHold && decayHold.has(sid)) || goneHeld(sid, 'w')) { left.push(k); continue; }
+            if (await takeWrite(sid, t[3], row.det, t[3] - t[2], t[0])) decayShadow.takeLanded(ds, k); else left.push(k);
           }
           ds.wait = left;
           if (!decayHold) rowSaveNow();
@@ -16277,11 +16294,10 @@ async function main() {
             let okN = 0, waitN = 0;
             for (const t of j.take) {
               const nv = t.lp - t.amount;
-              let res = null;
-              try { res = await writeLpRow(t.sid, nv, t.det, null, [{ mh: pointsPlan.DECAY_MH, change: -t.amount, set: RECEIPT_F.LEAVE, clear: 0 }], { retry: true }); } catch (eW) { res = null; }
+              const landed = await takeWrite(t.sid, nv, t.det, -t.amount, day);
               dirty = true;
-              if (res && res.ok) { okN++; decayShadow.takeLanded(ds, t.k); } else { waitN++; ds.wait = (Array.isArray(ds.wait) ? ds.wait : []).filter((k) => k !== t.k).concat([t.k]); }
-              console.log('  decay versus ' + plog(t.sid) + ': ' + t.lp + ' -> ' + nv + (res && res.ok ? '' : ' (the write waits for the next run)'));
+              if (landed) { okN++; decayShadow.takeLanded(ds, t.k); } else { waitN++; ds.wait = (Array.isArray(ds.wait) ? ds.wait : []).filter((k) => k !== t.k).concat([t.k]); }
+              console.log('  decay versus ' + plog(t.sid) + ': ' + t.lp + ' -> ' + nv + (landed ? '' : ' (the write waits for the next run)'));
             }
             if (!decayHold) rowSaveNow();   // as decayRound: a settling run saves the backlog with the settle, right after the lane
             RUN.decay = 'versus ' + okN + (waitN ? ' (+' + waitN + ' waiting)' : '');
