@@ -301,6 +301,10 @@ jobs:
           #   SEASON_OPEN_HOLD: unset = the season opens by the table; '1' = the job stays in the closed season's break past the
           #   scheduled opening (seasonOpenHoldFor; a season already opened is never held; the duty list's evening of the turn)
           SEASON_OPEN_HOLD: ${{ secrets.SEASON_OPEN_HOLD }}
+          #   SEASON_DECAY (O1152 segment C): unset or 'on' = the decay in force from season 1 once the version gate stood at the season package; 'shadow' (any other value) = logged only; 'off' = nothing
+          SEASON_DECAY: ${{ secrets.SEASON_DECAY }}
+          #   DECAY_MIN_GATE (O1152 segment C): the build number of the package that shows the decay (its screens); unset = the decay never takes points (the log only)
+          DECAY_MIN_GATE: ${{ secrets.DECAY_MIN_GATE }}
         run: node validate.js
       - name: persist
         id: persist
@@ -316,7 +320,7 @@ jobs:
           JOB_LIMIT_S: '600'
         run: |
           state_files=""
-          for f in processed.json skill.json leavers.json xp.json starts.json signals.json groups.json confessions.json unmatched.json supporters.json classic.json endless-solo.json campaign-endless.json rfduo.json chat-mute.json pending-writes.json trust.json likes.json pass-xp.json event-pass.json grant-floor.json season-state.json err-reports.json; do
+          for f in processed.json skill.json leavers.json xp.json starts.json signals.json groups.json confessions.json unmatched.json supporters.json classic.json endless-solo.json campaign-endless.json rfduo.json chat-mute.json pending-writes.json trust.json likes.json pass-xp.json event-pass.json grant-floor.json season-state.json decay-state.json err-reports.json; do
             [ -f "$f" ] && state_files="$state_files $f"
           done
           printf '%s\n' $state_files > "$RUNNER_TEMP/state-files"

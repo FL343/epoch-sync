@@ -90,9 +90,9 @@ console.log('-- reconcile twins --');
     // O1152: the season switches with no code push (the rewards' switch, the opening hold, our own accounts left out) -- validate.yml
     //   only, each as a repository SECRET: a literal would need a push to flip, and a `${{ vars.X }}` makes the disaster-recovery
     //   layers refuse the whole run step (the client repo's infra/vault/cloud/run-env.js: no vars. / expressions, by design)
-    for (const k of ['SEASON_GRANTS', 'SEASON_OPEN_HOLD', 'SEASON_GRANT_EXCLUDE']) T('validate.yml: ' + k + ' is the secret', vRun[k] === '${{ secrets.' + k + ' }}', vRun[k]);
+    for (const k of ['SEASON_GRANTS', 'SEASON_OPEN_HOLD', 'SEASON_GRANT_EXCLUDE', 'SEASON_DECAY', 'DECAY_MIN_GATE']) T('validate.yml: ' + k + ' is the secret', vRun[k] === '${{ secrets.' + k + ' }}', vRun[k]);
     T('validate.yml: no `${{ vars.X }}` in the run step (the disaster-recovery layers refuse it)', !Object.values(vRun).some((x) => /\$\{\{\s*vars\./.test(String(x))), JSON.stringify(vRun));
-    for (const k of ['SEASON_GRANTS', 'SEASON_OPEN_HOLD', 'SEASON_GRANT_EXCLUDE']) {
+    for (const k of ['SEASON_GRANTS', 'SEASON_OPEN_HOLD', 'SEASON_GRANT_EXCLUDE', 'SEASON_DECAY', 'DECAY_MIN_GATE']) {
       const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && new RegExp('\\b' + k + '\\b').test(read(f)));
       T(k + ' on no other workflow (allowed: validate.yml)', elsewhere.length === 0, elsewhere.join(','));
     }
@@ -154,6 +154,7 @@ console.log('-- reconcile twins --');
       EVENT_PASS_FILE: /const EVT_ON = process\.env\.PT_MODE !== '1' && /,   // O1115 the event pass: main app only (every event line is behind EVT_ON)
       GRANT_FLOOR_FILE: /function saveGrantFloor\(f\) \{\s*if \(PT_MODE\) return;/,   // O1152 H3 piece A: the grant floor (every grant lane is main app only)
       SEASON_STATE_FILE: /function saveSeasonState\(s\) \{\s*if \(PT_MODE\) return;/,   // O1152 H3 piece B: the season state (the pulse's season part is main app only)
+      DECAY_STATE_FILE: /function saveDecayState\(s\) \{\s*if \(PT_MODE \|\| !APPLY_MMR\) return false;/,   // O1152 segment C: the decay (both its hooks return under PT_MODE too)
     };
     const vjs = fs.readFileSync(path.join(__dirname, '..', 'validate.js'), 'utf8');
     const written = [...new Set(Array.from(vjs.matchAll(/writeStateFile\(([A-Z0-9_]+_FILE),/g), m => m[1]))].sort();

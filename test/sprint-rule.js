@@ -203,7 +203,7 @@ const pairOf = (m, sid) => [m.sk(sid).sp, m.sk(sid).sl];
   const real = [
     ['the settle ignores the target the run found', ['sprint: spOf(skill[pid(id)]) });', 'sprint: 0 });'], (m) => m.pts(A) !== 400 + g400 + add3, (p) => play({ lpA: 400, skA: SK(2736, 19), xpA: 1, env: ON, script: p })],
     ['the pair is kept while the rule is off', ['const sprintOn = Number(pointsPlan.SPRINT_X) > 0;', 'const sprintOn = true;'], (m) => m.sk(A).sp !== undefined || m.row(A).length !== 4, (p) => play({ lpA: 400, skA: SK(2736, 19), xpA: 1, env: OFF, script: p })],
-    ['the rating row drops the pair', ['det: ratingDetails(plan, cuOf(skill[pid(sid)]), spOf(skill[pid(sid)]), slOf(skill[pid(sid)]))', 'det: ratingDetails(plan, cuOf(skill[pid(sid)]))'], (m) => J(m.row(A).slice(4)) !== J(pairOf(m, A)), (p) => play({ lpA: 400, skA: { mu: 31, sigma: 3.2 }, xpA: null, env: ON, script: p })],
+    ['the rating row drops the pair', ['det: ratingDetails(plan, cuOf(skill[pid(sid)]), spOf(skill[pid(sid)]), slOf(skill[pid(sid)]), dkOf(skill[pid(sid)]))', 'det: ratingDetails(plan, cuOf(skill[pid(sid)]))'], (m) => J(m.row(A).slice(4)) !== J(pairOf(m, A)), (p) => play({ lpA: 400, skA: { mu: 31, sigma: 3.2 }, xpA: null, env: ON, script: p })],
   ];
   for (const [name, pair, isRed, run] of real) {
     const mu = mutant([pair]);
