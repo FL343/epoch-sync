@@ -66,7 +66,9 @@ function wrap(PP, cfg) {
     const conv = !!m.conv || !!(plan && plan.conv), floor = (conv && plan && plan.floor) || null;
     let out = one(cur, floor ? Object.assign({}, plan, { floor: null }) : plan, rank, pc, m, conv);
     if (floor) { const fl = one(cur, floor, rank, pc, Object.assign({}, m, { sprint: 0 }), true); if (fl.nv > out.nv) out = Object.assign({}, fl, { floor: true }); }
-    return (out.d0 === was.d0 && out.d === was.d) ? was : Object.assign({}, out, { was });
+    // the same points by the other of the two lines is a change too (- 2 and a floor of - 1 are both - 1 at the top: a tie, his own line):
+    //   who won and which row the receipt names go by the line
+    return (out.d0 === was.d0 && out.d === was.d && !out.floor === !was.floor) ? was : Object.assign({}, out, { was });
   };
 }
 
