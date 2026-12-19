@@ -9020,9 +9020,15 @@ function ratingHistUpsert(st, p, fam, seasonId, runId, depth, nowMs, segFlags, r
     // Q451: the segment moved a settled version 7 / 8 run's depth (or brought the quit of its final segment after the settle): its
     //   level chain walked again from it joins the family's extras (elpLvRewalk); its points and every state the job carries stay
     if (lv0 && ((r[1] | 0) > lv0[0] || ((r[7] | 0) & ELP_R_QUIT) !== lv0[1])) elpLvRewalk(st, p, fam, seasonId, h, i, nowMs);
+    // O1286 (4 of 2c): a settled version 8 PLACEMENT run went deeper -- not re-judged (its depth moves the placement: by hand), named
+    if (lv0 && (r[1] | 0) > lv0[0] && ((r[7] | 0) & ELP_R_V8) && (r[10][5] | 0) >= 0) elpRejNotePlacing(p, fam, r, lv0[0]);
     // cloud audit Q433: a segment of the run settled -- a hold note of an earlier pass leaves (one of this pass stays: a segment
     //   of the run still waits behind this one, elpHoldNote), so a note never outlives the deferral it stood for
     if (h.hold && typeof h.hold === 'object' && Number(h.hold[String(runId)]) < nowMs) { delete h.hold[String(runId)]; if (!Object.keys(h.hold).length) delete h.hold; }
+  } else if (fin && (h.gone || []).some((g) => (g[0] >>> 0) === runId && Array.isArray(g) && Array.isArray(g[4]))) {
+    // O1286 (2d): the final segment of a run that left the window with its cell open -- its depth to slot 5 (elpRejudge reads it)
+    const g = h.gone.find((x) => (x[0] >>> 0) === runId);
+    if (!((g[5] | 0) > 0)) { g[5] = Math.max(1, depth); g[6] = end; g[7] = nowMs; }   // its depth, how it ended (the O1300 bits of r[7]), when
   } else if (h.old.indexOf(runId) < 0 && !(h.gone || []).some((g) => (g[0] >>> 0) === runId)) {
     h.runs.push(sus ? [runId, depth, nowMs, 0, 0, 0, nowMs, fin | sus | vb, runSeed | 0, [depth, nowMs, 0]] : [runId, depth, nowMs, 0, 0, 0, nowMs, fin | sus | vb | quit | end, runSeed | 0]);   // first-seen order (nowMs never runs back within a job); a run that enters parked carries its save point (RC2-02)
   }
@@ -10595,6 +10601,19 @@ function elpSettleRunLv8(st, p, c, h, r, fam, s, nowMs, ctx) {
   let d = 0, flags = 0, seeded = false;
   const T = ch.pick.t, pass = depth >= T;
   let catchUp = 0, catchDes = 0;
+  const wasPlaced8 = !!c.placed;
+  const nvAt = (from, force) => {   // this run settled from `from` points: the points after it (the same as the real settle below: the reading chosen + the catch-up); force = a reading taken as passed
+    const cx = Math.max(0, Math.min(LP_MAX, from | 0));
+    const valX = (a) => { let best = null; for (const tb of tabs8) { const sl = pointsPlan.endlessSettleLv8(cx, force ? true : depth >= a.t, a.rd.x.Lm, tb[fam], off, fam, pointsPlan.elpLineOfL8(a.rd.L), rushR8); if (!best || sl.nv > best.sl.nv) best = { score: sl.nv, sl, tb }; } return best; };
+    const pk = force ? { rd: force, t: pointsPlan.elpTargetOfL8(force.L, seed), v: valX({ rd: force }) } : elpLvChoose8(reads, depth, seed, quit, placing, resumed8, valX, team ? elpRunLineEnd(r) : null).pick;
+    let nv = pk.v.sl.nv;
+    if (CATCH_ON && (force || depth >= pk.t) && !elpCatchOffAt(Number(r[6]) || at)) { const ct = elpTabAt8(st, s, at, fam); const q = ct ? pointsPlan.endlessSettleLv8(cx, true, pk.rd.x.Lm, pk.v.tb[fam], off, fam, pointsPlan.elpLineOfL8(pk.rd.L), rushR8, ct) : null; if (q && (q.plan.catchUp | 0) > 0) nv = q.nv; }
+    return nv;
+  };
+  // O1286 (2b): the shadow of every run of his still open (elpRejOpens: a cell, in the window or gone) walks one step through this run --
+  //   the same settle from the points he would hold had it reached its line (cur + the stored difference)
+  const opens = wasPlaced8 ? elpRejOpens(st, p, s).filter((o) => o.cell !== r[13]) : [];
+  const shadows = opens.map((o) => o.cell.map((e) => nvAt(cur + (e[2] | 0))));
   if (c.placed) {
     let pk8 = ch.pick.v.sl;
     // O1197 R-A: the catch-up, once, on the reading the pick took (its level and the table it was picked on: the gain) with the table in
@@ -10618,6 +10637,16 @@ function elpSettleRunLv8(st, p, c, h, r, fam, s, nowMs, ctx) {
   (c.lvs8 = c.lvs8 || {})[fam] = set8; r[12] = set8.map((x) => elpLvArr(x, placing));
   if (X8.length || ch.outsX.length) elpLvExtraPut(c, fam, true, elpLvOwnFirst(ch.outsX), set8);   // Q451: the extras go on (unless the set covers them)
   r[3] = 2; r[4] = d; r[5] = T;
+  opens.forEach((o, i) => o.cell.forEach((e, j) => { e[2] = shadows[i][j] - (c.lp | 0); }));
+  // O1286 (2a): a placed player's run settled before its final segment came -- every reading it may have had, settled as a pass
+  //   (the same function, tables, catch-up and closing rush of this instant), kept where it gives more than the run got:
+  //   r[13] = [[T, the points that pass gives, the shadow's difference, the reading's L, Lm, the rush it was valued with], ...]
+  //   (one per target T, the highest). elpRejudge pays it once the final segment ends the run exactly on a T.
+  if (wasPlaced8 && !((r[7] | 0) & 1)) {
+    const by = new Map();
+    for (const rd of reads) { const t = pointsPlan.elpTargetOfL8(rd.L, seed); if (t <= depth) continue; const g = nvAt(cur, rd) - cur; if (g > d && !(by.has(t) && by.get(t)[0] >= g)) by.set(t, [g, rd]); }
+    if (by.size) r[13] = [...by].sort((a, b) => a[0] - b[0]).map(([t, [g, rd]]) => [t, g, g - d, rd.L | 0, rd.x.Lm | 0, rushR8]);
+  }
   c.n = (c.n | 0) + 1; c.t = nowMs;
   c.ring = receiptPush(c.ring || [], elpRunRk(s, r[8]), d, flags, 0xff);
   const alts = new Set(reads.filter((rd) => !rd.verdictOnly).map((rd) => pointsPlan.elpTargetOfL8(rd.L, seed))).size;
@@ -10660,7 +10689,10 @@ function elpSeedNow(st, p, c, s, nowMs) {
 function elpTrim(h) {
   h.old = h.old || [];
   let settled = h.runs.filter((r) => r[3]).length;
-  while (settled > ELP.WINDOW && h.runs.length && h.runs[0][3]) { const g = h.runs.shift(); settled--; h.old.push(g[0] >>> 0); (h.gone = h.gone || []).push(g[3] === 2 ? [g[0] >>> 0, g[4] | 0, g[8] | 0, 1] : [g[0] >>> 0, g[4] | 0, g[8] | 0]); }
+  // O1286 (2d): a run still open (its cell, r[13]) carries the cell to slot 4 of its gone entry (slot 3 is set: the readers of gone
+  //   read 0-3 only) and the depth its final segment brings to slot 5 (0 until then; ratingHistUpsert) -- elpRejudge reads it there
+  while (settled > ELP.WINDOW && h.runs.length && h.runs[0][3]) { const g = h.runs.shift(); settled--; h.old.push(g[0] >>> 0); (h.gone = h.gone || []).push(g[3] === 2 ? [g[0] >>> 0, g[4] | 0, g[8] | 0, 1] : [g[0] >>> 0, g[4] | 0, g[8] | 0]);
+    if (g[3] === 2 && Array.isArray(g[13])) h.gone[h.gone.length - 1].push(g[13], (g[7] | 0) & 1 ? (g[1] | 0) : 0); }
   if (h.old.length > RATING.OLD_IDS) h.old.splice(0, h.old.length - RATING.OLD_IDS);
   if (h.gone && h.gone.length > RATING.GONE_CAP) h.gone.splice(0, h.gone.length - RATING.GONE_CAP);
   // Q433: a hold note leaves with its run's settle (or the run leaving the entry); a stale one left by a run still open goes with
@@ -10676,8 +10708,86 @@ function elpTrim(h) {
 // Q402 / Q403: before anything settles, a player whose pass crosses the placement line gets the order of his pass picked among the
 //   orders his play may have had (elpPickOrders); out.picks = [[p, index, of how many]], out.dropped = picks given up by the guard.
 //   opt.picks (a Map, or null = none) settles with exactly those picks: the guard's two copies, and the tests.
+// ---- O1286 (2026-12-17; the user 12-13 17:01 in the coordinator's conversation: "all as suggested"; 12-16 the gate and the rush) ----
+// A placed player's version 8 run settled before its final segment came (a newer run gave it up while it stood at a save point, a
+//   missing middle segment, 24 h idle) and was settled as a miss at the depth it held. Its final segment came later and ended the run
+//   exactly on a target it may have had (r[13], elpSettleRunLv8): pay the difference once, only up (architecture decision 10) --
+//   the smaller of "what that pass gives minus what the run got" and "his shadow minus his points" (the shadow: the same later
+//   settles walked from the points he would hold had the run passed; so a promotion step a later run took already is not paid twice).
+//   Paid only when the final segment came (a save point on a shallower line is no end), only exactly on a T (a deeper end or one
+//   between two lines: that line was not his -- a competitive run ends at its line), never on a team run whose final segment says
+//   it ended short (O1300: elpRunLineEnd === false), at most once in REJ_GATE_MS per player (12-16: more goes to the hand list), and
+//   never doubled by the closing rush (12-16: a run given up before the window and ended in it pays the single amount and goes to
+//   the hand list with what his screen showed). Every run judged loses its cell; the levels, every later run and his row's
+//   skills stay as they are. Placement runs are never re-judged here (their deeper depth is named, elpRejNotePlacing).
+const REJ_GATE_MS = 7 * 24 * 3600000;
+const ELP_REJ_NOTES = [];   // this job's placement runs a late segment made deeper: [p8, fam, run seed, depth before, depth now] (logged, nothing moves)
+function elpRejNotePlacing(p, fam, r, before) { ELP_REJ_NOTES.push([String(p).slice(0, 8), fam, r[8] | 0, before | 0, r[1] | 0]); }
+// the open cells of player p in season s: { fam, h, r (a run in the window) or g (a gone entry), cell }
+function elpRejOpens(st, p, s) {
+  const o = [];
+  for (const { fam, h } of elpFamEntries(st, p, s)) {
+    for (const r of h.runs) if (r[3] === 2 && Array.isArray(r[13])) o.push({ fam, h, r, cell: r[13] });
+    for (const g of (h.gone || [])) if (Array.isArray(g) && Array.isArray(g[4])) o.push({ fam, h, g, cell: g[4] });
+  }
+  return o;
+}
+function elpRejDrop(x) { if (x.r) x.r.splice(13); else x.g.splice(4); }
+function elpRejudge(st, p, s, nowMs) {
+  const c = elpAllOf(st, p, s), out = [];
+  if (!c) return out;
+  for (const x of elpRejOpens(st, p, s)) {
+    const r = x.r, g = x.g;
+    const fin = r ? !!((r[7] | 0) & 1) : (g[5] | 0) > 0;
+    if (!fin) continue;   // the final segment has not come: a save point, a run still played -- nothing yet
+    const D = r ? (r[1] | 0) : (g[5] | 0), rid = r ? r[8] : g[2], was = r ? (r[4] | 0) : (g[1] | 0);
+    const e0 = { p8: String(p).slice(0, 8), fam: x.fam, seed: rid | 0, D, lp0: c.lp | 0, give: 0, why: '' };
+    const lineEnd = elpRunLineEnd(r || { 7: g[6] });   // O1300: false = its final segment says it ended short of its line (a gone run keeps the mark in g[6])
+    const ok = x.cell.filter((e) => (e[0] | 0) === D);
+    if (!c.placed) e0.why = 'unplaced';   // the placement went back (a conviction): its cells mean nothing any more
+    else if (!(r ? ((r[7] | 0) & ELP_R_V8) : true)) e0.why = 'not-v8';
+    else if (lineEnd === false) e0.why = 'ended-short';
+    else if (!ok.length) e0.why = D > Math.max.apply(null, x.cell.map((e) => e[0] | 0)) ? 'deeper' : 'between';
+    else {
+      const giveOf = (e) => Math.min((e[1] | 0) - was, e[2] | 0), b = ok.reduce((a, e) => (giveOf(e) > giveOf(a) ? e : a)), give = giveOf(b);
+      Object.assign(e0, { T: b[0] | 0, diff: (b[1] | 0) - was, shadow: b[2] | 0, want: Math.max(0, give) });
+      const last = r ? (Number(r[6]) || 0) : (Number(g[7]) || nowMs), rushNow = (RUSH_RUN > 1 && RUSH_FROM != null && last >= RUSH_FROM) ? RUSH_RUN : 1;
+      if (give <= 0) e0.why = 'nothing-owed';
+      else if (c.rj && nowMs - Number(c.rj) < REJ_GATE_MS) e0.why = 'gated';   // 12-16: once in 7 days; the rest to the hand list
+      else {
+        e0.give = Math.min(LP_MAX, (c.lp | 0) + give) - (c.lp | 0); e0.why = 'paid';
+        c.lp = (c.lp | 0) + e0.give; c.t = nowMs; c.rj = nowMs;
+        const rk = elpRunRk(s, rid), had = (c.ring || []).some((q) => (q.mh | 0) === rk);
+        if (r) { r[4] = was + e0.give; r[5] = b[0] | 0; } else g[1] = was + e0.give;
+        c.ring = receiptPush(c.ring || [], rk, had ? e0.give : was + e0.give, 0, ELP.PROTECT_RS);
+        // another run of his still open: his points rose by what this one paid, its shadow did not -- its difference falls (never below 0)
+        for (const y of elpRejOpens(st, p, s)) if (y.cell !== x.cell) for (const e of y.cell) e[2] = Math.max(0, (e[2] | 0) - e0.give);
+      }
+      if (rushNow > 1 && (b[5] | 0) <= 1) {   // 12-16 (the closing rush): settled before the window, ended in it -- not doubled, to the hand list
+        let shown = null;
+        try { const tb = elpCandidateTabs8(st, s, r ? (r[2] || nowMs) : nowMs, nowMs)[0]; if (tb) shown = pointsPlan.endlessSettleLv8(e0.lp0, true, b[4] | 0, tb[x.fam], pointsPlan.targetOffset(rid | 0), x.fam, pointsPlan.elpLineOfL8(b[3] | 0), rushNow).nv - e0.lp0; } catch (err) { shown = null; }
+        e0.rush = { shown, paid: e0.give };
+      }
+    }
+    elpRejDrop(x);
+    out.push(e0);
+  }
+  return out;
+}
 function elpSettleAll(st, seasonNow, nowMs, opt) {
+  // O1286: the runs a final segment ended since the last pass are judged before anything settles (never in the guard's copies, opt.picks)
+  const rej = [];
+  if (!(opt && opt.picks !== undefined)) {
+    const seen = new Set();
+    for (const k of Object.keys((st && st.hist) || {})) {
+      const at = k.lastIndexOf('|'), s = Number(k.slice(at + 1)), head = k.slice(0, at), p = head.slice(0, head.lastIndexOf('|'));
+      if (s !== (seasonNow | 0) || seen.has(p) || !elpEntryOk(st.hist[k])) continue;
+      seen.add(p);
+      if (elpRejOpens(st, p, s).length) for (const e of elpRejudge(st, p, s, nowMs)) rej.push(e);
+    }
+  }
   const out = [], pending = new Set(), pids = [], seenP = new Set(), entries = [], bad = [];
+  out.rejudge = rej;
   for (const k of Object.keys((st && st.hist) || {})) {
     const at = k.lastIndexOf('|'), s = Number(k.slice(at + 1)), head = k.slice(0, at), cutAt = head.lastIndexOf('|'), fam = head.slice(cutAt + 1);
     if (s !== (seasonNow | 0) || !ELP.PRIOR[fam]) continue;   // an ended season stays as it is; 'duoc' (split couch) settles no points; 'all' is the points entry
@@ -10790,6 +10900,7 @@ function ratingHistRemove(st, p, fam, seasonId, runId) {
   if (d != null && c) {   // the receipt of a run is keyed by its run seed (the client knows it; the chain key carries the salted pid)
     c.n = Math.max(0, (c.n | 0) - 1);
     if (c.placed && Array.isArray(c.seedRun) && c.seedRun[0] === fam && (c.seedRun[1] >>> 0) === runId) { c.ring = receiptPush(c.ring || [], mh, -(c.lp | 0), RECEIPT_F.VOID, 0); c.lp = null; c.placed = 0; c.seedRun = null; c.took = 1;   // took: the next settled run seeds again (elpSeedNow leaves him alone)
+      for (const e of elpFamEntries(st, p, seasonId)) { for (const r of e.h.runs) if (r[3] === 2) r.splice(13); for (const g of (e.h.gone || [])) if (Array.isArray(g) && g[3]) g.splice(4); }   // O1286: their open cells go with the points (a later pass would add the old reckoning onto a new placement)
       for (const e of elpFamEntries(st, p, seasonId)) { for (const r of e.h.runs) if (r[3] === 2) r[4] = 0; for (const g of (e.h.gone || [])) if (Array.isArray(g) && g[3]) g[1] = 0; } }
     else if (c.placed) { const nv = Math.max(0, Math.min(LP_MAX, (c.lp | 0) - d)); c.ring = receiptPush(c.ring || [], mh, nv - (c.lp | 0), RECEIPT_F.VOID, 0); c.lp = nv; }
     else c.ring = receiptPush(c.ring || [], mh, 0, RECEIPT_F.VOID, 0);
@@ -16144,6 +16255,20 @@ async function main() {
     for (const [p, i, n] of (done.picks || [])) console.log('  endless points ' + String(p).slice(0, 8) + ': the order of this pass taken among ' + n + ' his play may have had (#' + i + '; the job\'s own is #0)');
     if (done.dropped) console.log('  endless points: ' + done.dropped + ' picked order(s) given up -- somebody would have ended below what the job\'s own orders leave him; the pass settled in the job\'s own orders');
     RUN.elpSettled = (RUN.elpSettled | 0) + done.length;
+    // O1286: one line per run judged (the duty reads the gated and the rush ones off for the hand list) + the pass's line
+    const rj = done.rejudge || [];
+    for (const e of rj) {
+      if (e.why === 'paid' || e.why === 'gated' || e.why === 'nothing-owed') console.log('  endless points rejudge ' + e.fam + ' ' + e.p8 + ': run ' + (e.seed >>> 0).toString(16) + ' ended at ' + e.D + ' = target ' + e.T + ' -- ' + (e.why === 'paid' ? '+' + e.give + ' (' + e.lp0 + ' -> ' + (e.lp0 + e.give) + ')' : e.why === 'gated' ? 'owed +' + e.want + ', NOT paid: a rejudge paid him within 7 days (hand list)' : 'nothing owed') + ' [the pass ' + e.diff + ', the shadow ' + e.shadow + ']');
+      else console.log('  endless points rejudge ' + e.fam + ' ' + e.p8 + ': run ' + (e.seed >>> 0).toString(16) + ' ended at ' + e.D + ' -- not paid (' + e.why + ')');
+      if (e.rush) ghWarn('endless points rejudge ' + e.p8 + ': run ' + (e.seed >>> 0).toString(16) + ' given up before the closing rush, ended on its line inside it -- his screen showed ' + (e.rush.shown == null ? '?' : '+' + e.rush.shown) + ', paid +' + e.rush.paid + ' (not doubled), short ' + (e.rush.shown == null ? '?' : Math.max(0, e.rush.shown - e.rush.paid)) + ' (hand list, O1286)');
+    }
+    for (const n of ELP_REJ_NOTES) console.log('  endless points ' + n[1] + ' ' + n[0] + ': placement run ' + (n[2] >>> 0).toString(16) + ' went deeper ' + n[3] + ' -> ' + n[4] + ' after it settled -- not re-judged (hand list, O1286)');
+    if (rj.length || ELP_REJ_NOTES.length) {
+      const paid = rj.filter((e) => e.why === 'paid');
+      console.log('endless points rejudge: ' + rj.length + ' run(s) judged, ' + paid.length + ' paid +' + paid.reduce((a, e) => a + e.give, 0) + ', ' + rj.filter((e) => e.why === 'gated').length + ' gated, ' + rj.filter((e) => e.rush).length + ' in the closing rush, ' + ELP_REJ_NOTES.length + ' placement run(s) deeper (O1286)');
+    }
+    RUN.elpRejudge = [rj.length, rj.filter((e) => e.why === 'paid').length];
+    ELP_REJ_NOTES.length = 0;
     // O1197 R-A (the season coordinator 2026-12-07, for the days after it is turned on): while the catch-up is on, one line a run -- the
     //   runs it reached and the points it added in all. Counting only: nothing reads it back.
     if (CATCH_ON) {
@@ -16152,6 +16277,7 @@ async function main() {
       console.log('endless catch-up: ' + RUN.elpCatch[0] + ' run(s) caught up this run, +' + RUN.elpCatch[1] + ' points in all (K ' + pointsPlan.elpCatchK() + ', up to tier ' + pointsPlan.elpCatchTop() + '; counting only, O1197)');
     }
     let ch = done.length > 0 || stamped;
+    if (rj.length) ch = true;   // O1286: a judged run changed the state (a cell gone, points paid) even in a pass that settled nothing
     if (catchSw) ch = true;   // O1197: the switch's record is state too
     const day = tiercutDay(seasonNowMs());
     if (tiercutDue(st, seasonId, day)) {
@@ -21886,3 +22012,4 @@ Object.assign(module.exports, { TD_MAGIC, TD_VER, TD_LEN, T2_CONV, teamDropBlock
 Object.assign(module.exports, { SEASON_STATE_FILE, loadSeasonState, seasonFinalReport, seasonOpenCheck, SEASON_FINAL_GRANT_CAP_MS });   // O1152 H3 piece B: the latched final + the opening check (test/season-final-latch.js)
 Object.assign(module.exports, { SEASON_GRANTS_ON, SEASON_GRANT, rankedGamesOf, seasonGrantDue, seasonGrantWindow, seasonRanks });   // O1152 H3 piece C: the season rewards (test/season-grants.js)
 Object.assign(module.exports, { SEASON_OPEN_HOLD_ON, seasonOpenHoldFor, setSeasonOpenHeld: (id) => { SEASON_OPEN_HELD = id == null ? null : (id | 0); } });   // O1152: the opening hold (test/season-open-hold.js)
+Object.assign(module.exports, { ELP, REJ_GATE_MS, ELP_REJ_NOTES, elpRejudge, elpRejOpens });   // O1286: the rejudge of a run given up before its final (test/elp-rejudge.js)
