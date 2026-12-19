@@ -434,10 +434,17 @@
    "note": "client-written box, read as input"
   },
   {
-   "sig": "validate.js | read | main | 'version gate board'",
+   "sig": "validate.js | read | versionGateNow | 'version gate board'",
    "n": 1,
    "class": "readonly",
    "note": "O1152: the season package gate (RUSH_MIN_GATE / DECAY_MIN_GATE) -- the rush and the catch-up are on only once the live gate stands at the season package; carrier only"
+  },
+  {
+   "sig": "validate.js | get | readBoardTop | -",
+   "n": 1,
+   "class": "guard",
+   "note": "O1152 C / O1324 B: the season top for the decay; a taken row is rebased on his last write first (lpWritten / lpWaiting / lpFresh)",
+   "guard": "lp"
   },
   {
    "sig": "validate.js | read | main | 'weekly ' + f.low + ' comp board'",

@@ -58,7 +58,7 @@ const solo0 = () => ({ hist: {
   [v.pid(F) + '|solo|1']: { best: [0, 0], runs: [[11, 5, NOW6 - DAY, 1, 0, 0, NOW6 - DAY], [12, 5, NOW6 - 2 * DAY, 1, 0, 0, NOW6 - 2 * DAY], [13, 5, NOW6 - 3 * DAY, 1, 0, 0, NOW6 - 3 * DAY]], old: [], t: 0 } } });
 const posts = (r, id, sid) => H.postsOf(r, id, sid);
 const decayRec = (det) => { const e = PP.lpDetailsOf(det || []).ring.find((x) => x.mh === PP.DECAY_MH); return e ? { delta: e.delta, low: e.flags & 0xff } : null; };
-const keyPosts = (r) => r.posts.filter((p) => !/cron_pulse|FindOrCreate/.test(p.url + p.body)).map((p) => p.url + ' ' + p.body).sort();
+const keyPosts = (r) => r.posts.filter((p) => !/cron_pulse|FindOrCreate|details=%cc%00%00%00/.test(p.url + p.body)).map((p) => p.url + ' ' + p.body).sort();
 const lines = (out) => out.split('\n').filter((l) => /^decay(-shadow)? (versus|endless) /.test(l));
 const run1 = (files, env, script, rows, recs, gate) => H.runCron(boardsOf(rows || rows0(), recs, gate), files, Object.assign(at(NOW6), env || {}), script || null, 'decay-live');
 

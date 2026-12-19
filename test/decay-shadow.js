@@ -101,7 +101,7 @@ const NOW6 = S1 + 6 * DAY + 2 * 3600000 + 5 * MIN;   // the day is judged JUDGE_
 const decay0 = () => ({ v: 1, since: S1 - 3 * DAY, vs: { [v.pid(A)]: { s: 1, n: 9, m: [] }, [v.pid(B)]: { s: 1, n: 9, m: [min(NOW6 - DAY), min(NOW6 - 2 * DAY), min(NOW6 - 3 * DAY)] }, [v.pid(C)]: { s: 1, n: 9, m: [] } }, day: {} });
 const solo0 = () => ({ hist: { [v.pid(F) + '|solo|1']: { best: [0, 0], runs: [[11, 5, NOW6 - DAY, 1, 0, 0, NOW6 - DAY], [12, 5, NOW6 - 2 * DAY, 1, 0, 0, NOW6 - 2 * DAY], [13, 5, NOW6 - 3 * DAY, 1, 0, 0, NOW6 - 3 * DAY]], old: [], t: 0 } } });
 const lines = (out) => out.split('\n').filter((l) => /^decay-shadow /.test(l));
-const keyPosts = (r) => r.posts.filter((p) => !/cron_pulse|FindOrCreate/.test(p.url + p.body)).map((p) => p.url + ' ' + p.body).sort();
+const keyPosts = (r) => r.posts.filter((p) => !/cron_pulse|FindOrCreate|details=%cc%00%00%00/.test(p.url + p.body)).map((p) => p.url + ' ' + p.body).sort();
 function case3(script) {
   const r = H.runCron(boards(), { DECAY_STATE_FILE: decay0(), SOLO_FILE: solo0() }, at(NOW6), script, 'decay-shadow');
   const off = H.runCron(boards(), { DECAY_STATE_FILE: decay0(), SOLO_FILE: solo0() }, Object.assign(at(NOW6), { SEASON_DECAY: 'off' }), script, 'decay-shadow');
@@ -255,7 +255,7 @@ function case9(script) {
     c.rE.code === 0 && en.indexOf('top 2 read, 0 would lose; held: met 1, pending 1') >= 0, en + ' | ' + c.rE.out.slice(-600));
   const src = fs.readFileSync(H.VALIDATE, 'utf8');
   T('[8] wiring: decayRound takes its day from judgeDayOf, never the day the instant is in',
-    /day = decayShadow\.judgeDayOf\(season\.start, now\)/.test(src) && !/day = pointsPlan\.decayDayOf\(season\.start, now\)/.test(src));
+    (src.match(/day = decayShadow\.judgeDayOf\(season\.start, now\)/g) || []).length === 2 && !/day = pointsPlan\.decayDayOf\(season\.start, now\)/.test(src));
 }
 
 // ---- [M] mutations ----
