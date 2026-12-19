@@ -14,6 +14,7 @@
 //   [6] a run that settles a match of his and judges the day: he is held ('settling'), his settle write goes out as ever
 //   [7] day after day through the real job: 6400 -> 6350 ... -> 6121 (his tier's line + 121), then nothing more
 //   [8] the rating row of a ranked settle while in force carries the countdown tail (10 ints, the settle's minute)
+//   [9] the same evening judged again on an older state: the receipt on his row names the evening, nothing more is taken
 //   [M] mutations: the day marker saved after the writes / the settling hold gone / the notail hold gone / in force without
 //       the gate -> red
 // Usage: node test/decay-live.js
@@ -180,6 +181,14 @@ function case6(script) {
   }
   T('[7] day after day through the real job: 6350, 6300, 6250, 6200, 6150, 6121 (his tier\'s line + 121), then nothing more', J(seen) === J([6350, 6300, 6250, 6200, 6150, 6121]), J(seen));
 }
+// ---- [9] the same evening judged on an older state ----
+function case9(script) {   // the job judged and its state was lost (a run cut before its persist step, a recovery layer on an older mirror): the row says it
+  const rows = rows0(), before = { DECAY_STATE_FILE: decay0(), SOLO_FILE: solo0() };
+  const r0 = run1(before, null, script, rows), p0 = posts(r0, POINTS1, A); const e = rows.points.find((x) => x.steamID === A); e.score = p0[0].score; e.details = p0[0].details;
+  const r1 = H.runCron(boardsOf(rows), before, at(NOW6 + 10 * MIN), script || null, 'decay-live'), r2 = H.runCron(boardsOf(rows), H.advance(r0.state, DAY), at(NOW6 + DAY), script || null, 'decay-live');
+  return [p0[0].score, posts(r1, POINTS1, A).length, posts(r2, POINTS1, A).map((p) => p.score).join()].join('/');
+}
+{ const c = case9(null); T('[9] the same evening judged again on the state of before it: nothing more (his receipt names the evening); the next evening takes on', c === '6350/0/6300', c); }
 // ---- [8] the rating row's tail ----
 {
   const Q = H.SID(7201), m = match(2, 0x72001, [Q, P]), t0 = NOW6 + 2 * 3600000;
@@ -210,6 +219,8 @@ function case6(script) {
     (p) => case3(p).again > 0);
   caught('the settling hold gone -> [6] the decay write goes out too', [["(decayHold && decayHold.has(sid)) ? 'settling' : ", '']],
     (p) => { const c = case6(p); return c.pa.length !== 1 || !!decayRec(c.pa[c.pa.length - 1].details) || c.pa.length > 1; });
+  caught('the evening on the receipt not read -> [9] taken twice', [["decayShadow.dayOfRow(row.det) >= day ? 'landed' : (decayHold && decayHold.has(sid)) ? 'settling' : !decayShadow", "(decayHold && decayHold.has(sid)) ? 'settling' : !decayShadow"]],
+    (p) => case9(p) !== '6350/0/6300');
   caught('the notail hold gone -> [1] the one never shown the tail loses too', [["!decayShadow.versusTailed(ds, k) ? 'notail' : ", '']],
     (p) => posts(case1(p).r, POINTS1, A2).length > 0);
   caught('places by the raw board position (a row still placing takes one) -> [1] he is #2', [['          return placed ? Object.assign({}, e, { rank: ++n }) : null; }).filter((e) => e && e.rank <= D.TOP); }', '          return Object.assign({}, e, { rank: ++n }); }).filter((e) => e && e.rank <= D.TOP); }']],

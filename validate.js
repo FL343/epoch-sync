@@ -16345,7 +16345,8 @@ async function main() {
             const sid = e.steamID, k = pid(sid);
             let row = { score: e.score, det: e.det };
             if (live && lpBoardId && S === seasonId) { const w = lpWritten[sid], pw = lpWaiting(sid); row = w ? { score: w.score, det: w.det } : pw ? { score: pw.v | 0, det: Array.isArray(pw.d) ? pw.d : [] } : (lpFresh(sid, row, 'decay') || row); }
-            const hold = pendV.has(k) ? 'pending' : !live ? null : (decayHold && decayHold.has(sid)) ? 'settling' : !decayShadow.versusTailed(ds, k) ? 'notail' : null;
+            // the season's day on his receipt (decay-shadow.js dayOfRow): this evening was taken already, whatever this state says (O1324)
+            const hold = pendV.has(k) ? 'pending' : !live ? null : decayShadow.dayOfRow(row.det) >= day ? 'landed' : (decayHold && decayHold.has(sid)) ? 'settling' : !decayShadow.versusTailed(ds, k) ? 'notail' : null;
             return { sid, k, rank: e.rank, lp: row.score | 0, placed: pointsPlan.placementOf(row.det).placed, det: row.det, hold,
               mins: seen.has(sid) ? decayShadow.versusMins(ds, k, S) : null };
           });
@@ -16367,7 +16368,7 @@ async function main() {
           for (const t of j.take) {
             const nv = t.lp - t.amount;
             let res = null;
-            try { res = await writeLpRow(t.sid, nv, t.det, null, [{ mh: pointsPlan.DECAY_MH, change: -t.amount, set: RECEIPT_F.LEAVE, clear: 0 }], { retry: true }); } catch (eW) { res = null; }
+            try { res = await writeLpRow(t.sid, nv, t.det, null, [{ mh: pointsPlan.DECAY_MH, change: -t.amount, set: RECEIPT_F.LEAVE, clear: 0, rev: day + 1 }], { retry: true }); } catch (eW) { res = null; }
             if (res && res.ok) okN++; else waitN++;
             console.log('  decay versus ' + plog(t.sid) + ': ' + t.lp + ' -> ' + nv + (res && res.ok ? '' : ' (the write waits for the next run)'));
           }
