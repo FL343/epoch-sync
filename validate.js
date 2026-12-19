@@ -466,6 +466,11 @@ function prunePendingWrites(s, now) {
       for (const b of Object.keys(m)) if (!ebLastLive(m[b], now)) delete m[b];
       if (Object.keys(m).length) e.el = m; else delete e.el;
     }
+    if (e && e.lg != null) {   // O1326: paid rows of the points give-back list, kept past the life of any list (quietly)
+      const m = (e.lg && typeof e.lg === 'object' && !Array.isArray(e.lg)) ? e.lg : {};
+      for (const x of Object.keys(m)) if (!(Math.abs(now - Number(m[x])) <= LP_GIVEBACK.KEEP_MS)) delete m[x];
+      if (Object.keys(m).length) e.lg = m; else delete e.lg;
+    }
     if (!e || typeof e !== 'object' || !Object.keys(e).length) delete s[k];
   }
   return { receipts: dropped, writes: droppedW };
@@ -4075,6 +4080,55 @@ function loadGiveback(file, channel, nowMs) {
   }
   return out;
 }
+// ===== the points give-back list (O1326, 2026-12-19) =====
+// Ranked versus points a player lost by mistake, added back by hand-checked rows: LP_GIVEBACK_FILE (public, lists/lp-giveback.json
+//   beside the code: config, not state) = one list or an array of { v: 1, channel, id, season, until, rows: [[pid, m, points]] }.
+//   m names what the points were taken for: a match key (hash_seed_type), or decay-<name> for the season's decay. pid + m is the
+//   row's one key: it is paid once whatever list carries it, a second row of the same key is skipped (and warned).
+//   The points go on his row as this run leaves it (never a target value; no promotion series, no closing rush; LP_MAX caps),
+//   through the settle's own points write: laid ahead, retried, kept as his last write (Q334 / O480 / O481). Nothing is lowered.
+// Paid once, held three ways:
+//   (1) the mark is in his backlog entry (lg = { m: t }), set in the same step that lays the write ahead (w) -- one object, one
+//       file, one rename: no run can die between the two. (The O1220 list keeps its marks in endless-solo.json, saved after the
+//       backlog: a run that died between those files would pay again on top of the write already laid ahead.)
+//   (2) the same mark in endless-solo.json (soloState.lg), for a backlog file that is lost or unreadable;
+//   (3) his row itself: the receipt of the payment carries RECEIPT_F.COMP, so a run whose state files both went back to before
+//       the payment (a state push that never landed) sees it on the board and only marks it. The season's decay is one receipt for
+//       all its days, so a decay-* row leaves one of its own beside it (its name hashed, 0 points, COMP + VOID: no match played).
+//       A receipt stays on the row for 7 later ones.
+//   The receipt is also what makes a read behind this write show (lpReadStale goes by the newest receipt).
+// It pays the season named, while it is open, up to until: never a row of another season's board. Rows still unpaid when the list ends
+//   are warned about by name, every run for LATE_MS (nothing is paid then). No rows, another channel, a date more than MAX_LIFE_MS ahead
+//   (a slip), or ended with every row paid: nothing of this is read, written, logged or kept. An account not on this run's points read or
+//   fully banned waits. After the settle loop and its last seedcap restore. test/lp-giveback.js
+const LP_GIVEBACK_FILE = process.env.LP_GIVEBACK_FILE || require('path').join(__dirname, 'lists', 'lp-giveback.json');
+const LP_GIVEBACK = Object.freeze({ PER_RUN: 60, MAX: 500, MAX_LIFE_MS: 31 * 86400000, KEEP_MS: 62 * 86400000, LATE_MS: 14 * 86400000 });   // MAX: a row above it is malformed (a fuse)
+// what the row's points were taken for, and the receipt that says the row is paid (the match's own; a decay row's: FNV-1a of m)
+const lpGivebackMh = (m) => (/^decay-/.test(m) ? pointsPlan.DECAY_MH | 0 : mhOfKey(m));
+const lpGivebackSeal = (m) => { if (!/^decay-/.test(m)) return mhOfKey(m); let h = 0x811c9dc5; for (let i = 0; i < m.length; i++) h = Math.imul(h ^ m.charCodeAt(i), 0x01000193); return h | 0; };
+// -> { lists: [{ id, season, rows: [[pid, m, points]], over }] (file order; over: past its until, within LATE_MS), bad: rows skipped (malformed, or a
+//   key listed before) }
+function loadLpGiveback(file, channel, nowMs) {
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return { lists: [], bad: 0 }; }
+  const lists = [], seen = new Set(); let bad = 0;
+  for (const L of (Array.isArray(j) ? j : [j])) {
+    if (!L || L.v !== 1 || !channel || String(L.channel || '') !== String(channel) || !/^[a-z0-9-]{1,32}$/.test(String(L.id || '')) || !Number.isInteger(L.season)) continue;
+    const until = Date.parse(String(L.until || ''));
+    if (!(until > nowMs - LP_GIVEBACK.LATE_MS) || until - nowMs > LP_GIVEBACK.MAX_LIFE_MS) continue;
+    const over = !(until > nowMs);
+    const rows = [];
+    for (const r of (Array.isArray(L.rows) ? L.rows : [])) {
+      const fit = Array.isArray(r) && r.length === 3 && REISSUE_PID.test(String(r[0])) && typeof r[1] === 'string' && /^(-?\d{1,10}_-?\d{1,10}_\d{1,10}|decay-[a-z0-9-]{1,24})$/.test(r[1])
+        && Number.isInteger(r[2]) && r[2] > 0 && r[2] <= LP_GIVEBACK.MAX;
+      const k = fit ? r[0] + '|' + r[1] : null;
+      if (!fit || seen.has(k)) { bad++; continue; }
+      seen.add(k); rows.push([r[0], r[1], r[2]]);
+    }
+    if (rows.length) lists.push({ id: String(L.id), season: L.season, rows, over });
+  }
+  return { lists, bad };
+}
 // the classic depth XP of an entry's layers at boost bm (creditXpEndless: computeXpEndless x CLASSIC.XP_MUL, rounded)
 function reissueXpGain(xp, bm) { return xp ? Math.round(computeXpEndless(xp[0], xp[1], bm) * CLASSIC.XP_MUL) : 0; }
 // pure: what this run does for one open entry. row = his ladder row as read for him (classicRowScore; null = no row; ignored
@@ -5813,6 +5867,7 @@ function writeRunSummary() {
       '| campaign ladder rows (campaign endless / story, couch classic duo) read behind the last write of this job, that write taken instead ([stale-read], O1224) | ' + s('staleLane', 0) + ' |',
       '| XP / CP rows missing from a complete bulk read, found by the player\'s own read ([missed-row], O1220; off unless ROW_MISS_READ=1) / such reads that failed | ' + s('rowMissXp', 0) + ' / ' + s('rowMissCp', 0) + ' / ' + s('rowMissFail', 0) + ' |',
       '| give-back list (GIVEBACK_FILE, O1220): rows paid this run / waiting; paid so far / listed | ' + s('giveback', '0 / 0') + '; ' + s('givebackDone', '0 / 0') + ' |',
+      ...(RUN.lpGiveback ? ['| points give-back list (LP_GIVEBACK_FILE, O1326): rows done this run / waiting; done so far / listed | ' + RUN.lpGiveback + ' |'] : []),
       '| settle XP / CP writes that failed, waiting for a later run / waiting writes that landed (Q318) | ' + s('rowQueued', 0) + ' / ' + s('rowRetried', 0) + ' |',
       '| endless best writes that failed, waiting for a later run / waiting writes that landed or were found on the board / dropped, board no longer written (Q319) | ' + s('ebQueued', 0) + ' / ' + s('ebDone', 0) + ' / ' + s('ebDropped', 0) + ' |',
       '| classic ladder rows in the old key rewritten / planned this run / still in the old key after it (O569) | ' + (Array.isArray(RUN.classicRepack) ? RUN.classicRepack.join(' / ') : '-') + ' |',
@@ -18514,6 +18569,7 @@ async function main() {
   const today = Math.floor(Date.now() / 86400000);   // UTC day index (matches client lastWinDay) for the daily-first bonus
   const changed = {}; const changedLp = {}; const changedXp = {}; const changedCp = {}; const changedEndless = {}; const changedEndlessSeason = {}; const changedEndlessTrio = {}; const changedEndlessTrioSeason = {}; const changedEndlessQuad = {}; const changedEndlessQuadSeason = {}; const reveal = {}; const careerDet = {}; const careerTouched = new Set(); let settled = 0, voided = 0, settledEndless = 0, settledPrivate = 0, settledSolo = 0, settledEndlessComp = 0, settledBots = 0;
   const likeKeys = [];   // O520 likes lane (W79): matchmade keys settled this run and not voided -> processLikes certifies them
+  const lpGivebackPaid = [];   // O1326: the rows of the points give-back list this run does [sid, pid, match, a write goes out] -> their marks, where the points writes are laid ahead
   const lateCv = [];   // Q228: [entry key, sid, gains] of this run's convictions at a ranked settle (only writes that landed count, below)
   const changedEndlessSolo = {}, changedEndlessSoloSeason = {};   // O218 solo casual ladder write pools (client knife 3.7a)
   const changedEndlessClassicSolo = {};   // O216 classic solo lifetime ladder write pool (client knife 3.9b N2)
@@ -21349,6 +21405,53 @@ async function main() {
     }
     if (nAll) { RUN.giveback = nDone + ' / ' + nWait; RUN.givebackDone = (nPaid + nDone) + ' / ' + nAll; }
   }
+  // O1326: the points give-back list (LP_GIVEBACK_FILE, loadLpGiveback): the points into this run's points writes; the marks are set
+  //   where those are laid ahead (lpGivebackPaid below)
+  {
+    const G = loadLpGiveback(LP_GIVEBACK_FILE, KEY_CHANNEL, nowMs);
+    if (G.bad) ghWarn('points give-back: ' + G.bad + ' row(s) skipped -- malformed, or the same player and match listed before (O1326)');
+    let budget = LP_GIVEBACK.PER_RUN, nDone = 0, nWait = 0, nAll = 0, nPaid = 0;
+    const soloLg = soloState.lg || {};
+    const marked = (p, m) => { const e = lpBacklog[p]; return !!((e && e.lg && e.lg[m]) || soloLg[p + '|' + m]); };
+    for (const L of G.lists) {
+      const open = L.rows.filter((r) => !marked(r[0], r[1]));
+      if (L.over && !open.length) continue;
+      nAll += L.rows.length; nPaid += L.rows.length - open.length;
+      if (!open.length) continue;
+      const ph = seasonPhaseAt(seasonNowMs());
+      if (L.over || (L.season < seasonId) || (L.season === seasonId && !ph.open)) {
+        nWait += open.length;
+        ghWarn('points give-back ' + L.id + ': ended with ' + open.length + ' row(s) never paid (season ' + L.season + '), nothing more is written: ' + open.slice(0, 20).map((r) => r[0].slice(0, 8) + ' ' + r[1] + ' +' + r[2]).join('; ') + (open.length > 20 ? '; ...' : '') + ' (O1326)');
+        continue;
+      }
+      if (!lpBoardId || L.season !== seasonId) { nWait += open.length; console.log('  points give-back ' + L.id + ': ' + open.length + ' row(s) not paid -- season ' + L.season + ' is not the open one of this run (O1326)'); continue; }
+      const want = new Set(open.map((r) => r[0])), sidOf = {};
+      for (const sid of Object.keys(lp)) { const p = pid(sid); if (want.has(p) && lp[sid] != null) sidOf[p] = String(sid); }
+      const bans = await banSetOnce();   // as the list above
+      let waitL = 0;
+      for (const [p, m, pts] of open) {
+        const sid = sidOf[p], mh = lpGivebackMh(m), seal = lpGivebackSeal(m);
+        if (!sid || (bans && bans.has(sid))) { waitL++; continue; }   // not on this run's points read / fully banned: a later run
+        const rc = lpDetailsOf(lpDet[sid]).ring.find((e) => e.mh === seal);
+        if (rc && (rc.flags & RECEIPT_F.COMP)) {
+          lpGivebackPaid.push([sid, p, m, false]); nDone++;
+          console.log('  points give-back ' + L.id + ': ' + plog(sid) + ' ' + m + ' is on his row already (its receipt says so) -- marked, nothing written (O1326)');
+          continue;
+        }
+        if (budget <= 0) { waitL++; continue; }
+        const was = lp[sid] | 0, nv = Math.min(LP_MAX, was + pts);
+        lp[sid] = nv; changedLp[sid] = nv;
+        noteReceipt(sid, mh, nv - was, RECEIPT_F.COMP, seal === mh ? (RECEIPT_F.LEAVE | RECEIPT_F.VOID) : 0);   // a match given back is no leave any more (as the refunds); the decay's entry stays one
+        if (seal !== mh) noteReceipt(sid, seal, 0, RECEIPT_F.COMP | RECEIPT_F.VOID, 0);
+        lpGivebackPaid.push([sid, p, m, true]);
+        budget--; nDone++;
+        console.log('  points give-back ' + L.id + ': ' + plog(sid) + ' ' + m + ' +' + (nv - was) + ' (' + was + ' -> ' + nv + (pointsPlan.lpTierIdx(was) !== pointsPlan.lpTierIdx(nv) ? ', across a tier line' : '') + ') (O1326)');
+      }
+      nWait += waitL;
+      if (waitL) console.log('  points give-back ' + L.id + ': ' + waitL + ' row(s) wait for a later run (not on this run\'s points read, fully banned, or past ' + LP_GIVEBACK.PER_RUN + ' a run) (O1326)');
+    }
+    if (nAll) RUN.lpGiveback = nDone + ' / ' + nWait + '; ' + (nPaid + nDone) + ' / ' + nAll;
+  }
 
   if (!APPLY_MMR) { console.log('APPLY_MMR=0 dry-run, nothing written'); return; }
 
@@ -21599,6 +21702,13 @@ async function main() {
   //   (a void, a player with no points write this run) wait for their player's next points write
   const lpPlanned = {};
   if (lpBoardId) for (const sid of Object.keys(changedLp)) lpPlanned[sid] = lpLayAhead(sid, changedLp[sid], lpDet[sid], reveal[sid]);
+  // O1326: a paid row's mark into the very entry that now holds its write (w): one file, saved once, by saveSettled below
+  for (const [sid, p, m, wrote] of lpGivebackPaid) {
+    if (wrote && !lpPlanned[sid]) { ghWarn('points give-back: ' + plog(sid) + ' ' + m + ' has no write laid ahead -- not marked (O1326)'); continue; }
+    const e = lpBacklog[p] = lpBacklog[p] || {};
+    (e.lg = e.lg || {})[m] = nowMs; backlogDirty = true;
+    (soloState.lg = soloState.lg || {})[p + '|' + m] = 1;
+  }
   queueReceipts();
   // Q228: a conviction's entry counts only what lands -- no fine when his points write is lost, no gain of a player whose write
   //   is. A points write of the settle lands or waits for its retry in the backlog (O480: it lands then -- it counts, the fine is
@@ -22168,6 +22278,7 @@ Object.assign(module.exports, { BAN_LB, BAN_ACT_MM, banRowFull, fullBanSet, cupS
 Object.assign(module.exports, { lpWriteDetails, mhOfKey, groupSids, prunePendingWrites, PENDING_WRITES_FILE, RECEIPT_HOLD_MS });   // O480 points receipts + backlog (test/receipt-ring.js)
 Object.assign(module.exports, { lpReadStale, lpLastLive, LP_LAST_HOLD_MS });   // O481 the backlog's last write against a lagging read (test/stale-lp-read.js)
 Object.assign(module.exports, { rowReadStale, rowLastLive, ROW_LAST_HOLD_MS, ROW_LAST_OF, ROW_MISS_READ, GIVEBACK_FILE, GIVEBACK_PER_RUN, GIVEBACK_MAX, loadGiveback });   // O1220 the XP / CP rows' last write against a lagging read (test/stale-xp-cp-read.js)
+Object.assign(module.exports, { LP_GIVEBACK_FILE, LP_GIVEBACK, loadLpGiveback });   // O1326 the points give-back list (test/lp-giveback.js)
 Object.assign(module.exports, { careerBlockOf, fillCareerDetails, careerEnsureWrites, decodeCharBlock, careerSeatCodes, careerModeOfMt, careerSecOf, careerCellAdd, creditCareerMatch, creditCareerEndless, CHAR_MAGIC, CAREER_MATRIX_MAGIC, CAREER_MODES, CAREER_WL_MASK, CAREER_COLS });   // 5.4a S0 / S2 career block + matrix (test/career-refill.js, test/career-matrix.js, mvp ledger-schema-lockstep)
 Object.assign(module.exports, { CRUNG_MAGIC, CRUNG_VER, CRUNG_LEN, contRungsOf, endlessRungClaims, endlessRungDebits });   // cloud audit Q120 continue rungs per seat (test/endless-cont-rungs.js, mvp test/endless-cont-rungs.js)
 Object.assign(module.exports, { V54B3_STREAK, streakPlan, streakApply, streakAbsence, streakPardon, streakApplyEarly, minuteOf });   // O181 matchmade win streak (client knife 5.4b3; test/streak.js, test/streak-plan-fixtures.js, mvp ledger-schema-lockstep)
