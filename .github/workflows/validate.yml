@@ -187,6 +187,10 @@ jobs:
           # client knife 5.8b: disputed two-voice 1V1 keys with one usable signed side -- record = counted and logged only (what the
           #   signature would settle); enforce = settled by it (turned on remotely once the data hold, the companion plan section 2.6)
           MSIG_PAIR: record
+          # O1310: a 2V2 / 3V3 whose one early refusal (a player who dropped around the team gamble and never came back) sits on the opening
+          #   host's own side, every other account agreeing, settles without him; '0' / unset = the whole match stays unsettled, as before.
+          #   seedcap.yml carries the same line for the audit of those matches
+          T2_EARLY_SETTLE: '1'
           # client knife 5c (O606): couch competitive segments (two local seats, one account, guard-signed) settle into the duo
           #   competitive family -- merge = the duo ladder + composite + duo rating (default); split = later couch runs go to the
           #   couch ladder only (forward-only: couch rows already on the duo ladder stay). One line to flip, no client build.

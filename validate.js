@@ -4838,6 +4838,35 @@ function rejoinEarlyOnly(recs, rest) {
       && ((r.d[7] | 0) >> 1) < least && !rejoinNamesSeat(r);
   });
 }
+// O1310 (2026-12-20): a team-code match (2V2 / 3V3) one player dropped out of around the team gamble, who never came back. His client
+//   wrote the early refusal at the drop (rejoinEarlyOnly), so the key read as a lone dissent (Q51): a first strike left the whole match
+//   unsettled, four or five others had played six levels for nothing (73 keys in three weeks). The refusal is there because the
+//   host rules the gamble: a host who cuts an OPPONENT can have his stake read as forfeited and win the round by it. It says nothing
+//   against the result when the one who dropped sat on the opening host's own side -- a forfeit there only hurts the host's team.
+// -> { sid, seat, rest } (real id, his roster seat, the agreeing records), else null. All of it must hold:
+//   - the lone dissent shape (team2LoneDissent: 3+ accounts, the others' records one vector, one winner, sane, not void);
+//   - his every record is the early refusal (rejoinEarlyOnly: fewer levels than all the others, no seat named);
+//   - p, the key's START roster, is usable (seatGateRoster: the writers' own word for who played, from before the match), seats him
+//     where the agreeing records do, and every other account on it wrote an agreeing record -- a second player gone, or one whose
+//     record has not come, keeps the old rule. A couch guest's seat has no account: he goes with the one who brought him;
+//   - the opening host (seat 0 of that roster) is one of them and sits there by his own record; his own early record set aside in
+//     this group (t2Aside: he dropped and came back, somebody else ruled for a while) = not this shape;
+//   - at least one of the agreeing accounts sits on the other side: no side writes both halves of this alone.
+// Shared with seedcap.js (pendingOfGroup), as rejoinAsideVerdict: what settles here is what is audited there.
+function earlyRefusalAlone(g, p, vecOf) {
+  const ro = seatGateRoster(p);
+  if (!ro || !g || !g.length || !isSubScoreMt(g[0].d[2] | 0)) return null;
+  if ((g.t2Aside || []).some((a) => (a.seat | 0) === 0)) return null;
+  const vec = vecOf || ((r) => { const pc = r.d[8] | 0; return (pc < 1 || pc > 8 || r.d.length < 10 + pc) ? 'BAD' : r.d.slice(10, 10 + pc).join(','); });
+  const ld = team2LoneDissent(g, vec);
+  if (!ld || ld.opp || !ld.host || ld.host === ld.sid || !rejoinEarlyOnly(ld.recs, ld.rest)) return null;
+  const me = pid(ld.sid), wrote = new Set(ld.rest.map((r) => pid(String(r.steamID)))), ts = teamSizeOfMt(g[0].d[2] | 0);
+  if (ro[ld.seat] !== me) return null;
+  for (const s of Object.keys(ro)) if (ro[s] != null && ro[s] !== me && !wrote.has(ro[s])) return null;
+  if (!ld.rest.some((r) => (r.d[5] | 0) === 0 && pid(String(r.steamID)) === ro[0])) return null;
+  if (!ld.rest.some((r) => teamOfSeat(r.d[5] | 0, ts) !== teamOfSeat(0, ts))) return null;
+  return { sid: ld.sid, seat: ld.seat, rest: ld.rest };
+}
 // Q438 (cloud audit, from Q437 / ASK_USER A86, 2026-11-23; player voice V123 "my teammate always shows as gone, then my
 //   placement failed at level 6"): a two-player endless run whose connection dropped. Neither client can reach the other, so
 //   each ends the run on its own and writes a result for the segment it was in: the one who lost the host writes host-left
@@ -5674,7 +5703,7 @@ function writeRunSummary() {
       '| Gold Rush Cup (O1242) record read-back check (every 6 h, 45 min after a write; only ever completing a row): rows rewritten from the memory / revoked rows deleted / rows left alone, warned (- = not due this run) | ' + s('cupHallCheck', '-') + ' |',
       '| Gold Rush Cup (O1242) record rows left alone until a check finds them fine (a title the memory does not know, or unreadable -- README: how to clear one) / record writes and deletes held this run (record board not read in full) | ' + s('cupHallFrozen', 0) + ' / ' + s('cupHallHeld', 0) + ' |',
       '| fully banned accounts on the ban board (left off the cup podium / tier cuts / composite ladders, Q338) / their composite rows deleted | ' + s('bans', '-') + ' / ' + s('ovBanD', 0) + ' |',
-      '| team-gamble lone / team dissent unsettled / settled | ' + s('t2ld', '0/0') + (RUN.t2ldHold ? ' (' + RUN.t2ldHold + ' due lone dissent(s), the dissenter excused, not convicted: Q443 hold)' : '') + ' |',
+      '| team-gamble lone / team dissent unsettled / settled | ' + s('t2ld', '0/0') + (RUN.t2ldHold ? ' (' + RUN.t2ldHold + ' due lone dissent(s), the dissenter excused, not convicted: Q443 hold)' : '') + (RUN.t2early ? ' (' + RUN.t2early + ' settled without the one who dropped early on the opening host\'s side: O1310)' : '') + ' |',
       '| team-gamble accusation strikes / judged as leaver | ' + s('t2ac', '0/0') + ' |',
       '| board writes rating/points/xp | ' + s('writes', '0/0 0/0 0/0') + ' |',
       '| endless settles / cp+board writes | ' + s('endless', 0) + ' (+' + s('endlessComp', 0) + ' team comp, +' + s('solo', 0) + ' solo) / ' + s('writesEndless', '0/0 0/0') + ' |',
@@ -7003,6 +7032,9 @@ const T2LD = {
   WINDOW_MS: Number(process.env.T2LD_WINDOW_MS || 30 * 86400000),
   HOLD_LONE: process.env.T2LD_HOLD_LONE !== '0',   // Q443 temporary hold (below); T2LD_HOLD_LONE=0 = the original rule
 };
+// O1310: one early refusal of the opening host's own side, everyone else agreeing, settles without its writer (earlyRefusalAlone).
+//   '1' in the reconcile step and in the audit step of the main channel (validate.yml / seedcap.yml); anything else = off = as before
+const T2_EARLY = process.env.T2_EARLY_SETTLE === '1';
 // Q443 (cloud audit, TEMPORARY; asked by the local FU4 coordinator 2026-11-24, mail M1009): while HOLD_LONE is on, a LONE
 //   dissent (team2LoneDissent) whose verdict comes out 'settle' no longer convicts the dissenter. His strike is stored as
 //   always (marked hd: 1 -- read by nothing here, kept for review and for the restore), the match still settles from the
@@ -7341,6 +7373,7 @@ function applyTeam2LoneDissent(gr, signals, processed, now, vecOf, ev) {
     }
     const hs = td.ds.map(d => pid(d.sid));
     const known = hs.filter(h => prevP.indexOf(h) >= 0), fresh = td.ds.filter(d => prevP.indexOf(pid(d.sid)) < 0);
+    const alone = !!(T2_EARLY && !prev && td.lone && earlyRefusalAlone(g, (ev && ev.starts) ? ev.starts[m] : null, vecOf));   // O1310: read once, when the verdict is made (it is stored)
     let v, ex = [];
     const flagNow = [];   // dissenters to flag this pass (records)
     if (prev && !known.length) v = 'free';   // a different dissenter later: no new strike, never convict (Q51)
@@ -7354,9 +7387,13 @@ function applyTeam2LoneDissent(gr, signals, processed, now, vecOf, ev) {
         const cur = { m, t: now, h: td.host ? pid(td.host) : '', o: d.opp };
         if (d.opp) cur.x = xs;
         let vd = t2ldVerdict(list, cur, now);
+        // O1310: he only lost his connection -- the match settles without him, whatever his earlier strikes say. The strike is kept, marked er:
+        //   it counts towards settling a later match of his as any strike does, but never towards convicting him there
+        if (alone) { vd = 'alone'; cur.er = 1; res.early = (res.early | 0) + 1; RUN.t2early = (RUN.t2early | 0) + 1; }
+        else if (vd === 'settle' && list.some((e) => e && e.er) && t2ldVerdict(list.filter((e) => e && !e.er), cur, now) !== 'settle') { vd = 'held'; cur.hd = 1; }
         if (vd === 'settle' && td.lone && T2LD.HOLD_LONE) { vd = 'held'; cur.hd = 1; res.ldHold = (res.ldHold | 0) + 1; RUN.t2ldHold = (RUN.t2ldHold | 0) + 1; }   // Q443: due, excused (not convicted) while the hold is on
         if (!list.some(e => e && e.m === m)) list.push(cur);
-        if (vd === 'settle' || vd === 'held') v = 'settle';
+        if (vd === 'settle' || vd === 'held' || vd === 'alone') v = 'settle';
         if (vd !== 'settle') ex.push(h);
         const sp = sigPlayer(signals, h, now); sp.ld = (sp.ld | 0) + 1;
         if (d.opp && td.host) { const hp = sigPlayer(signals, pid(td.host), now); hp.lh = (hp.lh | 0) + 1; }
@@ -7365,7 +7402,7 @@ function applyTeam2LoneDissent(gr, signals, processed, now, vecOf, ev) {
         // Q76: seats he wrote himself that differ from the roster's (never read, logged for review)
         const wrote = d.recs.map(r => r.d[5] | 0).filter((x, i, a) => x !== d.seat && a.indexOf(x) === i);
         const seatLog = 'seat ' + d.seat + (wrote.length ? ' (wrote seat ' + wrote.join('/') + ')' : '');
-        if (td.lone && !prev) console.log('  team2 lone dissent ' + m + ': ' + seatLog + ' = ' + plog(d.sid) + ' (' + g.length + ' records, ' + (d.opp ? 'opposing host' : 'own-side host') + ') -> strike, verdict ' + (vd === 'held' ? 'settle held (Q443): settles, he is excused, not a leaver' : vd));
+        if (td.lone && !prev) console.log('  team2 lone dissent ' + m + ': ' + seatLog + ' = ' + plog(d.sid) + ' (' + g.length + ' records, ' + (d.opp ? 'opposing host' : 'own-side host') + ') -> strike, verdict ' + (vd === 'alone' ? 'settles without him: an early refusal on the opening host\'s side, every other account of the start roster agrees -- excused, not a leaver (O1310)' : vd === 'held' ? 'settle held (Q443): settles, he is excused, not a leaver' : vd));
         else console.log('  team2 team dissent ' + m + ': ' + seatLog + ' = ' + plog(d.sid) + ' (' + td.ds.length + ' dissenters, ' + g.length + ' records, ' + (d.opp ? 'opposing host' : 'own-side host') + ') -> strike, own verdict ' + vd);
       }
       if (fresh.length) {
@@ -21973,6 +22010,7 @@ module.exports = { elpTabAt8, elpCatchOffAt, pulseCfgOf, ED_MAGIC, ED_VER, ED_LE
   ENDLESS_LB_SOLO, SAVE_BOX_LB_CASUAL, CASUAL_LIVES,   // client knife 3.7a (O218 casual solo lane)
   soloClockBack,   // cloud audit Q242 a verified solo segment whose guard clock went back (counted, never a reason to reject)
   T2LD, team2LoneDissent, t2ldVerdict, applyTeam2LoneDissent,   // cloud audit Q51 team-gamble lone dissent
+  T2_EARLY, earlyRefusalAlone,   // O1310 (seedcap.js pendingOfGroup reads them too)
   team2TeamDissent, team2Dissent, team2HostTeam, team2AccusedKey, team2LateRefusers,   // cloud audit Q56 team-gamble team dissent (+ Q63)
   T2BY_TAG, T2AC, team2Accusations, t2acVerdict, applyTeam2Accusations, t2OwnEvidence,   // cloud audit Q43 team-gamble accusations (+ Q285 / Q286)
   ENDLESS_LB_CLASSIC_SOLO, SAVE_BOX_LB_CLASSIC, CLASSIC, classicGoalAt, classicGoalFor, packClassicScore,   // client knife 3.9b N2 (O216 classic lane)
