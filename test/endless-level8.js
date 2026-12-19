@@ -635,7 +635,7 @@ const MUTS = [
   ['a version 8 reading takes any table (version 7 lines)', [['&& elpTabVer(x) >= 8) at = x;', '&& elpTabVer(x) >= 0) at = x;']], [], sTables],
   ['a version 7 reading takes version 8 tables (maxVer back to Infinity)', [['const ELP_V7_TABS = 7;', 'const ELP_V7_TABS = Infinity;']], [], sTables],
   ['the version 8 live lines read the version 7 levels', [['      if (lv8) out[p] = lv8.Lm;\n      continue;', '      void lv8;']], [], sTables],
-  ['PUB_VER 8 publishes the version 7 priors', [['function elpPriorPub() { return RATING.PUB_VER >= 8 ? pointsPlan.ELP8.PRIOR : RATING.PUB_VER >= 7', 'function elpPriorPub() { return RATING.PUB_VER >= 9 ? pointsPlan.ELP8.PRIOR : RATING.PUB_VER >= 7']], [], sTables],
+  ['PUB_VER 8 publishes the version 7 priors', [['function elpPriorPub(st, s) { return RATING.PUB_VER >= 8 ? elpSeasonPrior8(st, s) : RATING.PUB_VER >= 7', 'function elpPriorPub(st, s) { return RATING.PUB_VER >= 9 ? elpSeasonPrior8(st, s) : RATING.PUB_VER >= 7']], [], sTables],
   ['T12: the row stays v3 (no version 8 states)', [['placed: 1, h, lv: c.lv || null, lv8: c.lv8 || null, dk }, c.ring || []);', 'placed: 1, h, lv: c.lv || null, dk }, c.ring || []);']], [], sRows],
   ['T12: the reader drops v3 rows', [], [['if (ver !== ELP.ROW_VER && ver !== ELP.ROW_VER_LV && ver !== ELP.ROW_VER_LV8) return null;', 'if (ver !== ELP.ROW_VER && ver !== ELP.ROW_VER_LV8) return null;']], sRows],
   ['Q3: the team call site pays the version 7 steps for a version 8 run', [['f.endDepth, ((f.flags | 0) & attest.SEG_V8) ? pointsPlan.elpMilestones8(fam.low) : null)) {', 'f.endDepth, null)) {']], [], sMilestones],

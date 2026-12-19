@@ -281,6 +281,12 @@ absent, so a run is unaffected before it is provisioned.
   season, the rules constants, N + seven lines per family; v1 rows read as no table). The carrier account is
   `TIERCUT_CARRIER_SID` or, unset, the account already carrying the app's `version_gate` row. Board names:
   `ENDLESS_RATING_LB_*`, `ENDLESS_TIERCUT_LB`.
+  A season's lines start from the ones the season before ended on (O1152, `ELP_SEASON_PRIOR: '1'` in validate.yml's run
+  step; `test/elp-season-prior.js`): the season's first run keeps the newest version 8 table of the season before in
+  `endless-solo.json` `elp3.sp[season]`, once; from then on those lines take the place of the fixed priors in the blend, in the
+  table's key and before the season's first table. A family without such lines, and any other value of the variable, reads the fixed
+  priors as before. A client holding no table of the season still plays toward its copy's fixed priors, so a first run
+  ended at that target stays a pass.
   ELP version 7 (O942, 2026-11-21; `points-plan.js` ELP7, `test/endless-level.js`): a competitive run ENDS at
   its target, so a passed run's depth is its target and the depth mean only drifts down -- a version 7 run's
   target follows a per-player, per-family level (a staircase: a pass multiplies it, a miss divides it, the

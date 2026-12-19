@@ -195,6 +195,8 @@ jobs:
           #   2026-11-22T07:33:07.920Z): the table publishes version 7, and every version 6 run parked at a save point
           #   settles at its save depth from that instant (a run still being played waits for its own end)
           ELP_PUB_VER: '8'
+          # O1152: a new season's endless pass lines start from the lines the season before ended on ('1'); any other value = the fixed priors
+          ELP_SEASON_PRIOR: '1'
           ELP_CUTOVER_MS: '1795527551733'
           # the dev key (unsealed test packages, the _test boards) carries no pubInfo: since the 0.6.4 integration branch
           #   (competitive endless growth phase) merged into the client master (2026-11-24) every dev build plays the
