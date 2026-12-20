@@ -610,10 +610,10 @@ function pendingOfGroup(st, m, g, opt) {
       //   theirs is the vector audited here, and only the writers who claimed it are seats the verdict can convict
       const nos = (d) => { const p = d[8] | 0; return p >= 1 && d.length > 10 + p && (d[10 + p] | 0) === v.DISP_NOSUMMARY && !v.isEndlessMt(d[2] | 0); };
       const vk = (r) => r.d.slice(10, 10 + pc0).join(',');
+      const alone = earlyAloneRecs(m, g, opt && opt.starts);   // O1310: ahead of Q68's narrowing (the early refusal is no summary-less record)
       const vg = g.filter(r => !nos(r.d));
-      const alone = earlyAloneRecs(m, g, opt && opt.starts);   // O1310
-      if (alone) g = all = alone;
-      else if (vg.length && vg.length < g.length && g.every(r => (r.d[8] | 0) === pc0) && vg.every(r => vk(r) === vk(vg[0]))) g = vg;
+      if (vg.length && vg.length < g.length && !alone && g.every(r => (r.d[8] | 0) === pc0) && vg.every(r => vk(r) === vk(vg[0]))) g = vg;
+      else if (alone) g = all = alone;
       else {
         const ee = v.earlyEndVerdict(g);   // cloud audit Q414: the reconcile sets the early writer's records aside (see pickAuditable); read where Q339 does not claim the group
         // cloud audit Q339: records that differ only by the lifts a host migration left unchecked, every seat they name gone
