@@ -3,7 +3,7 @@
 //   early refusal at the drop, the key read as a lone dissent (Q51), and a first strike left the match unsettled for everybody. Now, when he
 //   sat on the opening host's own side and every other account of the start roster wrote an agreeing record, it settles without him
 //   (validate.js earlyRefusalAlone, the switch T2_EARLY_SETTLE); he is excused: no leave, no points moved. Anything else: the old rule.
-//   [1] the shape, in process: what it takes (quick, ranked, a 2V2, a couch pair at the table, a match that turned into a brawl) and everything
+//   [1] the shape, in process: what it takes (quick, ranked, a 2V2, a couch pair at the table) and everything (a match that turned into a brawl too)
 //       it must leave alone
 //   [2] the real main() over the live order (starts; his refusal; the others' records minutes on): held for the grace, then settled --
 //       the five are paid, he is no leaver and pays nothing; the same writes and state as the Q443 settle of a second strike (the marks of
@@ -89,7 +89,8 @@ const posts = (m, b, sid) => m.runs.reduce((a, r) => a.concat(H.postsOf(r, b, si
 const leaves = (m, sid) => Math.max(...m.runs.map((r) => ((r.state.LEAVERS_FILE || {})[v.pid(sid)] || {}).leaves | 0));
 const strikes = (m, sid) => (sg(last(m)).t2ld || {})[v.pid(sid)] || [];
 const others = (at) => P.filter((_, s) => s !== at);
-const pay = (m, at) => J(others(at).map((s) => [posts(m, 5, s), posts(m, 6, s).length, posts(m, 7, s)]));
+const pay = (m, at) => J(others(at).map((s) => [posts(m, 5, s), posts(m, 6, s), posts(m, 7, s)]));   // XP, hidden rating, points: the values
+const payNoRating = (m, at) => J(others(at).map((s) => [posts(m, 5, s), posts(m, 7, s)]));
 const settledRun = (m) => m.runs.findIndex((r) => posts({ runs: [r] }, 6, P[0]).length > 0);
 const prior = (mt, sid, n, extra) => ({ SIGNALS_FILE: { players: {}, t2ld: { [v.pid(sid)]: Array.from({ length: n }, (_, i) => Object.assign({ m: (111 + i) + '_222_' + mt, t: Date.now() - (5 + i) * DAY, h: v.pid(H.SID(7399)), o: 0 }, extra || {})) } } });
 
@@ -106,7 +107,7 @@ try {
     T('[1] a 2V2 (three agreeing)', !!E(group(5, 0x7320, { ros: q }), start(q)));
     const c6 = [P[0], '0', P[2], P[3], '0', P[5]], cmt = 8 | (((1 << 1) | (1 << 4)) << 17);   // seats 1 and 4: guests of 0 and 3
     T('[1] couch guests at the table (four accounts, six seats)', !!E(group(cmt, 0x7321, { ros: c6, seat: 2 }), start(c6)));
-    T('[1] a match that turned into a brawl, with and without his seat among the gone', !!E(group(8, 0x7322, { conv: [2, 1 << X] })) && !!E(group(8, 0x7323, { conv: [2, 1 << 4] })));
+    T('[1] left alone: a match that turned into a brawl, with and without his seat among the gone', E(group(8, 0x7322, { conv: [2, 1 << X] })) === null && E(group(8, 0x7323, { conv: [2, 1 << 4] })) === null);
     const no = (why, grp, p) => T('[1] left alone: ' + why, v.earlyRefusalAlone(grp, p === undefined ? start() : p, vecOf) === null);
     no('he sat on the other side', group(8, 0x7330, { seat: 3 }));
     no('he is the opening host himself', group(8, 0x7331, { seat: 0 }));
@@ -120,6 +121,8 @@ try {
     no('a first-sighting entry', group(8, 0x7339), Object.assign(start(), { synth: 1 }));
     no('the start roster seats him elsewhere', group(8, 0x733A), { roster: Object.assign(pids(P), { 1: v.pid(P[2]), 2: v.pid(P[1]) }) });
     no('the start roster seats an account the records do not know', group(8, 0x733B), { roster: Object.assign(pids(P), { 4: v.pid(H.SID(7398)) }) });
+    { const sw = [P[2], P[1], P[0], P[3], P[4], P[5]];   // the records seat the start roster's host at 2, its seat 2 at 0 (the seat gate drops this in main)
+      no('the records name another opening host than the start roster', group(8, 0x734B, { ros: sw })); }
     no('his record names a seat', group(8, 0x733C, { dis: { tag: 1 } }));
     no('his record is as long as theirs', group(8, 0x733D, { dis: { lv: 6 } }));
     no('his record ended by his own choice (5)', group(8, 0x733E, { dis: { disp: 5 } }));
@@ -142,14 +145,12 @@ try {
     T('[2] ' + nm + ': the five get what they get when he wrote nothing (there he is a leaver)', pay(m, X) === pay(none, X) && leaves(none, P[X]) === 1, J([pay(m, X), pay(none, X), leaves(none, P[X])]));
   }
   {
-    const lost = play(9, 0x7352, { win: 1 }), lostNone = play(9, 0x7352, { win: 1, none: true });
+    const lost = play(9, 0x7352, { win: 1 }), lostNone = play(9, 0x7352, { win: 1, none: true }), lostQ443 = play(9, 0x7352, { win: 1, env: { T2_EARLY_SETTLE: '' }, seed: prior(9, P[X], 1) });
+    // an excused seat is left out of the team's hidden rating, as every excuse is (Q56 / Q443 / O886): his side lost, so his teammates lose less
+    //   rating and the winners gain less than when he is a leave (rated at his pre-match rating) -- points, XP and CP as there
+    T('[2] ranked, his side lost: every value as the Q443 settle of a second strike (the excused seat out of the rating)', lost.ok && pay(lost, X) === pay(lostQ443, X), J([pay(lost, X), pay(lostQ443, X)]));
+    T('[2] ranked, his side lost: XP and points as when he wrote nothing; the hidden ratings not (the leave is rated, the excuse is not)', payNoRating(lost, X) === payNoRating(lostNone, X) && pay(lost, X) !== pay(lostNone, X), J([pay(lost, X), pay(lostNone, X)]));
     T('[2] ranked, his side lost: his teammates pay no more than when he wrote nothing', lost.ok && [0, 2].every((s) => posts(lost, 7, P[s]).slice(-1)[0] >= posts(lostNone, 7, P[s]).slice(-1)[0]), J([0, 2].map((s) => [posts(lost, 7, P[s]), posts(lostNone, 7, P[s])])));
-    // (a match that turned moves no hidden rating, whoever wrote what)
-    for (const [why, seat] of [['his seat among the gone', X], ['another seat gone', 4]]) {
-      const conv = play(9, 0x7353 + seat, { conv: [2, 1 << seat] }), convNone = play(9, 0x7353 + seat, { conv: [2, 1 << seat], none: true });
-      T('[2] ranked, turned into a brawl (' + why + '): the five get what they get when he wrote nothing, he pays nothing', conv.ok && others(X).every((s) => posts(conv, 7, s).length === 1) && pay(conv, X) === pay(convNone, X)
-        && posts(conv, 7, P[X]).length === 0 && leaves(conv, P[X]) === 0 && leaves(convNone, P[X]) === 1, J([pay(conv, X), pay(convNone, X)]));
-    }
   }
   // ---- [3] left alone ----
   const free = (m, at) => m.ok && verdict(m).v === 'free' && P.every((s) => posts(m, 6, s).length === 0) && strikes(m, P[at]).length === 1 && strikes(m, P[at])[0].er == null;
@@ -160,6 +161,7 @@ try {
     const key = H.keyOf(resD(8, 0x7366, 0)), seed = { SIGNALS_FILE: { players: {}, flagged: { [key]: Date.now() - HOUR }, t2ld: { [v.pid(P[X])]: [{ m: key, t: Date.now() - HOUR, h: v.pid(P[0]), o: 0 }] }, t2lv: { [key]: { p: v.pid(P[X]), t: Date.now() - HOUR, v: 'free' } } } };
     const m = play(8, 0x7366, { seed });
     T('[3] judged free before the rule came: stays free', m.ok && verdict(m).v === 'free' && P.every((s) => posts(m, 6, s).length === 0));
+    T('[3] a match that turned into a brawl (his seat among the gone / another\'s), either side winning: unsettled as before', [[X, 0], [X, 1], [4, 0]].every(([seat, win], i) => free(play(9, 0x7367 + i, { conv: [2, 1 << seat], win }), X)));
   }
   // ---- [4] the stored verdict ----
   {
@@ -177,6 +179,9 @@ try {
     const off = { T2LD_HOLD_LONE: '0' }, convict = next({}, off), spare = next({ er: 1 }, off);
     T('[5] with the Q443 hold off: a plain first strike convicts on the second, one of these does not', leaves(convict, P[3]) === 1 && leaves(spare, P[3]) === 0 && verdict(spare).v === 'settle', J([leaves(convict, P[3]), leaves(spare, P[3]), verdict(spare)]));
     const again = play(9, 0x7381, { seed: prior(9, P[X], 3), env: off });
+    { const mixed = { SIGNALS_FILE: { players: {}, t2ld: { [v.pid(P[3])]: [0, 1, 2].map((i) => Object.assign({ m: (131 + i) + '_222_9', t: Date.now() - (5 + i) * DAY, h: v.pid(H.SID(7399)), o: 0 }, i === 0 ? { er: 1 } : {})) } } };
+      const m3 = play(9, 0x7382, { seat: 3, seed: mixed, env: off });
+      T('[5] with the hold off: one of these beside two plain strikes -- the plain ones convict him on their own', leaves(m3, P[3]) === 1, J([leaves(m3, P[3]), verdict(m3)])); }
     T('[5] with the hold off and three strikes behind him: this shape still settles without convicting him', again.ok && verdict(again).v === 'settle' && leaves(again, P[X]) === 0);
   }
   // ---- [6] seedcap ----
@@ -209,7 +214,13 @@ try {
       && J(posts(past, 7, P[X])) === J(posts(pastNone, 7, P[X])) && posts(past, 7, P[X]).length === 1 && past.runs.some((r) => /past 2 excuses in the window -- convicted as a leave \(O1310\)/.test(r.out)) && led(past).length === 2, J([pay(past, X), pay(pastNone, X), posts(past, 7, P[X]), posts(pastNone, 7, P[X])]));
     T('[8] ... his verdict, strike and flag as the excused one\'s (the verdict is the match\'s, the cap is the settle\'s)', verdict(past).v === 'settle' && strikes(past, P[X])[0].er === 1);
     T('[8] two older than seven days: excused', old.ok && leaves(old, P[X]) === 0 && led(old).length === 1, J(led(old)));
-    T('[8] the cap is shared: two O886 / Q414 / Q471 excuses in the window stop this one too (one list per account)', past.ok && v.EAC_EXCUSE.CAP === 2);
+    {   // one list per account: what O886 / Q414 / Q471 read (eacExcusePlan over leavers.ed) counts the excuse given here, and theirs stop this one
+      const lv = last(first).state.LEAVERS_FILE || {}, h = v.pid(P[X]), now = Date.now();
+      const plan = v.eacExcusePlan([], [{ steamID: P[X], seat: X }], { nd: [h] }, lv, now, () => false, null), lv2 = JSON.parse(J(lv)); v.noteEacExcuse(lv2, h, now);
+      const plan2 = v.eacExcusePlan([], [{ steamID: P[X], seat: X }], { nd: [h] }, lv2, now, () => false, null);
+      T('[8] the cap is shared: after this one, an anti-cheat note of his is the second of two (excused); one more spent and it is past the cap',
+        v.eacExcuseUsed(lv, h, now) === 1 && plan.ex.has(h) && !plan2.ex.has(h) && plan2.capped.some((y) => y.h === h && y.by === 'note'), J([v.eacExcuseUsed(lv, h, now), [...plan.ex.keys()], plan2.capped]));
+    }
   }
   // ---- [7] wiring ----
   {
@@ -227,6 +238,12 @@ try {
     unit('the host who came back is not asked', "  if ((g.t2Aside || []).some((a) => (a.seat | 0) === 0)) return null;\n", '', (() => { const a = group(8, 0x73A3); a.t2Aside = [{ sid: P[0], seat: 0 }]; return a; })());
     unit('his seat on the start roster is not asked', "  if (ro[ld.seat] !== me) return null;\n", '', group(8, 0x73A4), { roster: Object.assign(pids(P), { 1: v.pid(P[2]), 2: v.pid(P[1]) }) });
     { const own = [P[0], P[1], P[2], '0', '0', '0']; unit('the other side is not asked', "  if (!ld.rest.some((r) => teamOfSeat(r.d[5] | 0, ts) !== teamOfSeat(0, ts))) return null;\n", '', group(8, 0x73A5, { ros: own }), start(own)); }
+    unit('the opening host at seat 0 not asked', "  if (!ld.rest.some((r) => (r.d[5] | 0) === 0 && pid(String(r.steamID)) === ro[0])) return null;\n", '',
+      group(8, 0x73A6, { ros: [P[2], P[1], P[0], P[3], P[4], P[5]] }));
+    unit('a match that turned is not asked', "  if (teamDropOf(g)) return null;\n", '', group(8, 0x73A7, { conv: [2, 1 << X] }));
+    const mf = mutant("else if (vd === 'settle' && list.some((e) => e && e.er) && t2ldVerdict(list.filter((e) => e && !e.er), cur, now) !== 'settle')", "else if (vd === 'settle' && list.some((e) => e && e.er))", 'one er spares him whatever the plain strikes say');
+    if (mf) T('[M] one er strike spares him whatever the plain ones say -> [5] two plain strikes no longer convict', leaves(play(9, 0x73B4, { seat: 3, env: { T2LD_HOLD_LONE: '0' }, script: mf,
+      seed: { SIGNALS_FILE: { players: {}, t2ld: { [v.pid(P[3])]: [0, 1, 2].map((i) => Object.assign({ m: (141 + i) + '_222_9', t: Date.now() - (5 + i) * DAY, h: v.pid(H.SID(7399)), o: 0 }, i === 0 ? { er: 1 } : {})) } } } }), P[3]) === 0);
     const ms = mutant("else if (vd === 'settle' && list.some((e) => e && e.er) &&", "else if (false && vd === 'settle' && list.some((e) => e && e.er) &&", 'the mark not read');
     if (ms) T('[M] the mark on the strike not read -> [5] convicts him', leaves(play(9, 0x73B0, { seat: 3, seed: prior(9, P[3], 1, { er: 1 }), env: { T2LD_HOLD_LONE: '0' }, script: ms }), P[3]) === 1);
     const ex = mutant("if (Array.isArray(c.t2er)) for (const x of leavers0) if (c.t2er.indexOf(pid(String(x.steamID))) >= 0) x.er = 1;", '', 'his seat not marked for the plan');
