@@ -988,6 +988,8 @@ function migHostLeft(leavers0, x) {
 //   excused by 'early' under the same cap (one list per account for both kinds). Q471: a seat with his own migrate-disband
 //   note (pend.nm) is excused by 'migrate' under the same cap where migHostLeft holds, else listed in stayed (read as
 //   before: convicted, logged and counted at the conviction loop).
+//   O1310: a seat marked er (the one who dropped out early on the opening host's side, earlyRefusalAlone; the settle marks it from the
+//   verdict's t2er) is excused by 'alone' under the same cap (the user's call 2026-12-20: 2 per 7 days, past it a leave as any).
 // Q414: is this absent seat the early writer the group set aside (same account, same seat)?
 function earlySeatOf(early, x) { return !!early && !!x && (x.seat | 0) === (early.seat | 0) && pid(String(x.steamID)) === pid(String(early.sid)); }
 function eacExcusePlan(g, leavers0, pend, leavers, now, skip, early) {
@@ -1000,6 +1002,7 @@ function eacExcusePlan(g, leavers0, pend, leavers, now, skip, early) {
     if (ex.has(h) || (skip && skip(h))) continue;
     const who = named[x.seat | 0];
     let by = who ? 'block' : (nd.indexOf(h) >= 0 ? 'note' : (earlySeatOf(early, x) ? 'early' : ''));
+    if (!by && x.er) by = 'alone';   // O1310: x.er, set by the settle
     if (!by && nm.indexOf(h) >= 0) {   // Q471: read only where the opening host left the match too
       if (migHostLeft(leavers0, x)) by = 'migrate';
       else { stayed.push({ h, seat: x.seat | 0 }); continue; }
@@ -5703,7 +5706,7 @@ function writeRunSummary() {
       '| Gold Rush Cup (O1242) record read-back check (every 6 h, 45 min after a write; only ever completing a row): rows rewritten from the memory / revoked rows deleted / rows left alone, warned (- = not due this run) | ' + s('cupHallCheck', '-') + ' |',
       '| Gold Rush Cup (O1242) record rows left alone until a check finds them fine (a title the memory does not know, or unreadable -- README: how to clear one) / record writes and deletes held this run (record board not read in full) | ' + s('cupHallFrozen', 0) + ' / ' + s('cupHallHeld', 0) + ' |',
       '| fully banned accounts on the ban board (left off the cup podium / tier cuts / composite ladders, Q338) / their composite rows deleted | ' + s('bans', '-') + ' / ' + s('ovBanD', 0) + ' |',
-      '| team-gamble lone / team dissent unsettled / settled | ' + s('t2ld', '0/0') + (RUN.t2ldHold ? ' (' + RUN.t2ldHold + ' due lone dissent(s), the dissenter excused, not convicted: Q443 hold)' : '') + (RUN.t2early ? ' (' + RUN.t2early + ' settled without the one who dropped early on the opening host\'s side: O1310)' : '') + ' |',
+      '| team-gamble lone / team dissent unsettled / settled | ' + s('t2ld', '0/0') + (RUN.t2ldHold ? ' (' + RUN.t2ldHold + ' due lone dissent(s), the dissenter excused, not convicted: Q443 hold)' : '') + (RUN.t2early ? ' (' + RUN.t2early + ' settled without the one who dropped early on the opening host\'s side: O1310)' : '') + ((RUN.t2earlyExcused || RUN.t2earlyCapped) ? ' (O1310 at the settle: ' + (RUN.t2earlyExcused | 0) + ' excused, ' + (RUN.t2earlyCapped | 0) + ' past the cap, convicted)' : '') + ' |',
       '| team-gamble accusation strikes / judged as leaver | ' + s('t2ac', '0/0') + ' |',
       '| board writes rating/points/xp | ' + s('writes', '0/0 0/0 0/0') + ' |',
       '| endless settles / cp+board writes | ' + s('endless', 0) + ' (+' + s('endlessComp', 0) + ' team comp, +' + s('solo', 0) + ' solo) / ' + s('writesEndless', '0/0 0/0') + ' |',
@@ -7325,6 +7328,9 @@ function applyTeam2LoneDissent(gr, signals, processed, now, vecOf, ev) {
     const prevEx = (prev && Array.isArray(prev.ex)) ? prev.ex.map(String) : [];
     const prevLt = (prev && Array.isArray(prev.lt)) ? prev.lt.map(String) : [];
     const stillHere = () => g.some(r => prevP.indexOf(pid(String(r.steamID))) >= 0);
+    // O1310: the one who dropped out early (t2lv[m].er) is excused by the settle's plan under the shared cap (eacExcusePlan 'alone'), not here
+    let erNow = (prev && Array.isArray(prev.er)) ? prev.er.map(String) : [];
+    const erPart = (xs) => Object.assign({ t2ex: xs.filter((h) => erNow.indexOf(h) < 0) }, erNow.length ? { t2er: erNow.slice() } : {});
     let td = team2Dissent(g, vecOf);
     if (!prev && td && team2AccusedKey(g, signals, m, ownOf ? ownOf(m) : undefined)) td = null;   // Q63: the Q43 accusation pass owns it (Q286: same own evidence)
     if (!prev && td && td.ds.some((d) => rejoinEarlyOnly(d.recs, td.rest))) {   // Q435: his finished record may be on its way
@@ -7365,9 +7371,9 @@ function applyTeam2LoneDissent(gr, signals, processed, now, vecOf, ev) {
       // a settled-verdict match whose dissenting records have all gone: the excused stay excused (Q56)
       if (prev && prev.v === 'settle' && !stillHere() && c.t2ex == null && (late || gr.consistentMatches.indexOf(c) >= 0)) {
         setAside();
-        if (!late) return Object.assign({}, c, { t2ex: prevEx });
+        if (!late) return Object.assign({}, c, erPart(prevEx));
         if (gr.groups) gr.groups[m] = g;
-        return { m, g, void: false, t2ex: prevEx.concat(late.ids) };
+        return Object.assign({ m, g, void: false }, erPart(prevEx.concat(late.ids)));
       }
       return null;
     }
@@ -7389,7 +7395,7 @@ function applyTeam2LoneDissent(gr, signals, processed, now, vecOf, ev) {
         let vd = t2ldVerdict(list, cur, now);
         // O1310: he only lost his connection -- the match settles without him, whatever his earlier strikes say. The strike is kept, marked er:
         //   it counts towards settling a later match of his as any strike does, but never towards convicting him there
-        if (alone) { vd = 'alone'; cur.er = 1; res.early = (res.early | 0) + 1; RUN.t2early = (RUN.t2early | 0) + 1; }
+        if (alone) { vd = 'alone'; cur.er = 1; erNow = [h]; res.early = (res.early | 0) + 1; RUN.t2early = (RUN.t2early | 0) + 1; }
         else if (vd === 'settle' && list.some((e) => e && e.er) && t2ldVerdict(list.filter((e) => e && !e.er), cur, now) !== 'settle') { vd = 'held'; cur.hd = 1; }
         if (vd === 'settle' && td.lone && T2LD.HOLD_LONE) { vd = 'held'; cur.hd = 1; res.ldHold = (res.ldHold | 0) + 1; RUN.t2ldHold = (RUN.t2ldHold | 0) + 1; }   // Q443: due, excused (not convicted) while the hold is on
         if (!list.some(e => e && e.m === m)) list.push(cur);
@@ -7408,7 +7414,7 @@ function applyTeam2LoneDissent(gr, signals, processed, now, vecOf, ev) {
       if (fresh.length) {
         const all = prevP.concat(fresh.map(d => pid(d.sid)));
         if (v !== 'settle') ex = [];
-        signals.t2lv[m] = Object.assign((all.length === 1) ? { p: all[0], t: prev ? prev.t : now, v } : { p: all, t: prev ? prev.t : now, v, ex }, (all.length === 1 && ex.length) ? { ex } : {}, prevLt.length ? { lt: prevLt } : {});   // Q443: a held lone dissenter keeps his excuse (ex) on later runs
+        signals.t2lv[m] = Object.assign((all.length === 1) ? { p: all[0], t: prev ? prev.t : now, v } : { p: all, t: prev ? prev.t : now, v, ex }, (all.length === 1 && ex.length) ? { ex } : {}, prevLt.length ? { lt: prevLt } : {}, erNow.length ? { er: erNow.slice() } : {});   // Q443: a held lone dissenter keeps his excuse (ex) on later runs
         if (!td.lone || prev) console.log('  team2 team dissent ' + m + ': ' + all.length + ' dissenters -> match verdict ' + v + (v === 'settle' && ex.length ? ' (excused ' + ex.length + ')' : ''));
       }
       // Q57: the opposing seats struck just now charge the host who wrote the agreeing side (one entry per match)
@@ -7439,7 +7445,7 @@ function applyTeam2LoneDissent(gr, signals, processed, now, vecOf, ev) {
       }
       setAside();
       res.settle++;
-      return { m, g: td.rest, void: false, t2ld: td.ds[0].sid, t2ex: late ? ex.concat(late.ids) : ex };
+      return Object.assign({ m, g: td.rest, void: false, t2ld: td.ds[0].sid }, erPart(late ? ex.concat(late.ids) : ex));
     }
     // free: the dissenters alone, once per match (a dissenter first seen after the flag was set: directly)
     if (!signals.flagged[m]) { if (recordFlag(signals, [].concat(...td.ds.map(d => d.recs)), m, now)) res.dirty = true; }
@@ -20372,6 +20378,7 @@ async function main() {
       console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' record gone but seen agreeing earlier -- finished, not a leaver');
       return false;
     });
+    if (Array.isArray(c.t2er)) for (const x of leavers0) if (c.t2er.indexOf(pid(String(x.steamID))) >= 0) x.er = 1;   // O1310: the plan's 'alone' (eacExcusePlan)
     // Q56 team-gamble dissent settle: dissenters not yet due are EXCUSED (pids) -- they stay in leavers0 (absent seats:
     //   teammate shield, repeat-group memory) but get no conviction and no placement seed, like a confessed leave
     const t2ex = new Set(Array.isArray(c.t2ex) ? c.t2ex.map(String) : []);
@@ -21114,7 +21121,8 @@ async function main() {
         const hx = pid(String(x.steamID));
         noteEacExcuse(leavers, hx, nowMs);
         const edRun = edX.by === 'block' ? 'eacExcused' : (edX.by === 'early' ? 'earlyExcused' : (edX.by === 'migrate' ? 'migExcused' : 'eacExcusedNote'));   // Q471: + migrate
-        RUN[edRun] = (RUN[edRun] | 0) + 1;
+        const edRun2 = edX.by === 'alone' ? 't2earlyExcused' : edRun;   // O1310
+        RUN[edRun2] = (RUN[edRun2] | 0) + 1;
         for (const sid of edX.who) { const sg = sigPlayer(signals, pid(sid), nowMs); sg.ew = (sg.ew | 0) + 1; }   // who vouched (record only)
         if (edX.who.length) sigDirty = true;
         if (edX.by === 'early') {
@@ -21125,7 +21133,9 @@ async function main() {
           console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' settled alone after ' + c.early.levels + ' of the ' + c.early.fLevels
             + ' level(s) the others finished (his record set aside) -- excused, no conviction (Q414; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP
             + ' in the window)' + (owed ? ', the ' + CONSOLATION_XP + ' consolation owed to the next run' : ''));
-        } else if (edX.by === 'migrate') console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' sent to the menu by a host migration he could not join'
+        } else if (edX.by === 'alone') console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' dropped out early on the opening host\'s side and never came back'
+          + ' -- excused, no conviction (O1310; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP + ' in the window)');
+        else if (edX.by === 'migrate') console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' sent to the menu by a host migration he could not join'
           + ' (his own migrate-disband exit note; the opening host left the match too) -- excused, no conviction (Q471; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP + ' in the window)');
         else console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' removed by the anti-cheat ('
           + (edX.by === 'block' ? 'named by ' + edX.who.length + ' of ' + writerSids.length + ' writers' : 'his own exit note')
@@ -21153,6 +21163,9 @@ async function main() {
         RUN.earlyExcuseCapped = (RUN.earlyExcuseCapped | 0) + 1;
         console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' settled alone after ' + c.early.levels + ' level(s) (his record set aside) but past '
           + EAC_EXCUSE.CAP + ' excuses in the window -- convicted as a leave (Q414)');
+      } else if (edCap && edCap.by === 'alone') {   // O1310: past the shared cap -- convicted below as any leave (the others settle as they would)
+        RUN.t2earlyCapped = (RUN.t2earlyCapped | 0) + 1;
+        console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' dropped out early on the opening host\'s side but past ' + EAC_EXCUSE.CAP + ' excuses in the window -- convicted as a leave (O1310)');
       } else if (edCap && edCap.by === 'migrate') {   // Q471: past the shared cap -- convicted below as any leave
         RUN.migExcuseCapped = (RUN.migExcuseCapped | 0) + 1;
         console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' sent to the menu by a host migration he could not join (his own exit note) but past '
