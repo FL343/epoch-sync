@@ -4844,8 +4844,8 @@ function rejoinEarlyOnly(recs, rest) {
 // O1310 (2026-12-20): a team-code match (2V2 / 3V3) one player dropped out of around the team gamble, who never came back. His client
 //   wrote the early refusal at the drop (rejoinEarlyOnly), so the key read as a lone dissent (Q51): a first strike left the whole match
 //   unsettled, four or five others had played six levels for nothing (73 keys in three weeks). The refusal is there because the
-//   host rules the gamble: a host who cuts an OPPONENT can have his stake read as forfeited and win the round by it. It says nothing
-//   against the result when the one who dropped sat on the opening host's own side -- a forfeit there only hurts the host's team.
+//   host rules the gamble: a host who cuts an OPPONENT can have his stake read as forfeited and win the round by it. Only on the
+//   opening host's own side, in a match that stayed a team match, is it read as a lost connection and nothing more.
 // -> { sid, seat, rest } (real id, his roster seat, the agreeing records), else null. All of it must hold:
 //   - the lone dissent shape (team2LoneDissent: 3+ accounts, the others' records one vector, one winner, sane, not void);
 //   - his every record is the early refusal (rejoinEarlyOnly: fewer levels than all the others, no seat named);
@@ -4854,12 +4854,14 @@ function rejoinEarlyOnly(recs, rest) {
 //     record has not come, keeps the old rule. A couch guest's seat has no account: he goes with the one who brought him;
 //   - the opening host (seat 0 of that roster) is one of them and sits there by his own record; his own early record set aside in
 //     this group (t2Aside: he dropped and came back, somebody else ruled for a while) = not this shape;
-//   - at least one of the agreeing accounts sits on the other side: no side writes both halves of this alone.
+//   - at least one of the agreeing accounts sits on the other side: no side writes both halves of this alone;
+//   - the match did not turn into a brawl (teamDropOf, O1094): such a match keeps the old rule.
 // Shared with seedcap.js (pendingOfGroup), as rejoinAsideVerdict: what settles here is what is audited there.
 function earlyRefusalAlone(g, p, vecOf) {
   const ro = seatGateRoster(p);
   if (!ro || !g || !g.length || !isSubScoreMt(g[0].d[2] | 0)) return null;
   if ((g.t2Aside || []).some((a) => (a.seat | 0) === 0)) return null;
+  if (teamDropOf(g)) return null;
   const vec = vecOf || ((r) => { const pc = r.d[8] | 0; return (pc < 1 || pc > 8 || r.d.length < 10 + pc) ? 'BAD' : r.d.slice(10, 10 + pc).join(','); });
   const ld = team2LoneDissent(g, vec);
   if (!ld || ld.opp || !ld.host || ld.host === ld.sid || !rejoinEarlyOnly(ld.recs, ld.rest)) return null;
