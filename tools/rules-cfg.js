@@ -27,7 +27,7 @@
 //   --file=PATH  another file than rules-cfg.json beside validate.js (tests)
 // Exit: 0 done · 1 not usable / a bad number · 2 usage
 // ============================================================
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), os = require('os');
 const PP = require(path.join(__dirname, '..', 'points-plan.js'));
 
 const ARGS = { 'solo-loss': 'COUCH_SOLO_LOSS', 'pair-win': 'COUCH_PAIR_WIN', 'duo-mult': 'COUCH_DUO_MULT', 'lp-mult': 'COUCH_LP_MULT', 'sprint': 'SPRINT_X', 'rush': 'RUSH_X', 'gap-from': 'GAP_FROM', 'gap-to': 'GAP_TO', 'gap-both': 'GAP_BOTH', 'gap-catch': 'GAP_CATCH', 'gap-even': 'GAP_EVEN', 'elp-catch': 'ELP_CATCH', 'elp-catch-top': 'ELP_CATCH_TOP', 'endless-xp': 'ENDLESS_XP_X' };
@@ -87,4 +87,11 @@ function main(argv) {
   return 0;
 }
 if (require.main === module) process.exit(main(process.argv.slice(2)));
-module.exports = { read, render, next, main, ARGS, LOG_CAP };
+// the same reading of the file as one commit held it (text: `git show <commit>:NAME`; null = the commit has none): a replay of the past
+const NAME = 'rules-cfg.json';
+function readText(text) {
+  if (text == null) return { cfg: defaults(), log: [] };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rules-cfg-at-')), f = path.join(dir, NAME);
+  try { fs.writeFileSync(f, text); return read(f); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+module.exports = { read, readText, NAME, render, next, main, ARGS, LOG_CAP };
