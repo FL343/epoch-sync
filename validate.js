@@ -758,6 +758,26 @@ const EAC_EXCUSE = {
   WINDOW_MS: Math.max(0, Number(process.env.EAC_EXCUSE_WINDOW_MS || 7 * 86400000)),
   FINE: Math.max(0, Number(process.env.EAC_EXCUSE_FINE || 0) | 0),
 };
+// O1310: the one who dropped out early on the opening host's side (earlyRefusalAlone) has an allowance of its own (the user 2026-12-20:
+//   2 per 7 days, not the O886 / Q414 / Q471 list; leavers[pid].ea, epoch seconds, written at the settle only). ENFORCE (T2_EARLY_CAP
+//   '1') convicts past it as any leave; anything else (as shipped: '0' until the client's disconnect screen says so) counts and excuses.
+const T2_EARLY_EXCUSE = {
+  CAP: Math.max(0, Number(process.env.T2_EARLY_CAP_N == null || process.env.T2_EARLY_CAP_N === '' ? 2 : process.env.T2_EARLY_CAP_N) | 0),
+  WINDOW_MS: Math.max(0, Number(process.env.T2_EARLY_CAP_WINDOW_MS || 7 * 86400000)),
+  ENFORCE: process.env.T2_EARLY_CAP === '1',
+};
+function t2EarlyUsed(leavers, p, now) {
+  const e = leavers && leavers[p];
+  if (!e || !Array.isArray(e.ea)) return 0;
+  const from = Math.floor((now - T2_EARLY_EXCUSE.WINDOW_MS) / 1000);
+  return e.ea.filter((t) => Number(t) > from).length;
+}
+function noteT2Early(leavers, p, now) {
+  const e = leavers[p] = leavers[p] || { leaves: 0, lastMatch: '' };
+  const from = Math.floor((now - T2_EARLY_EXCUSE.WINDOW_MS) / 1000);
+  e.ea = (Array.isArray(e.ea) ? e.ea.filter((t) => Number(t) > from) : []).concat([Math.floor(now / 1000)]);
+  return e;
+}
 // the seats a record names as removed by the anti-cheat (its own seat never; 0 = none, also: an endless record, a version
 //   this job does not read, a block cut short): the settle-tail walk of gambleTagOf / liftOrphanBlockOf
 function eacDropMaskOf(r) {
@@ -989,7 +1009,8 @@ function migHostLeft(leavers0, x) {
 //   note (pend.nm) is excused by 'migrate' under the same cap where migHostLeft holds, else listed in stayed (read as
 //   before: convicted, logged and counted at the conviction loop).
 //   O1310: a seat marked er (the one who dropped out early on the opening host's side, earlyRefusalAlone; the settle marks it from the
-//   verdict's t2er) is excused by 'alone' under the same cap (the user's call 2026-12-20: 2 per 7 days, past it a leave as any).
+//   verdict's t2er) is excused by 'alone' under its own allowance (T2_EARLY_EXCUSE): over = past it while the switch is off (excused,
+//   counted); past it with the switch on = capped.
 // Q414: is this absent seat the early writer the group set aside (same account, same seat)?
 function earlySeatOf(early, x) { return !!early && !!x && (x.seat | 0) === (early.seat | 0) && pid(String(x.steamID)) === pid(String(early.sid)); }
 function eacExcusePlan(g, leavers0, pend, leavers, now, skip, early) {
@@ -1003,6 +1024,11 @@ function eacExcusePlan(g, leavers0, pend, leavers, now, skip, early) {
     const who = named[x.seat | 0];
     let by = who ? 'block' : (nd.indexOf(h) >= 0 ? 'note' : (earlySeatOf(early, x) ? 'early' : ''));
     if (!by && x.er) by = 'alone';   // O1310: x.er, set by the settle
+    if (by === 'alone') {   // O1310: its own allowance, never the list below
+      const over = t2EarlyUsed(leavers, h, now) >= T2_EARLY_EXCUSE.CAP;
+      if (over && T2_EARLY_EXCUSE.ENFORCE) capped.push({ h, seat: x.seat | 0, by }); else ex.set(h, { by, seat: x.seat | 0, who: [], over });
+      continue;
+    }
     if (!by && nm.indexOf(h) >= 0) {   // Q471: read only where the opening host left the match too
       if (migHostLeft(leavers0, x)) by = 'migrate';
       else { stayed.push({ h, seat: x.seat | 0 }); continue; }
@@ -5708,7 +5734,7 @@ function writeRunSummary() {
       '| Gold Rush Cup (O1242) record read-back check (every 6 h, 45 min after a write; only ever completing a row): rows rewritten from the memory / revoked rows deleted / rows left alone, warned (- = not due this run) | ' + s('cupHallCheck', '-') + ' |',
       '| Gold Rush Cup (O1242) record rows left alone until a check finds them fine (a title the memory does not know, or unreadable -- README: how to clear one) / record writes and deletes held this run (record board not read in full) | ' + s('cupHallFrozen', 0) + ' / ' + s('cupHallHeld', 0) + ' |',
       '| fully banned accounts on the ban board (left off the cup podium / tier cuts / composite ladders, Q338) / their composite rows deleted | ' + s('bans', '-') + ' / ' + s('ovBanD', 0) + ' |',
-      '| team-gamble lone / team dissent unsettled / settled | ' + s('t2ld', '0/0') + (RUN.t2ldHold ? ' (' + RUN.t2ldHold + ' due lone dissent(s), the dissenter excused, not convicted: Q443 hold)' : '') + (RUN.t2early ? ' (' + RUN.t2early + ' settled without the one who dropped early on the opening host\'s side: O1310)' : '') + ((RUN.t2earlyExcused || RUN.t2earlyCapped) ? ' (O1310 at the settle: ' + (RUN.t2earlyExcused | 0) + ' excused, ' + (RUN.t2earlyCapped | 0) + ' past the cap, convicted)' : '') + ' |',
+      '| team-gamble lone / team dissent unsettled / settled | ' + s('t2ld', '0/0') + (RUN.t2ldHold ? ' (' + RUN.t2ldHold + ' due lone dissent(s), the dissenter excused, not convicted: Q443 hold)' : '') + (RUN.t2early ? ' (' + RUN.t2early + ' settled without the one who dropped early on the opening host\'s side: O1310)' : '') + ((RUN.t2earlyExcused || RUN.t2earlyOver || RUN.t2earlyCapped) ? ' (O1310 at the settle: ' + (RUN.t2earlyExcused | 0) + ' excused, ' + (RUN.t2earlyOver | 0) + ' past the cap but excused (it is off), ' + (RUN.t2earlyCapped | 0) + ' past the cap, convicted)' : '') + ' |',
       '| team-gamble accusation strikes / judged as leaver | ' + s('t2ac', '0/0') + ' |',
       '| board writes rating/points/xp | ' + s('writes', '0/0 0/0 0/0') + ' |',
       '| endless settles / cp+board writes | ' + s('endless', 0) + ' (+' + s('endlessComp', 0) + ' team comp, +' + s('solo', 0) + ' solo) / ' + s('writesEndless', '0/0 0/0') + ' |',
@@ -21118,13 +21144,21 @@ async function main() {
         console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' already confessed -- consensus conviction skipped');
         continue;
       }
+      const edE = edPlan.ex.get(pid(String(x.steamID)));
+      if (edE && edE.by === 'alone') {   // O1310: its own allowance (T2_EARLY_EXCUSE), spent here; nothing else of his moves
+        const hx = pid(String(x.steamID));
+        noteT2Early(leavers, hx, nowMs);
+        RUN[edE.over ? 't2earlyOver' : 't2earlyExcused'] = (RUN[edE.over ? 't2earlyOver' : 't2earlyExcused'] | 0) + 1;
+        console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' dropped out early on the opening host\'s side and never came back -- excused, no conviction (O1310; '
+          + t2EarlyUsed(leavers, hx, nowMs) + ' of ' + T2_EARLY_EXCUSE.CAP + ' in the window' + (edE.over ? ', past it: counted only, the cap is off' : '') + ')');
+        continue;
+      }
       const edX = edPlan.ex.get(pid(String(x.steamID)));
       if (edX) {   // O886: removed by the anti-cheat -- excused (EAC_EXCUSE): the cap is spent here, nothing else of his moves
         const hx = pid(String(x.steamID));
         noteEacExcuse(leavers, hx, nowMs);
         const edRun = edX.by === 'block' ? 'eacExcused' : (edX.by === 'early' ? 'earlyExcused' : (edX.by === 'migrate' ? 'migExcused' : 'eacExcusedNote'));   // Q471: + migrate
-        const edRun2 = edX.by === 'alone' ? 't2earlyExcused' : edRun;   // O1310
-        RUN[edRun2] = (RUN[edRun2] | 0) + 1;
+        RUN[edRun] = (RUN[edRun] | 0) + 1;
         for (const sid of edX.who) { const sg = sigPlayer(signals, pid(sid), nowMs); sg.ew = (sg.ew | 0) + 1; }   // who vouched (record only)
         if (edX.who.length) sigDirty = true;
         if (edX.by === 'early') {
@@ -21135,9 +21169,7 @@ async function main() {
           console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' settled alone after ' + c.early.levels + ' of the ' + c.early.fLevels
             + ' level(s) the others finished (his record set aside) -- excused, no conviction (Q414; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP
             + ' in the window)' + (owed ? ', the ' + CONSOLATION_XP + ' consolation owed to the next run' : ''));
-        } else if (edX.by === 'alone') console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' dropped out early on the opening host\'s side and never came back'
-          + ' -- excused, no conviction (O1310; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP + ' in the window)');
-        else if (edX.by === 'migrate') console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' sent to the menu by a host migration he could not join'
+        } else if (edX.by === 'migrate') console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' sent to the menu by a host migration he could not join'
           + ' (his own migrate-disband exit note; the opening host left the match too) -- excused, no conviction (Q471; ' + eacExcuseUsed(leavers, hx, nowMs) + ' of ' + EAC_EXCUSE.CAP + ' in the window)');
         else console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' removed by the anti-cheat ('
           + (edX.by === 'block' ? 'named by ' + edX.who.length + ' of ' + writerSids.length + ' writers' : 'his own exit note')
@@ -21167,7 +21199,7 @@ async function main() {
           + EAC_EXCUSE.CAP + ' excuses in the window -- convicted as a leave (Q414)');
       } else if (edCap && edCap.by === 'alone') {   // O1310: past the shared cap -- convicted below as any leave (the others settle as they would)
         RUN.t2earlyCapped = (RUN.t2earlyCapped | 0) + 1;
-        console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' dropped out early on the opening host\'s side but past ' + EAC_EXCUSE.CAP + ' excuses in the window -- convicted as a leave (O1310)');
+        console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' dropped out early on the opening host\'s side but past ' + T2_EARLY_EXCUSE.CAP + ' excuses in the window -- convicted as a leave (O1310)');
       } else if (edCap && edCap.by === 'migrate') {   // Q471: past the shared cap -- convicted below as any leave
         RUN.migExcuseCapped = (RUN.migExcuseCapped | 0) + 1;
         console.log('  leaver ' + c.m + ': seat ' + x.seat + ' = ' + plog(x.steamID) + ' sent to the menu by a host migration he could not join (his own exit note) but past '
@@ -22025,7 +22057,7 @@ module.exports = { elpTabAt8, elpCatchOffAt, pulseCfgOf, ED_MAGIC, ED_VER, ED_LE
   ENDLESS_LB_SOLO, SAVE_BOX_LB_CASUAL, CASUAL_LIVES,   // client knife 3.7a (O218 casual solo lane)
   soloClockBack,   // cloud audit Q242 a verified solo segment whose guard clock went back (counted, never a reason to reject)
   T2LD, team2LoneDissent, t2ldVerdict, applyTeam2LoneDissent,   // cloud audit Q51 team-gamble lone dissent
-  T2_EARLY, earlyRefusalAlone,   // O1310 (seedcap.js pendingOfGroup reads them too)
+  T2_EARLY, earlyRefusalAlone, T2_EARLY_EXCUSE, t2EarlyUsed, noteT2Early,   // O1310 (seedcap.js pendingOfGroup reads the first two)
   team2TeamDissent, team2Dissent, team2HostTeam, team2AccusedKey, team2LateRefusers,   // cloud audit Q56 team-gamble team dissent (+ Q63)
   T2BY_TAG, T2AC, team2Accusations, t2acVerdict, applyTeam2Accusations, t2OwnEvidence,   // cloud audit Q43 team-gamble accusations (+ Q285 / Q286)
   ENDLESS_LB_CLASSIC_SOLO, SAVE_BOX_LB_CLASSIC, CLASSIC, classicGoalAt, classicGoalFor, packClassicScore,   // client knife 3.9b N2 (O216 classic lane)
