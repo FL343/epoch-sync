@@ -191,6 +191,9 @@ jobs:
           #   host's own side, every other account agreeing, settles without him; '0' / unset = the whole match stays unsettled, as before.
           #   seedcap.yml carries the same line for the audit of those matches
           T2_EARLY_SETTLE: '1'
+          #   ... the one who dropped: excused 2 times in 7 days (an allowance of its own); T2_EARLY_CAP '1' = past it a leave as any, '0' = past it
+          #   counted and still excused (as shipped, until the client says so on its disconnect screen; turning it on needs the user's nod)
+          T2_EARLY_CAP: '0'
           # client knife 5c (O606): couch competitive segments (two local seats, one account, guard-signed) settle into the duo
           #   competitive family -- merge = the duo ladder + composite + duo rating (default); split = later couch runs go to the
           #   couch ladder only (forward-only: couch rows already on the duo ladder stay). One line to flip, no client build.

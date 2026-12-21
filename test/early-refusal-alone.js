@@ -203,23 +203,31 @@ try {
     T('[6] applyAudit keeps the mark', /if \(x\.al\) st\.audited\[x\.m\]\.al = 1;/.test(fs.readFileSync(path.join(H.ROOT, 'seedcap.js'), 'utf8')));
   }
   // ---- [8] the cap ----
+  // (the user 2026-12-20: 2 per 7 days, an allowance of its own; behind T2_EARLY_CAP, '0' as shipped = past it counted and still excused)
   {
-    const DAYS = (n) => Math.floor((Date.now() - n * DAY) / 1000), led = (m) => (((last(m).state.LEAVERS_FILE || {})[v.pid(P[X])]) || {}).ed || [];
-    const seedEd = (ts) => ({ LEAVERS_FILE: { [v.pid(P[X])]: { leaves: 0, lastMatch: '', ed: ts } } });
-    const one = play(9, 0x73C0, { seed: seedEd([DAYS(2)]) }), past = play(9, 0x73C1, { seed: seedEd([DAYS(1), DAYS(3)]) }), pastNone = play(9, 0x73C1, { seed: seedEd([DAYS(1), DAYS(3)]), none: true });
-    const old = play(9, 0x73C2, { seed: seedEd([DAYS(8), DAYS(9)]) }), first = PAID[9];
-    T('[8] the first one: excused, one excuse spent', first.ok && leaves(first, P[X]) === 0 && led(first).length === 1 && first.runs.some((r) => r.out.indexOf('excused, no conviction (O1310; 1 of 2') >= 0), J(led(first)));
-    T('[8] one in the window already: excused, the second spent', one.ok && leaves(one, P[X]) === 0 && led(one).length === 2 && posts(one, 7, P[X]).length === 0, J(led(one)));
-    T('[8] two in the window: the match settles for the five as when he wrote nothing, and he is a leave (his points as there)', past.ok && leaves(past, P[X]) === 1 && pay(past, X) === pay(pastNone, X)
-      && J(posts(past, 7, P[X])) === J(posts(pastNone, 7, P[X])) && posts(past, 7, P[X]).length === 1 && past.runs.some((r) => /past 2 excuses in the window -- convicted as a leave \(O1310\)/.test(r.out)) && led(past).length === 2, J([pay(past, X), pay(pastNone, X), posts(past, 7, P[X]), posts(pastNone, 7, P[X])]));
+    const DAYS = (n) => Math.floor((Date.now() - n * DAY) / 1000), ON = { T2_EARLY_CAP: '1' };
+    const lea = (m) => (((last(m).state.LEAVERS_FILE || {})[v.pid(P[X])]) || {}).ea || [], led = (m) => (((last(m).state.LEAVERS_FILE || {})[v.pid(P[X])]) || {}).ed || [];
+    const seed = (o) => ({ LEAVERS_FILE: { [v.pid(P[X])]: Object.assign({ leaves: 0, lastMatch: '' }, o) } });
+    const first = PAID[9];
+    const one = play(9, 0x73C0, { seed: seed({ ea: [DAYS(2)] }), env: ON });
+    const past = play(9, 0x73C1, { seed: seed({ ea: [DAYS(1), DAYS(3)] }), env: ON }), pastNone = play(9, 0x73C1, { seed: seed({ ea: [DAYS(1), DAYS(3)] }), none: true, env: ON });
+    const pastOff = play(9, 0x73C3, { seed: seed({ ea: [DAYS(1), DAYS(3)] }) });
+    const old = play(9, 0x73C2, { seed: seed({ ea: [DAYS(8), DAYS(9)] }), env: ON });
+    const shared = play(9, 0x73C4, { seed: seed({ ed: [DAYS(1), DAYS(3)] }), env: ON });
+    T('[8] the first one (the switch as shipped): excused, one of his own allowance spent, the shared list untouched', first.ok && leaves(first, P[X]) === 0 && lea(first).length === 1 && led(first).length === 0
+      && first.runs.some((r) => r.out.indexOf('excused, no conviction (O1310; 1 of 2 in the window)') >= 0), J([lea(first), led(first)]));
+    T('[8] the switch on, one in the window already: excused, the second spent', one.ok && leaves(one, P[X]) === 0 && lea(one).length === 2 && posts(one, 7, P[X]).length === 0, J(lea(one)));
+    T('[8] the switch on, two in the window: the match settles for everybody as when he wrote nothing (every value), and he is a leave', past.ok && leaves(past, P[X]) === 1 && pay(past, X) === pay(pastNone, X)
+      && J(posts(past, 7, P[X])) === J(posts(pastNone, 7, P[X])) && posts(past, 7, P[X]).length === 1 && past.runs.some((r) => /past 2 excuses in the window -- convicted as a leave \(O1310\)/.test(r.out)) && lea(past).length === 2, J([pay(past, X), pay(pastNone, X), posts(past, 7, P[X]), posts(pastNone, 7, P[X])]));
     T('[8] ... his verdict, strike and flag as the excused one\'s (the verdict is the match\'s, the cap is the settle\'s)', verdict(past).v === 'settle' && strikes(past, P[X])[0].er === 1);
-    T('[8] two older than seven days: excused', old.ok && leaves(old, P[X]) === 0 && led(old).length === 1, J(led(old)));
-    {   // one list per account: what O886 / Q414 / Q471 read (eacExcusePlan over leavers.ed) counts the excuse given here, and theirs stop this one
+    T('[8] the switch as shipped, two in the window: still excused, counted (a third on his list), logged as past it', pastOff.ok && leaves(pastOff, P[X]) === 0 && lea(pastOff).length === 3 && posts(pastOff, 7, P[X]).length === 0
+      && pastOff.runs.some((r) => r.out.indexOf('3 of 2 in the window, past it: counted only, the cap is off') >= 0), J([lea(pastOff), leaves(pastOff, P[X])]));
+    T('[8] the switch on, two older than seven days: excused', old.ok && leaves(old, P[X]) === 0 && lea(old).length === 1, J(lea(old)));
+    T('[8] its own allowance: two anti-cheat / early-host / migration excuses in the window do not stop it (switch on), and it takes none of theirs', shared.ok && leaves(shared, P[X]) === 0 && lea(shared).length === 1 && led(shared).length === 2, J([lea(shared), led(shared)]));
+    {   // and the other way: an excuse given here leaves the O886 / Q414 / Q471 list as it was
       const lv = last(first).state.LEAVERS_FILE || {}, h = v.pid(P[X]), now = Date.now();
-      const plan = v.eacExcusePlan([], [{ steamID: P[X], seat: X }], { nd: [h] }, lv, now, () => false, null), lv2 = JSON.parse(J(lv)); v.noteEacExcuse(lv2, h, now);
-      const plan2 = v.eacExcusePlan([], [{ steamID: P[X], seat: X }], { nd: [h] }, lv2, now, () => false, null);
-      T('[8] the cap is shared: after this one, an anti-cheat note of his is the second of two (excused); one more spent and it is past the cap',
-        v.eacExcuseUsed(lv, h, now) === 1 && plan.ex.has(h) && !plan2.ex.has(h) && plan2.capped.some((y) => y.h === h && y.by === 'note'), J([v.eacExcuseUsed(lv, h, now), [...plan.ex.keys()], plan2.capped]));
+      const plan = v.eacExcusePlan([], [{ steamID: P[X], seat: X }], { nd: [h] }, lv, now, () => false, null);
+      T('[8] its own allowance: after this one, an anti-cheat note of his is the first of that list', v.eacExcuseUsed(lv, h, now) === 0 && v.t2EarlyUsed(lv, h, now) === 1 && plan.ex.has(h) && plan.ex.get(h).by === 'note', J([v.eacExcuseUsed(lv, h, now), v.t2EarlyUsed(lv, h, now)]));
     }
   }
   // ---- [7] wiring ----
@@ -227,6 +235,9 @@ try {
     const y = (f) => fs.readFileSync(path.join(H.ROOT, '.github/workflows', f), 'utf8'), n = (s) => (s.match(/^ {10}T2_EARLY_SETTLE: '1'/gm) || []).length;
     const sy = y('seedcap.yml'), step = sy.slice(sy.lastIndexOf('- name:', sy.indexOf('SEEDCAP_CHANNEL: ea')), sy.indexOf('run: node seedcap.js', sy.indexOf('SEEDCAP_CHANNEL: ea')));
     T('[7] validate.yml and the main channel\'s audit step carry the same line; the other channels none', n(y('validate.yml')) === 1 && n(sy) === 1 && n(step) === 1 && n(y('demo.yml')) === 0 && n(y('playtest.yml')) === 0);
+    const cap = (s) => (s.match(/^ {10}T2_EARLY_CAP: '0'$/gm) || []).length, capAny = (s) => (s.match(/T2_EARLY_CAP\b/g) || []).length;
+    T('[7] the cap ships off: T2_EARLY_CAP \'0\' in validate.yml\'s run step, named nowhere else among the workflows', cap(y('validate.yml')) === 1 && capAny(y('validate.yml')) >= 1
+      && ['seedcap.yml', 'demo.yml', 'playtest.yml'].every((f) => capAny(y(f)) === 0) && v.T2_EARLY_EXCUSE.ENFORCE === false);
   }
   // ---- [M] mutants ----
   {
@@ -248,11 +259,18 @@ try {
     if (ms) T('[M] the mark on the strike not read -> [5] convicts him', leaves(play(9, 0x73B0, { seat: 3, seed: prior(9, P[3], 1, { er: 1 }), env: { T2LD_HOLD_LONE: '0' }, script: ms }), P[3]) === 1);
     const ex = mutant("if (Array.isArray(c.t2er)) for (const x of leavers0) if (c.t2er.indexOf(pid(String(x.steamID))) >= 0) x.er = 1;", '', 'his seat not marked for the plan');
     if (ex) T('[M] his seat not marked for the plan -> [2] he is a leaver', leaves(play(9, 0x73B1, { script: ex }), P[X]) === 1);
-    const cap = mutant("    if (!by && x.er) by = 'alone';   // O1310: x.er, set by the settle\n", "    if (!by && x.er) by = 'alone';   // (the cap below not read for it)\n", 'the cap not read');
-    if (cap) { const mv = fs.readFileSync(cap, 'utf8'); fs.writeFileSync(cap, mv.replace("    if (eacExcuseUsed(leavers, h, now) >= EAC_EXCUSE.CAP) { capped.push", "    if (by !== 'alone' && eacExcuseUsed(leavers, h, now) >= EAC_EXCUSE.CAP) { capped.push"));
-      T('[M] the cap not read for this kind -> [8] he is excused past it', leaves(play(9, 0x73B2, { seed: { LEAVERS_FILE: { [v.pid(P[X])]: { leaves: 0, lastMatch: '', ed: [Math.floor(Date.now() / 1000) - 3600, Math.floor(Date.now() / 1000) - 7200] } } }, script: cap }), P[X]) === 0); }
+    const twoEa = { LEAVERS_FILE: { [v.pid(P[X])]: { leaves: 0, lastMatch: '', ea: [Math.floor(Date.now() / 1000) - 3600, Math.floor(Date.now() / 1000) - 7200] } } };
+    const twoEd = { LEAVERS_FILE: { [v.pid(P[X])]: { leaves: 0, lastMatch: '', ed: [Math.floor(Date.now() / 1000) - 3600, Math.floor(Date.now() / 1000) - 7200] } } };
+    const capOff = mutant("      if (over && T2_EARLY_EXCUSE.ENFORCE) capped.push(", "      if (over) capped.push(", 'the switch not read');
+    if (capOff) T('[M] the switch not read (always enforced) -> [8] the shipped switch convicts him', leaves(play(9, 0x73B2, { seed: twoEa, script: capOff }), P[X]) === 1);
+    const capNone = mutant("      if (over && T2_EARLY_EXCUSE.ENFORCE) capped.push(", "      if (false) capped.push(", 'the cap not read');
+    if (capNone) T('[M] the cap not read -> [8] the switch on, he is excused past it', leaves(play(9, 0x73B5, { seed: twoEa, env: { T2_EARLY_CAP: '1' }, script: capNone }), P[X]) === 0);
+    const sharedM = mutant("      const over = t2EarlyUsed(leavers, h, now) >= T2_EARLY_EXCUSE.CAP;\n", "      const over = eacExcuseUsed(leavers, h, now) >= T2_EARLY_EXCUSE.CAP;\n", 'the shared list read');
+    if (sharedM) T('[M] the shared list read instead of its own -> [8] two anti-cheat excuses stop it', leaves(play(9, 0x73B6, { seed: twoEd, env: { T2_EARLY_CAP: '1' }, script: sharedM }), P[X]) === 1);
+    const spend = mutant("        noteT2Early(leavers, hx, nowMs);\n", '', 'nothing spent');
+    if (spend) { const m = play(9, 0x73B7, { script: spend }); T('[M] the excuse not spent -> [8] his allowance stays empty', m.ok && ((((last(m).state.LEAVERS_FILE || {})[v.pid(P[X])]) || {}).ea || []).length === 0 && leaves(m, P[X]) === 0); }
     const back = mutant("const erPart = (xs) => Object.assign({ t2ex: xs.filter((h) => erNow.indexOf(h) < 0) }", "const erPart = (xs) => Object.assign({ t2ex: xs }", 'the Q56 excuse kept');
-    if (back) T('[M] the verdict still excuses him itself (the cap skipped) -> [8] he is excused past it', leaves(play(9, 0x73B3, { seed: { LEAVERS_FILE: { [v.pid(P[X])]: { leaves: 0, lastMatch: '', ed: [Math.floor(Date.now() / 1000) - 3600, Math.floor(Date.now() / 1000) - 7200] } } }, script: back }), P[X]) === 0);
+    if (back) T('[M] the verdict still excuses him itself (the cap skipped) -> [8] he is excused past it', leaves(play(9, 0x73B3, { seed: twoEa, env: { T2_EARLY_CAP: '1' }, script: back }), P[X]) === 0);
   }
 } finally { for (const f of mutants) { try { fs.unlinkSync(f); } catch (e) {} } }
 console.log(failN ? ('early-refusal-alone: ' + failN + ' FAIL') : 'early-refusal-alone: all ok');
