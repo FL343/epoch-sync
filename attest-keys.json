@@ -874,11 +874,13 @@
       "pubInfo": {
         "5a9bb164d22a127f6ca47c52438e2bbac1d8df3c6d5a328e0705b7e04b241490": {
           "ch": "ea",
-          "elp": 8
+          "elp": 8,
+          "retiredAt": "2026-12-23T07:47:48.928Z"
         },
         "8d97acb845cdbd38c3a2aac0f2637c68f7c265c985c63bccb25c61b831983bf5": {
           "ch": "ea",
-          "elp": 8
+          "elp": 8,
+          "retiredAt": "2026-12-23T07:47:48.928Z"
         }
       }
     },
@@ -892,11 +894,13 @@
       "pubInfo": {
         "9a6a7ef0ef8aae14389a801d83c2c3984b6b6c496e0b7b639264685514d63b48": {
           "ch": "ea",
-          "elp": 8
+          "elp": 8,
+          "retiredAt": "2026-12-23T07:45:58.818Z"
         },
         "33065b3d595f65a7f396b50172e88eddeeeb6cfa23ec152f8d8be283b566ad01": {
           "ch": "ea",
-          "elp": 8
+          "elp": 8,
+          "retiredAt": "2026-12-23T07:45:58.818Z"
         }
       }
     },
