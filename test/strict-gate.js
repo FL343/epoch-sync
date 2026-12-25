@@ -24,12 +24,19 @@ const FILE_VARS = Array.from(new Set(
   Array.from(fs.readFileSync(VALIDATE, 'utf8').matchAll(/process\.env\.([A-Z0-9_]+_FILE)\b/g), m => m[1])
 ));
 
+// The season clock is pinned to the founder season, as test/lib/settle-stub.js does: in season 1 or later the first strict
+//   check a run reaches is last season's points board (DEEP-seasonturn, cloud audit 2026-12-24), not the report board these
+//   cases are about, so an unpinned clock turned this suite red on the real 12-31 season turn -- and a red suite stops the live
+//   job before it settles anything. FOUNDER is overridden only by a case that sets SEASON_NOW itself ([5]).
+const FOUNDER = '2026-10-01T00:00:00Z';
 function run(extraEnv) {
   const stateEnv = {};
   for (const v of FILE_VARS) stateEnv[v] = path.join(dir, v.toLowerCase() + '.json');
   const env = Object.assign({}, process.env, {
     STEAM_PUBLISHER_KEY: 'k', APPID: '1', LB_PREFIX: 'shard_', RANKED_LB: 'r', LP_LB: 'p', STATE_SALT: 's',
+    SEASON_NOW: FOUNDER,
   }, stateEnv, extraEnv);
+  delete env.SEASON_TABLE;   // the built-in table: season 1 starts 2026-12-31 (a table inherited from the shell would move it)
   const r = spawnSync(process.execPath, ['-r', stub, VALIDATE], { env, encoding: 'utf8', cwd: dir });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
 }
@@ -62,5 +69,15 @@ ok(r.out.indexOf('::error::') < 0, 'default: no error annotation');
 r = run({ STRICT_BOARDS: '1', STUB_BOARDS: JSON.stringify([{ name: 'report_box', id: 9, entries: 0 }, { name: 'trust_tier', id: 10, entries: 0 }]) });
 ok(r.code === 1, 'strict: missing redeem/grant boards exits 1 (got ' + r.code + ')');
 ok(r.out.indexOf('::error::redeem/grant board absent') >= 0, 'strict: redeem gate message emitted');
+
+// 5) strict on, season 1, empty listing: last season's points board is neither listed nor found by name (the stub answers the
+//    find-only lookup with no board) -> that check trips first, before any seed is written (DEEP-seasonturn)
+r = run({ STRICT_BOARDS: '1', STUB_BOARDS: '[]', SEASON_NOW: '2027-01-07T00:00:00Z' });
+ok(r.code === 1, 'strict, season 1: missing previous-season points board exits 1 (got ' + r.code + ')');
+ok(r.out.indexOf('::error::previous-season points board p absent') >= 0, 'strict, season 1: previous-season board message emitted');
+
+// 6) the pin itself: a run that does not set SEASON_NOW still says the founder season clock on its first lines (left to the
+//    shell, the clock would be the real date: season 1 from 2026-12-31)
+ok(run({}).out.indexOf('SEASON_NOW=' + FOUNDER) >= 0, 'season clock pinned to the founder season by default');
 
 console.log('strict-gate: all ' + n + ' assertions passed');

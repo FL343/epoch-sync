@@ -14504,7 +14504,21 @@ async function main() {
   const prevLpLb = (!PT_MODE && seasonId >= 1)
     ? ((lr.json && lr.json.response && lr.json.response.leaderboards) || []).find(x => String(x.name || x.Name) === seasonBoardName(LP_LB, seasonId - 1))
     : null;
-  const prevLpId = prevLpLb ? (prevLpLb.id || prevLpLb.ID) : null;
+  let prevLpId = prevLpLb ? (prevLpLb.id || prevLpLb.ID) : null;
+  // DEEP-seasonturn (cloud audit 2026-12-24): last season's board missing from a listing that answered (the listing wobble
+  //   STRICT_BOARDS guards for this season's boards; resolveSeasonBoard finds this season's by name) read as "no previous-season
+  //   board": every first settle of the season in that run seeded from the rating alone and last season's finish was gone for good
+  //   (grandmaster 8500 -> 1940, not 5940). Look it up by name, never create it (as sanctions.js lookupBoard); not found either:
+  //   STRICT fails the run before anything is seeded (the "do NOT seed blind" rule of seedOne), a local run goes on as before.
+  //   test/season-prev-board-wobble.js
+  if (!PT_MODE && seasonId >= 1 && !prevLpId) {
+    const pn = seasonBoardName(LP_LB, seasonId - 1);
+    const res = await postForm('/ISteamLeaderboards/FindOrCreateLeaderboard/v2/', { key: KEY, appid: APPID, name: pn, createifnotfound: 0, format: 'json' });
+    const lb = (res.json && res.json.result && res.json.result.leaderboard) || (res.json && res.json.leaderboard) || null;
+    prevLpId = (res.ok && lb && (lb.leaderBoardID || lb.leaderboardID || lb.id || lb.ID)) || null;
+    if (prevLpId) console.log('season ' + seasonId + ': ' + pn + ' not in the board listing, found by name');
+    else strictBoard('previous-season points board ' + pn + ' absent (listing and lookup by name)');
+  }
   if (seasonId > 0 && !PT_MODE) console.log('season ' + seasonId + ': points -> ' + lpCur.name + (prevLpId ? (' (soft-reset source ' + seasonBoardName(LP_LB, seasonId - 1) + ')') : ' (no previous-season board)'));
   // O1152 H3 piece B: the first run of a season checks the season before it was said final -- loud on the run's first lines when it
   //   was not (seasonState is loaded at the top of main, with the opening hold)
