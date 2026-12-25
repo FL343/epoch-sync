@@ -34,7 +34,7 @@ function runStepVars(yaml) {
 const RUN_STEP_VARS = runStepVars(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'validate.yml'), 'utf8'));
 const SCRUB_LISTED = ['PT_MODE', 'STRICT_BOARDS', 'APPLY_MMR', 'ALLOW_TEST', 'DEMO_APPID', 'RANKED_LB', 'LP_LB', 'XP_LB', 'STARTS_MATURITY_MS', 'CONFESS_PRUNE_MS', 'SEASON_TABLE', 'RUSH_MIN_GATE',
   'SEEDCAP_ENFORCE', 'SEEDCAP_REJECT', 'GITHUB_STEP_SUMMARY', 'LEDGER_SHARDS', 'PT_SHARD_COUNT', 'ABSENT_GRACE_MS', 'READ_RETRY_MS', 'SANITY_MIN_START_AGE_MS',
-  'SHARD_STRICT_BODY', 'CP_LB', 'TRUST_LB', 'REPORT_LB', 'START_CONFIRM_MS', 'SIG_PAIR_WINDOW_MS', 'RS_THRESHOLD', 'RS_UPSET_BONUS', 'RS_STRONG_UPSET_LOSS',
+  'SHARD_STRICT_BODY', 'CUP_STRICT_BODY', 'CP_LB', 'TRUST_LB', 'REPORT_LB', 'START_CONFIRM_MS', 'SIG_PAIR_WINDOW_MS', 'RS_THRESHOLD', 'RS_UPSET_BONUS', 'RS_STRONG_UPSET_LOSS',
   'RS_SOLO_VS_TRIO', 'RS_TRIO_WIN', 'LEAVER_LP_PENALTY', 'CRON_PULSE_LB', 'TIERCUT_CARRIER_SID', 'LEAVER_XP_RECORD_ONLY_UNTIL', 'LEAVER_LP_EASY', 'LEAVER_LP_EASY_UNTIL', 'LEAVER_EASE', 'LP_LAST_HOLD_MS', 'MSIG_BOTS', 'MSIG_PAIR',
   'PASS_XP', 'PASS_XP_LB', 'PASS_APPID', 'PASS_DAY_CAP_XP', 'PASS_CLAIM_LB', 'PASS_WRITES_PER_RUN', 'PASS_PROMOTE_PER_RUN', 'PASS_WRITE_BUDGET_S', 'PASS_STOP_AT_S',   // O1014
   'ROW_LAST_HOLD_MS', 'ROW_MISS_READ', 'GIVEBACK_PER_RUN', 'SEASON_GRANTS', 'SEASON_GRANTS_PER_RUN', 'SEASON_GRANT_EXCLUDE', 'SEASON_OPEN_HOLD', 'SEASON_DECAY', 'DECAY_MIN_GATE', 'GITHUB_ACTIONS',   // O1220; O1152 H3; O1152 H3 + the opening hold
@@ -52,6 +52,7 @@ const STUB = [
   "const fs = require('fs');",
   "const FX = JSON.parse(fs.readFileSync(process.env.STUB_FIXTURE, 'utf8'));",
   "const FAIL = JSON.parse(process.env.STUB_FAIL || '{}');",
+  "const MALFORMED = JSON.parse(process.env.STUB_MALFORMED || '{}');",   // { boardName: true } = a read of that board answers HTTP 200 without leaderboardEntryInformation
   "const FAIL_POST = JSON.parse(process.env.STUB_FAIL_POST || '{}');",
   "const POST_RC = JSON.parse(process.env.STUB_POST_RC || '{}');",   // O1014: { boardName: result code } answered to every write to that board (27 = no longer owns the app)
   "const OWN = JSON.parse(process.env.STUB_OWN || '{}');",           // O1014: { sid: true | ISO time } = CheckAppOwnership owns (bought, kept, his own) since that time (true: the moment asked); absent = does not
@@ -88,6 +89,7 @@ const STUB = [
   '  if (/GetLeaderboardEntries/.test(u)) {',
   '    const b = byId[/leaderboardid=([0-9]+)/.exec(u)[1]];',
   "    if (b && FAIL[b.name]) return resp({ error: 'injected' }, FAIL[b.name]);",
+  '    if (b && MALFORMED[b.name]) return resp({});',
   '    let ents = b ? ((STALE[b.name] && !/[&?]cb=/.test(u)) ? STALE[b.name] : b.entries) : [];',
   '    const around = /RequestAroundUser/.test(u) ? /steamid=([0-9]+)/.exec(u)[1] : null;',
   '    if (around) ents = ents.filter(e => String(e.steamID) === around);',

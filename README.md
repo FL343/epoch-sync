@@ -514,7 +514,9 @@ without it, default 5 min, never below 3 min), `LEDGER_SHARDS` (record shard cou
 main / demo channel, default 50; the playtest channel uses `PT_SHARD_COUNT`),
 `SHARD_STRICT_BODY=0` (escape hatch: read a shard's 200 without an entries block as an
 empty board again instead of an incomplete read — only if Steam turns out to answer that
-way for a board the listing still counts as non-empty), `READ_RETRY_MS` (base backoff
+way for a board the listing still counts as non-empty), `CUP_STRICT_BODY=0` (the same
+escape hatch for the Gold Rush Cup's weekly boards: a week whose board read came back like that
+settles as nobody entered, as before), `READ_RETRY_MS` (base backoff
 between board read retries, default 8 s; tests set 0),
 `STARTS_FILE` (pending-starts state path, default `starts.json`),
 `SANITY_SCORE_CAP` / `SANITY_SCORE_FLOOR` / `SANITY_DUR_CAP` / `SANITY_MIN_START_AGE_MS`
