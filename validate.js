@@ -5882,6 +5882,8 @@ const pageWarned = new Set();
 //   too -- the escape hatch in case Steam answers a really empty board (listing count still stale after deletes, e.g. the
 //   pre-launch wipe) without the info object: every run would then read as incomplete and hold every absent seat.
 const SHARD_STRICT_BODY = process.env.SHARD_STRICT_BODY !== '0';
+// the cup's weekly boards read the same way (DEEP-cupsettle 12-24); CUP_STRICT_BODY=0 is the same escape hatch for them
+const CUP_STRICT_BODY = process.env.CUP_STRICT_BODY !== '0';
 async function readBoardAll(id, label, opts) {
   const ents = [];
   const strict = !!(opts && opts.strictBody), expectEntries = !!(opts && opts.expectEntries);
@@ -16780,7 +16782,11 @@ async function main() {
     const weekRows = async (wk, pc, base, why) => {
       const bid = ((cup.wb || {})[wk] || {})[pc] || byName0(cupWeekBoardName(base, wk));
       if (!bid) return null;
-      const br = await readBoardAll(bid, 'cup week ' + wk + ' size ' + pc + (why ? ' (' + why + ')' : ''));
+      // a 200 whose body has no entry information while the listing says the board holds rows is a failed read (it throws: the
+      //   settle waits for the next run), not a week nobody entered -- a settled verdict is kept for good (cloud deep audit
+      //   DEEP-cupsettle 12-24; same rule as the record shards, R1-B2-04). A board the listing does not show yet reads as before.
+      const ls = list0.find((x) => String(x.id || x.ID) === String(bid));
+      const br = await readBoardAll(bid, 'cup week ' + wk + ' size ' + pc + (why ? ' (' + why + ')' : ''), { strictBody: CUP_STRICT_BODY, expectEntries: !!ls && ((ls.entries || ls.Entries) | 0) > 0 });
       return br.ents.map((e) => ({ sid: String(e.steamID), score: e.score | 0, det: decodeDetails(e.detailData) }));
     };
     while (cup.s < prev) {
