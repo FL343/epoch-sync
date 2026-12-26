@@ -210,7 +210,7 @@ const firstProcessed = (rs, key) => rs.findIndex(r => processedOf(r).has(key));
 //   dissent (HAS_Q56) the leaver seats passed leave out the excused dissenters, and the last mutant counts them
 const CHECK_AT = '    const noRating = !!(lossSide && !lossSide.counted);';
 const HAS_Q56 = /const t2ex = new Set\(/.test(SRC);
-const ALL_LEAVERS = 'leavers0.map((x) => x.seat)', NOT_EXCUSED = 'leavers0.filter((x) => !t2ex.has(pid(String(x.steamID)))).map((x) => x.seat)';
+const ALL_LEAVERS = 'leavers0.map((x) => x.seat)', NOT_EXCUSED = 'leavers0.filter(countsLost).map((x) => x.seat)';   // Q514: countsLost = not excused, or excused because the table lost its host
 const LEAVERS_ARG = HAS_Q56 ? NOT_EXCUSED : ALL_LEAVERS;
 const CALL_AT = 'teamLossCounted(matchType, scores, t2Win, parts.map((p) => p.seat), ' + LEAVERS_ARG + ')';
 const AGREED_IN = 'teamLossCounted(matchType, scores, t2Win, parts.map((p) => p.seat), ' + LEAVERS_ARG + '.concat(detectLeavers(g).filter((x) => (pend.agreed || []).indexOf(pid(String(x.steamID))) >= 0).map((x) => x.seat)))';

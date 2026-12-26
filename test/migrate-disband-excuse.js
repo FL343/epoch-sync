@@ -311,7 +311,7 @@ try {
     T('[10] the migrate-disband notes are kept right after the eac-drop ones, before the settle loop reads the plan', iNd > 0 && iNm > iNd && iNm - iNd < 800 && iSettle > iNm, [iNd, iNm, iSettle].join(','));
     T('[10] the migrate excuse goes through the O886 branch (one spend, the t2ex join), never a branch of its own',
       SRC.split('noteEacExcuse(').length === 3 && SRC.split('for (const h of edPlan.ex.keys()) t2ex.add(h);').length === 2
-      && /const edRun = edX\.by === 'block' \? 'eacExcused' : \(edX\.by === 'early' \? 'earlyExcused' : \(edX\.by === 'migrate' \? 'migExcused' : 'eacExcusedNote'\)\);/.test(SRC));
+      && /const edRun = edX\.by === 'block' \? 'eacExcused' : \(edX\.by === 'early' \? 'earlyExcused' : \(edX\.by === 'migrate' \? 'migExcused' : \(edX\.by === 'hostlink' \? 'hostLinkExcused' : 'eacExcusedNote'\)\)\);/.test(SRC));
     const loop = main.slice(main.indexOf('const edCap = edPlan.capped.find('), main.indexOf('noteLeave(leavers, pid(x.steamID), c.m); leaverHits++;'));
     T('[10] past the cap and the host-stayed note are only logged and counted ahead of the conviction (nothing skipped there)', loop.length > 0 && loop.length < 3000 && !/\bcontinue\b/.test(loop), String(loop.length));
 
@@ -328,7 +328,7 @@ try {
         () => table(2, H2, [note(2, H2, 3, 4)]), (m) => leavesOf(m.r3, D) === 1, 'Q470\'s shape convicted again'],
       ['[10f] stayed listed', 'else { stayed.push({ h, seat: x.seat | 0 }); continue; }', 'else continue;',
         () => hostTable(2, H5, [note(2, H5, 3, 4)]), (m) => JSON.stringify(sumRow(m.r3)) !== '[0,0,1]', 'the host-stayed note is not counted'],
-      ['[10g] run counter', "(edX.by === 'migrate' ? 'migExcused' : 'eacExcusedNote')", "'eacExcusedNote'",
+      ['[10g] run counter', "(edX.by === 'migrate' ? 'migExcused' : (edX.by === 'hostlink' ? 'hostLinkExcused' : 'eacExcusedNote'))", "'eacExcusedNote'",
         () => table(2, H2, [note(2, H2, 3, 4)]), (m) => JSON.stringify(sumRow(m.r3)) !== '[1,0,0]' || JSON.stringify(sumO886(m.r3)) !== '[0,0,0]', 'counted as an anti-cheat note excuse'],
       ['[10h] cap shared', 'if (eacExcuseUsed(leavers, h, now) >= EAC_EXCUSE.CAP) {', 'if (by !== \'migrate\' && eacExcuseUsed(leavers, h, now) >= EAC_EXCUSE.CAP) {',
         () => table(2, 0x4731, [note(2, 0x4731, 3, 4)]), (m) => leavesOf(m.r3, D) === 0, 'the third in 7 days is excused', 'cap'],
