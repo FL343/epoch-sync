@@ -311,17 +311,25 @@ try {
   {
     const iT2 = SRC.indexOf('const t2ex = new Set(Array.isArray(c.t2ex) ? c.t2ex.map(String) : []);'), iJoin = SRC.indexOf('for (const h of edPlan.ex.keys()) t2ex.add(h);');
     const sites = ['const lossSide = (!PT_MODE && isTeamMt(matchType)) ? teamLossCounted(', 'if (t2ex.has(pid(String(x.steamID)))) continue;   // Q56 excused: this match does not count for him',
-      '&& !t2ex.has(pid(String(x.steamID)))) ghostLoss.push(x);', "if (confState[hx + '|' + c.m] || t2ex.has(hx)) continue;   // not convicted below"];
+      '=== 1 - winTeam && countsLost(x)) ghostLoss.push(x);', "if (confState[hx + '|' + c.m] || t2ex.has(hx)) continue;   // not convicted below"];
     T('[10] the plan joins t2ex right after the set is made, ahead of every site that reads it (Q136 loss side, the placement seed, the Q167 ghost loss, the late-result shadow)',
       iT2 > 0 && iJoin > iT2 && iJoin - iT2 < 1200 && sites.every((s) => SRC.split(s).length === 2 && SRC.indexOf(s) > iJoin), [iT2, iJoin].concat(sites.map((s) => SRC.indexOf(s))).join(','));
     // O1094 (decided here): the eighth reader is the turned match's ghost loss -- the dropped team's leavers the other team's
     //   floor is planned against (the Q167 site's reading for a match that turned into a brawl): an excused seat is left out
     //   of it exactly as at the Q167 site, so an excused seat still moves nothing of anybody's there
-    T('[10] the turned match\'s ghost loss reads the set as the Q167 site does (O1094)', SRC.split('=== 1 - turnedOpp) { if (!t2ex.has(pid(String(x.steamID)))) ghostLoss.push(x); }').length === 2);
-    T('[10] every reader of the local t2ex set is one of those four, the turned match\'s ghost loss or the conviction loop (a new one must be decided here)', (SRC.slice(iT2).match(/\bt2ex\.has\(/g) || []).length === 8, String((SRC.slice(iT2).match(/\bt2ex\.has\(/g) || []).length));
+    // Q514 (decided here): the three sites that read the losing side for the finishers (Q136 loss side, the Q167 ghost loss,
+    //   the turned match's) ask countsLost, one reader of the set: an excused seat is left out, except one excused because the
+    //   table lost its host ('hostlink', no other kind) -- it counts there like a convicted leaver and nowhere else
+    const iCl = SRC.indexOf("    const hostLost = new Set([...edPlan.ex].filter(([, e]) => e.by === 'hostlink').map(([h]) => h));\n"
+      + '    const countsLost = (x) => { const h = pid(String(x.steamID)); return !t2ex.has(h) || hostLost.has(h); };\n');
+    T('[10] countsLost: every excuse leaves its seat off the losing side, the lost-host one alone does not (Q514)', iCl > iJoin && iCl < SRC.indexOf(sites[0]) && (SRC.match(/\bcountsLost\b/g) || []).length - (SRC.match(/\/\/.*\bcountsLost\b/g) || []).length === 4
+      && SRC.indexOf('leavers0.filter(countsLost).map((x) => x.seat)) : null;') > iCl, [iCl, (SRC.match(/\bcountsLost\b/g) || []).length].join(','));
+    T('[10] ... that set is read twice: there, and to keep the absent losers\' own ranked rating out of it (Q514)', (SRC.match(/\bhostLost\.has\(/g) || []).length === 2 && SRC.split('if (gIds.has(o.id) && !hostLost.has(pid(String(o.id)))) ghostRanked.push(o);').length === 2);
+    T('[10] the turned match\'s ghost loss reads the set as the Q167 site does (O1094)', SRC.split('=== 1 - turnedOpp && countsLost(x)) ghostLoss.push(x);').length === 2);
+    T('[10] every reader of the local t2ex set is countsLost, the placement seed, the plan\'s skip, the Q56 ranked loss, the late-result shadow or the conviction loop (a new one must be decided here)', (SRC.slice(iT2).match(/\bt2ex\.has\(/g) || []).length === 6, String((SRC.slice(iT2).match(/\bt2ex\.has\(/g) || []).length));
     const iSpend = SRC.indexOf('noteEacExcuse(leavers, hx, nowMs);'), iDone = SRC.indexOf('processed.add(c.m); settled++; likeKeys.push(c.m);');
     T('[10] the cap is spent in the conviction loop only (after it the settle cannot be deferred), once', iSpend > iJoin && iSpend < iDone && SRC.split('noteEacExcuse(').length === 3, [iSpend, iDone, SRC.split('noteEacExcuse(').length].join(','));
-    T('[10] a confessed or already excused seat is not the plan\'s', SRC.indexOf("eacExcusePlan(g, leavers0, pend, leavers, nowMs, (h) => !!confState[h + '|' + c.m] || confSeen.has(h + '|' + c.m) || t2ex.has(h), c.early);") > iT2);
+    T('[10] a confessed or already excused seat is not the plan\'s', SRC.indexOf("eacExcusePlan(g, leavers0, pend, leavers, nowMs, (h) => !!confState[h + '|' + c.m] || confSeen.has(h + '|' + c.m) || t2ex.has(h), c.early, namedOnly);") > iT2);
 
     const MT = [
       ['[10a] majority', 'if (votes[s].length >= 2 && votes[s].length * 2 > seen.size) out[s] = votes[s];', 'if (votes[s].length >= 2 && votes[s].length * 2 >= seen.size) out[s] = votes[s];',

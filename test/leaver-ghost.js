@@ -225,7 +225,8 @@ console.log('=== a losing-side leaver counts at his pre-match rating for the win
     /function leaverGhostUpdate\(win, here, ghosts\)/.test(SRC) && /\{ players: here\.concat\(ghosts\), rank: 2 \}\]\)\.filter\(\(r\) => winIds\.has\(r\.id\)\)/.test(SRC)
     && /\{ players: here, rank: 2 \}\]\)\.filter\(\(r\) => !winIds\.has\(r\.id\)\)/.test(SRC));
   T('[0] only the losing team\'s leavers stand in' + (HAS_Q56 ? ', a Q56 excused dissenter not' : ''),
-    HAS_Q56 ? /if \(teamOfSeat\(x\.seat, _mts\) === 1 - winTeam && !t2ex\.has\(pid\(String\(x\.steamID\)\)\)\) ghostLoss\.push\(x\);/.test(SRC)
+    HAS_Q56 ? /if \(teamOfSeat\(x\.seat, _mts\) === 1 - winTeam && countsLost\(x\)\) ghostLoss\.push\(x\);/.test(SRC)
+      && /const countsLost = \(x\) => \{ const h = pid\(String\(x\.steamID\)\); return !t2ex\.has\(h\) \|\| hostLost\.has\(h\); \};/.test(SRC)   // Q514: of the excused ones only a seat that lost its host with the table does
       : /if \(teamOfSeat\(x\.seat, _mts\) === 1 - winTeam\) ghostLoss\.push\(x\);/.test(SRC));
   T('[0] the ranked rating: the winners and the present losers take the full-team update (rework 2)',
     /const full = ts\.updateTeamMatch\(\[\{ players: sd\[winT\], rank: 1 \}, \{ players: sd\[1 - winT\]\.concat\(gR\), rank: 2 \}\]\);/.test(SRC)
@@ -236,7 +237,7 @@ console.log('=== a losing-side leaver counts at his pre-match rating for the win
   T('[0] a losing seat seen agreeing whose record is gone stands in too', /for \(const x of leavers0\.concat\(agreedAbs\)\) if \(teamOfSeat\(x\.seat, _mts\) === 1 - winTeam/.test(SRC)
     && /agreedSeats\.push\(x\.seat\);\n      agreedAbs\.push\(x\);/.test(SRC));
   T('[0] the absent losers\' ranked rating takes their side of the full-team update, the stored one never',
-    /for \(const o of full\) if \(gIds\.has\(o\.id\)\) ghostRanked\.push\(o\);/.test(SRC)
+    /for \(const o of full\) if \(gIds\.has\(o\.id\) && !hostLost\.has\(pid\(String\(o\.id\)\)\)\) ghostRanked\.push\(o\);/.test(SRC)   // (Q514: an excused one's own rating stays)
     && /skill\[k\] = Object\.assign\(\{\}, sk, \{ rm: o\.mu, rv: o\.sigma \}\);/.test(SRC));
   T('[0] only with the winners present (a whole absent winning team filled by Q62 does not count)', /if \(sides\[winTeam\]\.length && empty !== winTeam\) \{/.test(SRC));
   T('[0] the points plan reads the leavers in the mismatch of an expected win only', /matchPlan\(planIn, matchType, \{ scores, leaverSeats: [^\n]*, winTeam: t2Win, absent: absentIn(, finished: finishedIn)? \}(, RUSH_RUN)?\)/.test(SRC)   // (O1152: + the run's rush)
