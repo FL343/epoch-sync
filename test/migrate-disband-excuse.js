@@ -25,6 +25,10 @@
 //       the host gone stays unread on a key that settles (O554 / Q221), convicted
 //   [9] quick: excused -- no exit-rate hit (the control gets one)
 //   [10] wiring pins + mutants
+//   [11] Q510: a host cut off from the majority hands the match over to their new host and rejoins (his 'host-yield' note, 12):
+//        excused where the rejoin failed, under the same cap; where it worked, a joiner of his who could not follow (a
+//        migrate-disband note, the opening host among the finishers) is excused too. (On the client this takes five or six
+//        players; nothing the job reads here depends on the count, so the 4P table of this file serves.)
 // State isolation is structural (every *_FILE var scanned and redirected, cwd = temp dir), like test/eac-excuse.js.
 const { spawnSync } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
@@ -311,9 +315,9 @@ try {
     T('[10] the migrate-disband notes are kept right after the eac-drop ones, before the settle loop reads the plan', iNd > 0 && iNm > iNd && iNm - iNd < 800 && iSettle > iNm, [iNd, iNm, iSettle].join(','));
     T('[10] the migrate excuse goes through the O886 branch (one spend, the t2ex join), never a branch of its own',
       SRC.split('noteEacExcuse(').length === 3 && SRC.split('for (const h of edPlan.ex.keys()) t2ex.add(h);').length === 2
-      && /const edRun = edX\.by === 'block' \? 'eacExcused' : \(edX\.by === 'early' \? 'earlyExcused' : \(edX\.by === 'migrate' \? 'migExcused' : \(edX\.by === 'hostlink' \? 'hostLinkExcused' : 'eacExcusedNote'\)\)\);/.test(SRC));
+      && /const edRun = edX\.by === 'block' \? 'eacExcused' : \(edX\.by === 'early' \? 'earlyExcused' : \(edX\.by === 'migrate' \? 'migExcused' : \(edX\.by === 'yield' \? 'yieldExcused' : \(edX\.by === 'hostlink' \? 'hostLinkExcused' : 'eacExcusedNote'\)\)\)\);/.test(SRC));
     const loop = main.slice(main.indexOf('const edCap = edPlan.capped.find('), main.indexOf('noteLeave(leavers, pid(x.steamID), c.m); leaverHits++;'));
-    T('[10] past the cap and the host-stayed note are only logged and counted ahead of the conviction (nothing skipped there)', loop.length > 0 && loop.length < 3000 && !/\bcontinue\b/.test(loop), String(loop.length));
+    T('[10] past the cap and the host-stayed note are only logged and counted ahead of the conviction (nothing skipped there)', loop.length > 0 && loop.length < 3600 && !/\bcontinue\b/.test(loop), String(loop.length));
 
     const MT = [
       ['[10a] the host condition', '  return !!host && !!x && pid(String(host.steamID)) !== pid(String(x.steamID));', '  return true;',
@@ -328,7 +332,7 @@ try {
         () => table(2, H2, [note(2, H2, 3, 4)]), (m) => leavesOf(m.r3, D) === 1, 'Q470\'s shape convicted again'],
       ['[10f] stayed listed', 'else { stayed.push({ h, seat: x.seat | 0 }); continue; }', 'else continue;',
         () => hostTable(2, H5, [note(2, H5, 3, 4)]), (m) => JSON.stringify(sumRow(m.r3)) !== '[0,0,1]', 'the host-stayed note is not counted'],
-      ['[10g] run counter', "(edX.by === 'migrate' ? 'migExcused' : (edX.by === 'hostlink' ? 'hostLinkExcused' : 'eacExcusedNote'))", "'eacExcusedNote'",
+      ['[10g] run counter', "(edX.by === 'migrate' ? 'migExcused' : (edX.by === 'yield' ? 'yieldExcused' : (edX.by === 'hostlink' ? 'hostLinkExcused' : 'eacExcusedNote')))", "'eacExcusedNote'",
         () => table(2, H2, [note(2, H2, 3, 4)]), (m) => JSON.stringify(sumRow(m.r3)) !== '[1,0,0]' || JSON.stringify(sumO886(m.r3)) !== '[0,0,0]', 'counted as an anti-cheat note excuse'],
       ['[10h] cap shared', 'if (eacExcuseUsed(leavers, h, now) >= EAC_EXCUSE.CAP) {', 'if (by !== \'migrate\' && eacExcuseUsed(leavers, h, now) >= EAC_EXCUSE.CAP) {',
         () => table(2, 0x4731, [note(2, 0x4731, 3, 4)]), (m) => leavesOf(m.r3, D) === 0, 'the third in 7 days is excused', 'cap'],
@@ -348,6 +352,41 @@ try {
       const same = [A, B, C, D].every((sid) => [5, 6, 7].every((id) => JSON.stringify(writesFor(m.r3, id, sid)) === JSON.stringify(writesFor(ctl.r3, id, sid))));
       T('[10i] reader off (the job before Q471): the noted table settles byte for byte as the control -- D convicted, same writes for all four',
         m.allOk && same && leavesOf(m.r3, D) === 1 && edOf(m.r3, D) === 0, 'leaves=' + leavesOf(m.r3, D));
+    }
+  }
+
+  // ---- [11] Q510: the host handed the match over ----
+  {
+    const sumY = (r) => { const m = /\| hosts who handed the match over [^|]*\(Q510\) \| ([0-9]+) \/ ([0-9]+) \|/.exec(r.summary || ''); return m ? [Number(m[1]), Number(m[2])] : null; };
+    const same = (x, y, sids) => sids.every((sid) => [5, 6, 7].every((id) => JSON.stringify(writesFor(x.r3, id, sid)) === JSON.stringify(writesFor(y.r3, id, sid))));
+    const YIELDED = /seat 0 = [^\n]* handed the match over to the new host of the majority he was cut off from and did not make it back \(his own host-yield exit note\) -- excused, no conviction \(Q510; 1 of 2 in the window\)/;
+    // he never made it back: B, C and D finished under the new host, A (seat 0) has a start and maybe the note
+    const lost = (mt, h, extra) => [settle(mt, h, 1), settle(mt, h, 2), settle(mt, h, 3), startRec(mt, h, 0), startRec(mt, h, 1), startRec(mt, h, 2), startRec(mt, h, 3)].concat(extra || []);
+    T('[11] the disposition: host-yield (12), one of the notes the job reads', v.YIELD_NOTE_DISP === 12 && v.dispName(12) === 'host-yield' && v.NOTE_DISP.has(12));
+    const a = threeRuns(lost(2, 0x4771, [note(2, 0x4771, 0, 12)])), ac = threeRuns(lost(2, 0x4771));
+    T('[11] A handed over, the rejoin failed: excused -- no exit-rate hit, no points write; logged and counted (1 / 0), one entry on the O886 list', a.allOk && processedOf(a.r3).has(keyOf(2, 0x4771)) && leavesOf(a.r3, A) === 0 && edOf(a.r3, A) === 1
+      && pointsWritesFor(a.r3, A).length === 0 && YIELDED.test(a.r3.out) && JSON.stringify(sumY(a.r3)) === '[1,0]' && JSON.stringify(sumRow(a.r3)) === '[0,0,0]' && JSON.stringify(sumO886(a.r3)) === '[0,0,0]', leaverLines(a.r3) + ' ' + JSON.stringify(sumY(a.r3)));
+    T('[11] ... the control (no note) convicts him; the finishers\' writes are byte for byte the same either way', ac.allOk && leavesOf(ac.r3, A) === 1 && pointsWritesFor(ac.r3, A).length === 1 && same(a, ac, [B, C, D]), leaverLines(ac.r3));
+    const b = threeRuns(hostTable(2, 0x4772, [note(2, 0x4772, 0, 12), note(2, 0x4772, 3, 4)])), bc = threeRuns(hostTable(2, 0x4772));
+    T('[11] A handed over and made it back (he finished), D could not follow (his migrate-disband note): D excused, nobody else moves', b.allOk && processedOf(b.r3).has(keyOf(2, 0x4772)) && leavesOf(b.r3, D) === 0 && edOf(b.r3, D) === 1
+      && leavesOf(b.r3, A) === 0 && edOf(b.r3, A) === 0 && JSON.stringify(sumRow(b.r3)) === '[1,0,0]' && JSON.stringify(sumY(b.r3)) === '[0,0]' && same(b, bc, [A, B, C]) && leavesOf(bc.r3, D) === 1, leaverLines(b.r3));
+    const c = threeRuns(lost(2, 0x4773, [note(2, 0x4773, 0, 12), confess(2, 0x4773, 0)]));
+    T('[11] A handed over, came back and quit (0xB5): his confession counts once, the note excuses nothing', c.allOk && leavesOf(c.r3, A) === 1 && edOf(c.r3, A) === 0, leaverLines(c.r3));
+    const nowS = Math.floor(Date.now() / 1000);
+    const capped = { files: { LEAVERS_FILE: { [v.pid(A)]: { leaves: 0, lastMatch: '', ed: [nowS - 2 * 86400, nowS - 86400] } } } };
+    const d = threeRuns(lost(2, 0x4774, [note(2, 0x4774, 0, 12)]), capped);
+    T('[11] past the shared cap: convicted as a leave, logged and counted (0 / 1)', d.allOk && leavesOf(d.r3, A) === 1 && edOf(d.r3, A) === 2 && JSON.stringify(sumY(d.r3)) === '[0,1]'
+      && /seat 0 = [^\n]* handed the match over to the majority's new host \(his own exit note\) but past 2 excuses in the window -- convicted as a leave \(Q510\)/.test(d.r3.out), leaverLines(d.r3));
+    const e = threeRuns(hostTable(2, 0x4775, [note(2, 0x4775, 0, 12, X), note(2, 0x4775, 3, 4)]));
+    T('[11] an outsider\'s host-yield note is not kept and opens nothing: D convicted as before', e.allOk && leavesOf(e.r3, D) === 1 && ((e.r1.state.STARTS_FILE || {})[keyOf(2, 0x4775)] || {}).ny === undefined, leaverLines(e.r3));
+    for (const [tag, from, to, recs, red] of [
+      ['[11a] his own note', "    if (!by && ny.indexOf(h) >= 0) by = 'yield';", "", lost(2, 0x4771, [note(2, 0x4771, 0, 12)]), (m) => leavesOf(m.r3, A) === 1],
+      ['[11b] the joiner who could not follow', '|| ny.length) by', ') by', hostTable(2, 0x4772, [note(2, 0x4772, 0, 12), note(2, 0x4772, 3, 4)]), (m) => leavesOf(m.r3, D) === 1],
+      ['[11c] note disposition', 'if ((n.dispCode | 0) !== YIELD_NOTE_DISP) continue;', 'if ((n.dispCode | 0) === 0) continue;', lost(2, 0x4776, [note(2, 0x4776, 0, 2)]), (m) => leavesOf(m.r3, A) === 0],
+      ['[11d] run counter', "(edX.by === 'yield' ? 'yieldExcused' : (edX.by === 'hostlink' ? 'hostLinkExcused' : 'eacExcusedNote'))", "'eacExcusedNote'", lost(2, 0x4771, [note(2, 0x4771, 0, 12)]), (m) => JSON.stringify(sumY(m.r3)) !== '[1,0]'],
+    ]) {
+      const s = mutant(from, to, tag);
+      if (s) { const m = threeRuns(recs, { script: s }); T(tag + ' mutant: the case above goes red', m.allOk && !!red(m), leaverLines(m.r3)); }
     }
   }
 } finally {

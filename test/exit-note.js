@@ -190,8 +190,8 @@ const mkStart = (writer, roster, hash) => { const d = []; d[2] = 5; d[3] = (hash
 const KEY = '111_7_5', MAT = 2 * HOUR;
 {
   T('[1] NOTE_MAGIC 0xBD (0xB1..0xBC all taken on the client)', v.NOTE_MAGIC === 0xBD);
-  T('[1] NOTE_DISP = { host-left, level-begin-timeout, migrate-disband, eac-drop } exactly (Q221 added level-begin-timeout, O886 eac-drop)', v.NOTE_DISP instanceof Set && v.NOTE_DISP.size === 4
-    && [...v.NOTE_DISP].map(v.dispName).sort().join(',') === 'eac-drop,host-left,level-begin-timeout,migrate-disband', JSON.stringify([...(v.NOTE_DISP || [])]));
+  T('[1] NOTE_DISP = { host-left, level-begin-timeout, migrate-disband, eac-drop, host-yield } exactly (Q221 added level-begin-timeout, O886 eac-drop, Q510 host-yield)', v.NOTE_DISP instanceof Set && v.NOTE_DISP.size === 5
+    && [...v.NOTE_DISP].map(v.dispName).sort().join(',') === 'eac-drop,host-left,host-yield,level-begin-timeout,migrate-disband', JSON.stringify([...(v.NOTE_DISP || [])]));
   const [A, B, C, D] = ids([101, 102, 103, 104]), X = SID(109);
   const R4 = { 0: A, 1: B, 2: C, 3: D };
   const pend0 = () => ({ [KEY]: { t0: 0, mt: 5, roster: { 0: v.pid(A), 1: v.pid(B), 2: v.pid(C), 3: v.pid(D) }, settled: [], started: [A, B, C, D].map(v.pid) } });
@@ -402,12 +402,15 @@ const e7 = (P) => {
   //   the settle loop reads p.nd under the per-account cap (test/eac-excuse.js). Any other note still reaches the verdict only.
   // Q471: an eighth line -- the migrate-disband notes (disposition 4 only) of roster members are kept the same way (p.nm); the
   //   settle loop reads p.nm under the same cap where the opening host left too (test/migrate-disband-excuse.js).
-  T('[11] the notes array is touched on eight lines only (declared, routed, logged, seen keys, the noted set, the class order, O886: the eac-drop notes kept on the starts entry, Q471: the migrate-disband notes kept there) -- never a settle group or a hold',
-    noteLines.filter(l => l === 'for (const n of notes) {').length === 2 && main.indexOf("for (const n of notes) {\n    if ((n.dispCode | 0) !== EAC_NOTE_DISP) continue;\n    const p = startsPending[n.m], h = pid(String(n.steamID));\n    if (!p || !p.roster || !Object.keys(p.roster).some((seat) => p.roster[seat] === h)) continue;") > main.indexOf('const startsRes = reconcileStarts(')
+  // Q510: a ninth line -- the host-yield notes (disposition 12 only) of roster members, kept the same way (p.ny; same test file, [11]).
+  T('[11] the notes array is touched on nine lines only (declared, routed, logged, seen keys, the noted set, the class order, O886: the eac-drop notes kept on the starts entry, Q471: the migrate-disband notes kept there, Q510: the host-yield notes kept there) -- never a settle group or a hold',
+    noteLines.filter(l => l === 'for (const n of notes) {').length === 3 && main.indexOf("for (const n of notes) {\n    if ((n.dispCode | 0) !== EAC_NOTE_DISP) continue;\n    const p = startsPending[n.m], h = pid(String(n.steamID));\n    if (!p || !p.roster || !Object.keys(p.roster).some((seat) => p.roster[seat] === h)) continue;") > main.indexOf('const startsRes = reconcileStarts(')
     && main.indexOf("for (const n of notes) {\n    if ((n.dispCode | 0) !== MIG_NOTE_DISP) continue;\n    const p = startsPending[n.m], h = pid(String(n.steamID));\n    if (!p || !p.roster || !Object.keys(p.roster).some((seat) => p.roster[seat] === h)) continue;\n    if (!Array.isArray(p.nm)) p.nm = [];") > main.indexOf('const startsRes = reconcileStarts(')
     && v.MIG_NOTE_DISP === 4 && v.dispName(4) === 'migrate-disband'
+    && main.indexOf("for (const n of notes) {\n    if ((n.dispCode | 0) !== YIELD_NOTE_DISP) continue;\n    const p = startsPending[n.m], h = pid(String(n.steamID));\n    if (!p || !p.roster || !Object.keys(p.roster).some((seat) => p.roster[seat] === h)) continue;\n    if (!Array.isArray(p.ny)) p.ny = [];") > main.indexOf('const startsRes = reconcileStarts(')
+    && v.YIELD_NOTE_DISP === 12 && v.dispName(12) === 'host-yield'
     && v.EAC_NOTE_DISP === 9 && v.dispName(9) === 'eac-drop' &&
-    noteLines.length === 8 && noteLines.every(l => !/leaveConfirmHold|groupRecords|absenceHold|recs\.concat\(notes|recs\.push/.test(l))
+    noteLines.length === 9 && noteLines.every(l => !/leaveConfirmHold|groupRecords|absenceHold|recs\.concat\(notes|recs\.push/.test(l))
     && noteLines.filter(l => /^const seq = freshSeqPlan\(fresh, freshT0, starts\.map\([^\n]*\)\.concat\(confessions, notes\), LEDGER_SHARDS,$/.test(l)).length === 1, JSON.stringify(noteLines));
   T('[11] notes reach one consumer only: the reconcileStarts call, filtered by NOTE_DISP', (code.match(/\bnoted\b/g) || []).length === 2
     && /const noted = new Set\(notes\.filter\(\(n\) => NOTE_DISP\.has\(n\.dispCode \| 0\)\)\.map\(\(n\) => pid\(String\(n\.steamID\)\) \+ '\|' \+ n\.m\)\);\n\s+const startsRes = reconcileStarts\([^\n]*, seenKeys, noted(?:, heldKeys(?:, errAbsence)?)?\);/.test(main),   // O618: + errAbsence   // Q294: + the held keys after it
@@ -463,7 +466,7 @@ const e10 = (P, notes, hostLone) => {
     && sparedN(rs) === 1 && rs.every(r => pointPosts(r).length === 0), JSON.stringify(leaves(last(rs), P)) + ' ' + last(rs).out.split('\n').filter(l => /start-orphan|lone/.test(l)).join(' | '));
 }
 {
-  const s5 = mutant('const NOTE_DISP = new Set([2, 3, 4, 9]);', 'const NOTE_DISP = new Set([2, 4, 9]);', '[12m]');
+  const s5 = mutant('const NOTE_DISP = new Set([2, 3, 4, 9, 12]);', 'const NOTE_DISP = new Set([2, 4, 9, 12]);', '[12m]');
   if (s5) try {
     const m = timeline(e10(QMP, true, true), s5);
     T('[12] mutant (level-begin-timeout dropped from NOTE_DISP, the code before Q221): both honest joiners hit again', allOk(m, 4) && JSON.stringify(leaves(last(m), QMP)) === '[0,1,1]',
