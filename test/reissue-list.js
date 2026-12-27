@@ -8,8 +8,9 @@
 //       skipped on its own (pseudonym, xp range, board name, depth, the duo team naming the entry's own account)
 //   [2] reissueXpGain = the settle's classic XP (creditXpEndless: computeXpEndless x CLASSIC.XP_MUL) for the same layers;
 //       reissueStep: KeepBest (his row or this run's best at or above the target = no write), tie part 0
-//   [3] the shipped lists/reissue.json: the five entries exactly as the draft (W397 README), on the main channel only; the offline
-//       dry run (tools/reissue-plan.js) prints the same numbers
+//   [3] the shipped lists/reissue.json: its first five entries exactly as the draft (W397 README; done, never edited), every
+//       entry added since read as written (none skipped as malformed: a slip in the list goes red here, a changed depth or
+//       until needs no edit of this file), on the main channel only; the offline dry run (tools/reissue-plan.js) prints the numbers
 //   [4] e2e over the REAL main() (test/lib/settle-stub.js): the APPLY_MMR=0 dry run prints the lines and writes / keeps
 //       nothing; the run that applies writes each XP row once (+ the exact gain at the account's boost) and the duo ladder
 //       row only below the target (team block in seat order), records each entry in endless-solo.json rx; the next run does
@@ -94,20 +95,31 @@ const good = () => ({ v: 1, channel: 'ea', until: new Date(NOW + 86400000).toISO
 // ---- [3] the shipped list ----
 const REAL = path.join(H.ROOT, 'lists', 'reissue.json');
 const T_LIST = Date.parse('2026-12-01T00:00:00Z');   // a fixed instant inside the shipped list's window (not the wall clock: no time bomb when it closes)
+const RAW = JSON.parse(fs.readFileSync(REAL, 'utf8')), UNTIL = Date.parse(RAW.until);
+// what the list says and the job would not read, or would read otherwise: [id, ...]
+const listSlips = (raw, L) => Object.keys(raw.entries).filter((id) => { const r = raw.entries[id], e = L && L.entries.find((x) => x.id === id);
+  return !e || e.pid !== r.pid || J(e.xp) !== J(r.xp || null) || e.board !== (r.board || null) || e.depth !== (r.board ? r.depth : 0) || J(e.team) !== J(r.team || null); });
 {
   const L = v.loadReissue(REAL, 'ea', T_LIST);
-  T('[3] lists/reissue.json: the five entries of the draft', !!L && J(L.entries) === J([
+  T('[3] lists/reissue.json: every entry of the file is read as written (' + Object.keys(RAW.entries).length + ')', !!L && L.entries.length === Object.keys(RAW.entries).length && listSlips(RAW, L).length === 0, J(listSlips(RAW, L)));
+  {
+    const more = JSON.parse(J(RAW)); more.until = '2027-02-01T00:00:00Z';
+    Object.assign(more.entries, { 'x-classic': { pid: P(1), board: 'classic-solo', depth: 361, note: 'n' }, 'x-casual': { pid: P(2), board: 'casual-solo', depth: 186 } });
+    const slip = JSON.parse(J(more)); slip.entries['x-casual'].xp = [176, 186]; slip.entries['x-classic'].board = 'classic_solo';
+    const at = (o, n) => listSlips(o, v.loadReissue(listAt(o, n), 'ea', T_LIST));
+    T('[3] ... that check: two good entries more pass, an xp on a casual one and a board name with a slip are named', J(at(more, 'more')) === '[]' && J(at(slip, 'slip')) === J(['x-classic', 'x-casual']), J([at(more, 'more'), at(slip, 'slip')]));
+  }
+  T('[3] lists/reissue.json: the five entries of the draft stand first, unchanged', !!L && J(L.entries.slice(0, 5)) === J([
     { id: 'w395-solo-c0293dff', pid: 'c0293dff2d82bc5e', xp: [85, 334], board: null, depth: 0, team: null },
     { id: 'w395-team1-2793170a', pid: '2793170a9e3d6a63', xp: [15, 40], board: 'classic-duo', depth: 40, team: ['a07c09c7ab695963', '2793170a9e3d6a63'] },
     { id: 'w395-team1-a07c09c7', pid: 'a07c09c7ab695963', xp: [15, 44], board: 'classic-duo', depth: 44, team: ['a07c09c7ab695963', '2793170a9e3d6a63'] },
     { id: 'w395-team2-61b560c5', pid: '61b560c5a327768f', xp: [14, 39], board: null, depth: 0, team: null },
     { id: 'w395-team2-e7fdda8d', pid: 'e7fdda8db3f4df51', xp: [14, 39], board: null, depth: 0, team: null }]), J(L));
-  T('[3] lists/reissue.json: main channel only (the playtest / demo jobs read nothing), open until 2027-01-01', v.loadReissue(REAL, 'demo', T_LIST) === null && v.loadReissue(REAL, 'playtest', T_LIST) === null
-    && !!L && L.until === Date.parse('2027-01-01T00:00:00Z') && v.loadReissue(REAL, 'ea', Date.parse('2027-01-01T00:00:00Z')) === null);
+  T('[3] lists/reissue.json: main channel only (the playtest / demo jobs read nothing), closed from its until on', v.loadReissue(REAL, 'demo', T_LIST) === null && v.loadReissue(REAL, 'playtest', T_LIST) === null
+    && !!L && L.until === UNTIL && !!v.loadReissue(REAL, 'ea', UNTIL - 1) && v.loadReissue(REAL, 'ea', UNTIL) === null);
   T('[3] REISSUE_FILE defaults to the file beside the code', path.resolve(v.REISSUE_FILE) === path.resolve(REAL) || !!process.env.REISSUE_FILE);
-  const raw = JSON.parse(fs.readFileSync(REAL, 'utf8'));
-  const rows = plan.planRows(L, raw, { runs: { 'T|2793170a9e3d6a63+a07c09c7ab695963|0|1613826803': { max: 15 } }, rx: { 'w395-team2-e7fdda8d': { t: 1, xp: 113, b: 0 } } },
-    { chain: { '2793170a9e3d6a63:2:1613826803': { d: 40 }, 'a07c09c7ab695963:2:1613826803': { d: 44 }, 'c0293dff2d82bc5e:1:918040754': { d: 439 } } });
+  const rows = plan.planRows(L, RAW, { runs: { 'T|2793170a9e3d6a63+a07c09c7ab695963|0|1613826803': { max: 15 } }, rx: { 'w395-team2-e7fdda8d': { t: 1, xp: 113, b: 0 } } },
+    { chain: { '2793170a9e3d6a63:2:1613826803': { d: 40 }, 'a07c09c7ab695963:2:1613826803': { d: 44 }, 'c0293dff2d82bc5e:1:918040754': { d: 439 } } }).slice(0, 5);
   T('[3] the offline dry run: the same layers / XP / ladder keys, the state as given', J(rows.map((r) => [r.id, r.xp && r.xp.layers, r.xp && r.xp.at1, r.xp && r.xp.atMax, r.board && r.board.packed])) === J([
     ['w395-solo-c0293dff', 249, 1121, 1569, null], ['w395-team1-2793170a', 25, 113, 158, 400000], ['w395-team1-a07c09c7', 29, 131, 183, 440000],
     ['w395-team2-61b560c5', 25, 113, 158, null], ['w395-team2-e7fdda8d', 25, 113, 158, null]])
@@ -254,7 +266,7 @@ function mutant(pairs) {
 {
   const pure = [
     ['the channel gate dropped', [["if (!j || j.v !== 1 || !channel || String(j.channel || '') !== String(channel)) return null;", 'if (!j || j.v !== 1) return null;']], (m) => m.loadReissue(REAL, 'demo', T_LIST) !== null],
-    ['until ignored', [['if (!(until > nowMs)) return null;\n  const ents', 'const ents']], (m) => m.loadReissue(REAL, 'ea', Date.parse('2027-02-01T00:00:00Z')) !== null],
+    ['until ignored', [['if (!(until > nowMs)) return null;\n  const ents', 'const ents']], (m) => m.loadReissue(REAL, 'ea', UNTIL + 86400000) !== null],
     ['the x0.5 of classic dropped', [['Math.round(computeXpEndless(xp[0], xp[1], bm) * CLASSIC.XP_MUL)', 'Math.round(computeXpEndless(xp[0], xp[1], bm))']], (m) => m.reissueXpGain([15, 40], 1) !== 113],
     ['KeepBest dropped (the target written over a higher row)', [['return { gain, packed: packed > have ? packed : 0 };', 'return { gain, packed };']], (m) => m.reissueStep({ xp: [15, 44], board: 'classic-duo', depth: 44 }, m.packClassicScore(50, 0), null, 1).packed !== 0],
     ['casual-solo takes xp (paid as classic)', [["    if (board === 'casual-solo' && e.xp != null) continue;\n", '']], (m) => !!m.loadReissue(listAt(Object.assign(good(), { entries: { x: { pid: P(5), xp: [2, 9], board: 'casual-solo', depth: 9 } } }), 'mx'), 'ea', NOW)],
