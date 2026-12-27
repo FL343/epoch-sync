@@ -11,7 +11,8 @@
 //   - what the public state says today about the entry's run: the layer this job credited (endless-solo.json runs[run].max,
 //     final / a gap settle), the deepest layer the seed-cap auditor saw for this account on that seed (seedcap.json chain), and
 //     whether the entry is done already (endless-solo.json rx).
-//   - the entries the job would skip as malformed, by name (on stderr; exit 1)
+//   - what is wrong with the list, entry by entry (listFaults; on stderr, exit 1): one the job would skip, and one it would pay in
+//     part only -- it marks an entry done once whatever it could read of it, so a slip in a field's name is never made up later
 // Usage: node tools/reissue-plan.js [--list=lists/reissue.json] [--solo=endless-solo.json] [--seedcap=seedcap.json] [--channel=ea] [--json]
 //   (paths relative to the working directory; default = the files beside the code)
 // ============================================================
@@ -44,8 +45,24 @@ function planRows(list, raw, solo, seedcap) {
   });
 }
 
-// the ids of the file the job does not read (malformed: loadReissue skips them in silence)
-function skippedOf(raw, list) { const got = new Set(((list && list.entries) || []).map((e) => e.id)); return Object.keys((raw && raw.entries) || {}).filter((id) => !got.has(id)); }
+// pure: what is wrong with a list, ['<id>: <why>', ...]. raw = the file, list = loadReissue's reading of it, refMs = the day it is
+//   judged on (the until may lie at most half a year after it). Used by the dry run and by test/reissue-list.js on the shipped list.
+const FIELDS = ['pid', 'xp', 'board', 'depth', 'team', 'run', 'note'], TOP = ['v', 'channel', 'until', 'about', 'entries'], UNTIL_MAX_MS = 183 * 86400000;
+function listFaults(raw, list, refMs) {
+  const J = JSON.stringify, out = [], ents = (raw && raw.entries) || {}, seen = {};
+  for (const k of Object.keys(raw || {})) if (TOP.indexOf(k) < 0) out.push('(list): unknown field ' + k);
+  if (!(Date.parse(raw && raw.until) - refMs <= UNTIL_MAX_MS)) out.push('(list): until ' + (raw && raw.until) + ' is unreadable or more than half a year away');
+  for (const id of Object.keys(ents)) {
+    const r = ents[id] || {}, e = list && list.entries.find((x) => x.id === id), bad = (why) => out.push(id + ': ' + why);
+    for (const k of Object.keys(r)) if (FIELDS.indexOf(k) < 0) bad('unknown field ' + k);
+    if (r.board == null && (r.depth != null || r.team != null)) bad('a depth or a team without a board');
+    if (!e) { bad('the job skips it as malformed'); continue; }
+    if (e.pid !== r.pid || J(e.xp) !== J(r.xp || null) || e.board !== (r.board || null) || e.depth !== (r.board ? r.depth : 0) || J(e.team) !== J(r.team || null)) bad('the job reads it otherwise than written: ' + J(e));
+    const same = J([e.pid, e.xp, e.board, e.depth]);
+    if (seen[same]) bad('the same as ' + seen[same]); else seen[same] = id;
+  }
+  return out;
+}
 
 function main() {
   const listFile = path.resolve(arg('list', path.join(ROOT, 'lists', 'reissue.json')));
@@ -53,12 +70,12 @@ function main() {
   const raw = readJson(listFile);
   const list = v.loadReissue(listFile, channel, Date.now());
   if (!list) { console.log('reissue-plan: ' + listFile + ' has no entry this job would read (absent, malformed, past until, or not channel ' + channel + ')'); return 0; }
-  const skipped = skippedOf(raw, list);
-  if (skipped.length) console.error('reissue-plan: ' + skipped.length + ' entr' + (skipped.length === 1 ? 'y' : 'ies') + ' the job would SKIP as malformed: ' + skipped.join(', '));
+  const faults = listFaults(raw, list, Date.now());
+  for (const f of faults) console.error('reissue-plan: FAULT ' + f);
   const solo = readJson(path.resolve(arg('solo', path.join(ROOT, 'endless-solo.json'))));
   const sc = readJson(path.resolve(arg('seedcap', path.join(ROOT, 'seedcap.json'))));
   const rows = planRows(list, raw, solo, sc);
-  if (process.argv.includes('--json')) { console.log(JSON.stringify(rows, null, 1)); return skipped.length ? 1 : 0; }
+  if (process.argv.includes('--json')) { console.log(JSON.stringify(rows, null, 1)); return faults.length ? 1 : 0; }
   console.log('reissue-plan (dry run, nothing written): ' + rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies') + ' of ' + path.basename(listFile) + ', until ' + new Date(list.until).toISOString() + ', channel ' + channel);
   let t1 = 0, tMax = 0;
   for (const x of rows) {
@@ -71,8 +88,8 @@ function main() {
     console.log('  ' + parts.join(' | '));
   }
   console.log('  total xp: +' + t1 + ' at x1.0 .. +' + tMax + ' at x1.4');
-  return skipped.length ? 1 : 0;
+  return faults.length ? 1 : 0;
 }
 
-module.exports = { planRows, skippedOf };
+module.exports = { planRows, listFaults };
 if (require.main === module) process.exit(main());
