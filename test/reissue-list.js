@@ -116,7 +116,10 @@ const RAW = JSON.parse(fs.readFileSync(REAL, 'utf8')), UNTIL = Date.parse(RAW.un
     ];
     for (const [name, o, re] of SLIPS) { const f = faultsOf(o); T('[3] listFaults names ' + name, f.some((x) => re.test(x)), J(f)); }
     const pl = (o) => require('child_process').spawnSync(process.execPath, [path.join(H.ROOT, 'tools', 'reissue-plan.js'), '--list=' + listAt(Object.assign({}, o, { until: new Date(NOW + 86400000).toISOString() }), 'pl')], { encoding: 'utf8' });
-    const pb = pl(withE(sans(cls, 'board', { bord: 'classic-solo' }))), pg = pl(more);
+    const pb = pl(withE(sans(cls, 'board', { bord: 'classic-solo' }))), pg = pl(more), pa = pl(Object.assign({}, more, { entries: { a: sans(cls, 'pid', { pdi: P(3) }), b: Object.assign({}, cls, { board: 'classic_solo' }) } }));
+    T('[3] ... also when every entry is malformed: each one named, exit 1', pa.status === 1 && /FAULT a: unknown field pdi/.test(pa.stderr) && /FAULT a: the job skips it/.test(pa.stderr) && /FAULT b: the job skips it/.test(pa.stderr), J([pa.status, pa.stderr, pa.stdout]));
+    const px = require('child_process').spawnSync(process.execPath, [path.join(H.ROOT, 'tools', 'reissue-plan.js'), '--list=' + listAt(Object.assign({}, more, { until: new Date(NOW - 86400000).toISOString() }), 'px')], { encoding: 'utf8' });
+    T('[3] ... and a list past its until: nothing would be done, exit 1, no entry blamed', px.status === 1 && /no entry this job would read/.test(px.stdout) && !/FAULT/.test(px.stderr), J([px.status, px.stderr, px.stdout]));
     T('[3] the dry run prints the faults and exits 1 (0 on a list without one)', pb.status === 1 && /FAULT x: unknown field bord/.test(pb.stderr) && pg.status === 0 && !/FAULT/.test(pg.stderr + pg.stdout), J([pb.status, pb.stderr, pg.status, pg.stderr]));
   }
   T('[3] lists/reissue.json: the five entries of the draft stand first, unchanged', !!L && J(L.entries.slice(0, 5)) === J([

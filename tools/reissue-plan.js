@@ -69,7 +69,12 @@ function main() {
   const channel = arg('channel', 'ea');
   const raw = readJson(listFile);
   const list = v.loadReissue(listFile, channel, Date.now());
-  if (!list) { console.log('reissue-plan: ' + listFile + ' has no entry this job would read (absent, malformed, past until, or not channel ' + channel + ')'); return 0; }
+  if (!list) {
+    // nothing would be done: exit 1 too, and when the file itself is open for this channel, say what is wrong with its entries
+    if (raw && raw.v === 1 && String(raw.channel || '') === channel && Date.parse(raw.until) > Date.now()) for (const f of listFaults(raw, null, Date.now())) console.error('reissue-plan: FAULT ' + f);
+    console.log('reissue-plan: ' + listFile + ' has no entry this job would read (absent, malformed, past until, or not channel ' + channel + ')');
+    return 1;
+  }
   const faults = listFaults(raw, list, Date.now());
   for (const f of faults) console.error('reissue-plan: FAULT ' + f);
   const solo = readJson(path.resolve(arg('solo', path.join(ROOT, 'endless-solo.json'))));
