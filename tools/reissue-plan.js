@@ -11,6 +11,7 @@
 //   - what the public state says today about the entry's run: the layer this job credited (endless-solo.json runs[run].max,
 //     final / a gap settle), the deepest layer the seed-cap auditor saw for this account on that seed (seedcap.json chain), and
 //     whether the entry is done already (endless-solo.json rx).
+//   - the entries the job would skip as malformed, by name (on stderr; exit 1)
 // Usage: node tools/reissue-plan.js [--list=lists/reissue.json] [--solo=endless-solo.json] [--seedcap=seedcap.json] [--channel=ea] [--json]
 //   (paths relative to the working directory; default = the files beside the code)
 // ============================================================
@@ -43,16 +44,21 @@ function planRows(list, raw, solo, seedcap) {
   });
 }
 
+// the ids of the file the job does not read (malformed: loadReissue skips them in silence)
+function skippedOf(raw, list) { const got = new Set(((list && list.entries) || []).map((e) => e.id)); return Object.keys((raw && raw.entries) || {}).filter((id) => !got.has(id)); }
+
 function main() {
   const listFile = path.resolve(arg('list', path.join(ROOT, 'lists', 'reissue.json')));
   const channel = arg('channel', 'ea');
   const raw = readJson(listFile);
   const list = v.loadReissue(listFile, channel, Date.now());
   if (!list) { console.log('reissue-plan: ' + listFile + ' has no entry this job would read (absent, malformed, past until, or not channel ' + channel + ')'); return 0; }
+  const skipped = skippedOf(raw, list);
+  if (skipped.length) console.error('reissue-plan: ' + skipped.length + ' entr' + (skipped.length === 1 ? 'y' : 'ies') + ' the job would SKIP as malformed: ' + skipped.join(', '));
   const solo = readJson(path.resolve(arg('solo', path.join(ROOT, 'endless-solo.json'))));
   const sc = readJson(path.resolve(arg('seedcap', path.join(ROOT, 'seedcap.json'))));
   const rows = planRows(list, raw, solo, sc);
-  if (process.argv.includes('--json')) { console.log(JSON.stringify(rows, null, 1)); return 0; }
+  if (process.argv.includes('--json')) { console.log(JSON.stringify(rows, null, 1)); return skipped.length ? 1 : 0; }
   console.log('reissue-plan (dry run, nothing written): ' + rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies') + ' of ' + path.basename(listFile) + ', until ' + new Date(list.until).toISOString() + ', channel ' + channel);
   let t1 = 0, tMax = 0;
   for (const x of rows) {
@@ -65,8 +71,8 @@ function main() {
     console.log('  ' + parts.join(' | '));
   }
   console.log('  total xp: +' + t1 + ' at x1.0 .. +' + tMax + ' at x1.4');
-  return 0;
+  return skipped.length ? 1 : 0;
 }
 
-module.exports = { planRows };
+module.exports = { planRows, skippedOf };
 if (require.main === module) process.exit(main());

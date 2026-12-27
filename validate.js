@@ -4187,6 +4187,8 @@ function loadLpGiveback(file, channel, nowMs) {
 function reissueXpGain(xp, bm) { return xp ? Math.round(computeXpEndless(xp[0], xp[1], bm) * CLASSIC.XP_MUL) : 0; }
 // the ladder key of an entry: its depth, tie part 0, in that ladder's own packing
 function reissuePacked(board, depth) { return board === 'casual-solo' ? packEndlessScore(depth, 0) : packClassicScore(depth, 0); }
+// the build a raised casual row carries: of the row a settle of this run is writing for him (ch), else of the one on the board (en)
+function reissueBuild(ch, en) { return ((ch && ch.build) || (en && decodeDetails(en.detailData)[1]) || 0) >>> 0; }
 // pure: what this run does for one open entry. row = his ladder row as read for him (ladderRowScore; null = no row; ignored
 //   without a board); best = the ladder's best map value this run (null = none; a settle of this run may have raised it); bm =
 //   his boost. -> { gain, packed } (packed 0 = the ladder is not written: no board, or his row stands at or above the target)
@@ -21426,18 +21428,19 @@ async function main() {
         let row = null, build = 0;
         if (F) {
           if (!F.id) { nWait++; console.log(tag + ' ' + fl + ' board unresolved -- waits (W397)'); continue; }
-          try { const en = await readUserEntry(F.id, sid, 'reissue ' + fl); row = ladderRowScore(F.name, en); if (en && e.board === 'casual-solo') build = decodeDetails(en.detailData)[1] >>> 0; }
+          try { const en = await readUserEntry(F.id, sid, 'reissue ' + fl); row = ladderRowScore(F.name, en); if (e.board === 'casual-solo') build = reissueBuild(F.changed[sid], en); }
           catch (err) { nWait++; console.log(tag + ' ' + fl + ' row read failed (' + String((err && err.message) || err).slice(0, 80) + ') -- waits (W397)'); continue; }
         }
         const bm = xpBoostMult(xpLevelOf(xp[sid] | 0), !!(spSet && spSet.has(sid)));
         const st = reissueStep(e, row, F ? F.best[sid] : null, bm);
+        const stands = F ? Math.max(row == null ? -1 : row, F.best[sid] == null ? -1 : F.best[sid]) : -1;   // his row or this run's own best, the higher (reissueStep holds the target against it)
         if (st.packed) { F.best[sid] = st.packed; F.changed[sid] = e.team ? { s: st.packed, ts: 0, team: e.team.map((p) => sidOf[p]) } : build ? { s: st.packed, ts: 0, build } : { s: st.packed, ts: 0 }; }
         const was = xp[sid] | 0;
         if (st.gain > 0) { xp[sid] = was + st.gain; changedXp[sid] = xp[sid]; }
         (soloState.rx = soloState.rx || {})[e.id] = { t: nowMs, xp: st.gain, b: st.packed };
         nDone++;
         console.log(tag + ' = ' + plog(sid) + (e.xp ? ' xp layers ' + e.xp[0] + '->' + e.xp[1] + (bm !== 1 ? ' boost x' + bm : '') + ' x' + CLASSIC.XP_MUL + ' +' + st.gain + ' (' + was + ' -> ' + (xp[sid] | 0) + ')' : ' no xp')
-          + (F ? '; ' + fl + ' ladder ' + (st.packed ? (row == null ? 'no row' : row) + ' -> ' + st.packed + ' (depth ' + e.depth + ')' : 'row ' + row + ' already at or above depth ' + e.depth + ' -- not written') : '') + ' (W397)');
+          + (F ? '; ' + fl + ' ladder ' + (st.packed ? (row == null ? 'no row' : row) + ' -> ' + st.packed + ' (depth ' + e.depth + ')' : 'row ' + stands + ' already at or above depth ' + e.depth + ' -- not written') : '') + ' (W397)');
       }
       RUN.reissue = nDone + ' / ' + nWait;
     }
@@ -22360,7 +22363,7 @@ Object.assign(module.exports, { START_PROOF_ENFORCE, startProof, proofState, pro
 Object.assign(module.exports, { LIKE: likePlan.LIKE, LIKES_FILE, LIKE_BOX_LB, LIKE_COUNT_LB, loadLikes, saveLikes });   // O520 likes lane (client knife 5.4d, W79; test/likes-lane.js)
 Object.assign(module.exports, { rankedSeatMaskOf, mtSansSeats, seatAppliesLp, anyAppliesLp, SEAT_MASK_BASES });   // O716 one queue for quick + ranked: the ranked-seat mask (test/seat-mask.js)
 Object.assign(module.exports, { RESETTLE_FILE, loadResettleFree });   // Q413 / O920 / O922 one-shot re-settlement (test/resettle-once.js)
-Object.assign(module.exports, { REISSUE_FILE, REISSUE_BOARDS, loadReissue, reissueXpGain, reissuePacked, reissueStep });   // W397 one-shot reissue list (test/reissue-list.js)
+Object.assign(module.exports, { REISSUE_FILE, REISSUE_BOARDS, loadReissue, reissueXpGain, reissuePacked, reissueBuild, reissueStep });   // W397 one-shot reissue list (test/reissue-list.js)
 Object.assign(module.exports, { pwSealName, pwOpenName, pwMapNames, pwKeys });   // O807 (test/pending-writes-no-names.js; the test harnesses open the file with pwMapNames)
 Object.assign(module.exports, { GONE_RETRY_MS, goneHolds, PENDING_W_MAX_MS, PENDING_W_FIELDS });   // O775 waiting writes of accounts answered result 27 (test/pending-writes-gone.js)
 Object.assign(module.exports, { coopResumePerkLoose, PERK_SHAPE_WHY });   // O922 casual co-op resume tolerance (test/coop-resume-perk-loose.js)

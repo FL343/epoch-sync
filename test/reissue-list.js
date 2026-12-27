@@ -90,6 +90,8 @@ const good = () => ({ v: 1, channel: 'ea', until: new Date(NOW + 86400000).toISO
   T('[2] casual-solo: the key of that ladder\'s own packing (a bank of 0), KeepBest, no xp', v.reissuePacked('casual-solo', 186) === v.packEndlessScore(186, 0) && J(v.reissueStep(c, v.packEndlessScore(176, 9e6), null, 1.4)) === J({ gain: 0, packed: v.packEndlessScore(186, 0) })
     && v.reissueStep(c, v.packEndlessScore(186, 5000), null, 1).packed === 0 && v.reissueStep(c, v.packEndlessScore(176, 0), v.packEndlessScore(190, 0), 1).packed === 0
     && v.reissuePacked('classic-duo', 40) === v.packClassicScore(40, 0));
+  const det = (b) => ({ detailData: [0, b].map((n) => Buffer.from(Int32Array.of(n).buffer).toString('hex')).join('') });
+  T('[2] reissueBuild: the row a settle of this run is writing, else the row on the board, else 0', J([v.reissueBuild({ build: 7 }, det(2026120402)), v.reissueBuild(undefined, det(2026120402)), v.reissueBuild({ s: 1, ts: 0 }, det(9)), v.reissueBuild(undefined, null)]) === J([7, 2026120402, 9, 0]));
   T('[2] reissueStep: no board -> the XP only', J(v.reissueStep({ xp: [14, 39] }, null, null, 1)) === J({ gain: 113, packed: 0 }));
 }
 // ---- [3] the shipped list ----
@@ -107,6 +109,9 @@ const listSlips = (raw, L) => Object.keys(raw.entries).filter((id) => { const r 
     Object.assign(more.entries, { 'x-classic': { pid: P(1), board: 'classic-solo', depth: 361, note: 'n' }, 'x-casual': { pid: P(2), board: 'casual-solo', depth: 186 } });
     const slip = JSON.parse(J(more)); slip.entries['x-casual'].xp = [176, 186]; slip.entries['x-classic'].board = 'classic_solo';
     const at = (o, n) => listSlips(o, v.loadReissue(listAt(o, n), 'ea', T_LIST));
+    const pl = (f) => require('child_process').spawnSync(process.execPath, [path.join(H.ROOT, 'tools', 'reissue-plan.js'), '--list=' + f], { encoding: 'utf8' });
+    const fut = (o) => Object.assign({}, o, { until: new Date(NOW + 86400000).toISOString() }), pb = pl(listAt(fut(slip), 'pslip')), pg = pl(listAt(fut(more), 'pmore'));
+    T('[3] the dry run names the entries the job would skip and exits 1 (0 on a list it reads whole)', pb.status === 1 && /2 entries the job would SKIP as malformed: x-classic, x-casual/.test(pb.stderr) && pg.status === 0 && !/SKIP/.test(pg.stderr + pg.stdout), J([pb.status, pb.stderr, pg.status, pg.stderr]));
     T('[3] ... that check: two good entries more pass, an xp on a casual one and a board name with a slip are named', J(at(more, 'more')) === '[]' && J(at(slip, 'slip')) === J(['x-classic', 'x-casual']), J([at(more, 'more'), at(slip, 'slip')]));
   }
   T('[3] lists/reissue.json: the five entries of the draft stand first, unchanged', !!L && J(L.entries.slice(0, 5)) === J([
@@ -250,6 +255,8 @@ const casNoXp = (r) => [C1, C2, C3, C4].every((s) => xpTo(r, s).length === 0);
   T('[5] a failing per-account ladder read leaves the entry (try / catch -> waits, before any XP)', /try \{ const en = await readUserEntry\(F\.id, sid, 'reissue ' \+ fl\)[^\n]*\}\n\s*catch \(err\) \{ nWait\+\+;[^\n]*-- waits \(W397\)'\); continue; \}/.test(SRC)
     && SRC.indexOf("catch (err) { nWait++;") < SRC.indexOf('const bm = xpBoostMult(xpLevelOf(xp[sid] | 0), !!(spSet && spSet.has(sid)));'));
   T('[5] the writes go through the settle\'s own pools (changedXp + the classic ladder pools: write-ahead, retries)', /if \(st\.gain > 0\) \{ xp\[sid\] = was \+ st\.gain; changedXp\[sid\] = xp\[sid\]; \}/.test(SRC) && /F\.changed\[sid\] = e\.team \?/.test(SRC));
+  T('[5] a row left alone is logged by what the target was held against (his row or this run\'s best); the build looks at this run\'s write first', SRC.indexOf('const stands = F ? Math.max(row == null ? -1 : row, F.best[sid] == null ? -1 : F.best[sid]) : -1;') > 0
+    && SRC.indexOf("'row ' + stands + ' already at or above depth '") > 0 && SRC.indexOf("build = reissueBuild(F.changed[sid], en);") > 0);
   T('[5] casual-solo names the casual one-player pool (its best map, its write pool, its board), no season one', SRC.indexOf("e.board === 'casual-solo' ? { id: enSoloId, best: endlessSoloBest, changed: changedEndlessSolo, name: ENDLESS_LB_SOLO } : null;") > 0);
   T('[5] the done mark lives in the chain memory saved with the settle (saveSettled -> saveSolo)', /\(soloState\.rx = soloState\.rx \|\| \{\}\)\[e\.id\] = \{ t: nowMs, xp: st\.gain, b: st\.packed \};/.test(SRC) && /saveSolo\(soloState, nowMs\);\n\s*saveConfessions/.test(SRC));
 }
@@ -270,6 +277,7 @@ function mutant(pairs) {
     ['the x0.5 of classic dropped', [['Math.round(computeXpEndless(xp[0], xp[1], bm) * CLASSIC.XP_MUL)', 'Math.round(computeXpEndless(xp[0], xp[1], bm))']], (m) => m.reissueXpGain([15, 40], 1) !== 113],
     ['KeepBest dropped (the target written over a higher row)', [['return { gain, packed: packed > have ? packed : 0 };', 'return { gain, packed };']], (m) => m.reissueStep({ xp: [15, 44], board: 'classic-duo', depth: 44 }, m.packClassicScore(50, 0), null, 1).packed !== 0],
     ['casual-solo takes xp (paid as classic)', [["    if (board === 'casual-solo' && e.xp != null) continue;\n", '']], (m) => !!m.loadReissue(listAt(Object.assign(good(), { entries: { x: { pid: P(5), xp: [2, 9], board: 'casual-solo', depth: 9 } } }), 'mx'), 'ea', NOW)],
+    ['the build on the board over the one this run writes', [["((ch && ch.build) || (en && decodeDetails(en.detailData)[1]) || 0)", "((en && decodeDetails(en.detailData)[1]) || (ch && ch.build) || 0)"]], (m) => m.reissueBuild({ build: 7 }, { detailData: '0000000009000000' }) !== 7],
     ['the duo team check dropped', [['team[0] !== team[1] && team.indexOf(e.pid) >= 0', 'true']], (m) => !!m.loadReissue(listAt(Object.assign(good(), { entries: { x: { pid: P(5), board: 'classic-duo', depth: 9, team: [P(6), P(7)] } } }), 'mt'), 'ea', NOW)],
   ];
   for (const [name, pairs, isRed] of pure) {
@@ -287,7 +295,7 @@ function mutant(pairs) {
     ['casual-solo written to the classic pool', [["{ id: enSoloId, best: endlessSoloBest, changed: changedEndlessSolo, name: ENDLESS_LB_SOLO } : null;", '{ id: enClassicSoloId, best: endlessClassicSoloBest, changed: changedEndlessClassicSolo, name: ENDLESS_LB_CLASSIC_SOLO } : null;']], (p) => !casUp(casRun(null, null, p))],
     ['casual-solo writes the season twin', [["changed: changedEndlessSolo, name: ENDLESS_LB_SOLO } : null;", "changed: new Proxy({}, { set: (o, k, w) => { changedEndlessSolo[k] = w; changedEndlessSoloSeason[k] = w; return true; } }), name: ENDLESS_LB_SOLO } : null;"]],
       (p) => { const r = casRun(null, { SEASON_NOW: '2027-01-03T04:00:00Z' }, p); return r.code === 0 && H.postsOf(r, CB.twin, C1).length > 0; }],
-    ['the build of his row dropped', [["if (en && e.board === 'casual-solo') build = decodeDetails(en.detailData)[1] >>> 0;", '']], (p) => !casUp(casRun(null, null, p))],
+    ['the build of his row dropped', [["if (e.board === 'casual-solo') build = reissueBuild(F.changed[sid], en);", '']], (p) => !casUp(casRun(null, null, p))],
     ['KeepBest dropped on the casual ladder', [['return { gain, packed: packed > have ? packed : 0 };', 'return { gain, packed };']], (p) => casTo(casRun(null, null, p), C2).length > 0],
     ['the casual done mark not kept', [['(soloState.rx = soloState.rx || {})[e.id] = { t: nowMs, xp: st.gain, b: st.packed };', '']], (p) => { const r = casRun(null, null, p); const a = casRun(H.advance(r.state, 5 * 60000), null, p); return /reissue c-/.test(a.out); }],
     ['the teammate check dropped (a duo row without its team)', [[" || (e.team || []).some((p) => !sidOf[p])) { nWait++;", ') { nWait++;']], (p) => { const r = run({ noXp: [S3] }, null, null, p); return xpTo(r, S2).length > 0; }],
