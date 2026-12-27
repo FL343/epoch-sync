@@ -15,6 +15,9 @@
 //       row only below the target (team block in seat order), records each entry in endless-solo.json rx; the next run does
 //       nothing; an account not on the XP board read (or a duo teammate not on it) / a fully banned one waits and is paid
 //       on a later run; PT_MODE / another channel / past until = nothing
+//   [4b] the casual one-player ladder (board 'casual-solo', 2026-12-27) over the real main(): his row below the target is raised (his
+//       build kept, tie part 0), no row = written, a higher row = not written, never his XP, never the season twin (also run
+//       inside season 1), once; the composite casual ladder follows; his row not read = waits, a write that fails = tried again
 //   [5] wiring pins: after the settle loop, before the dry-run return; the per-account ladder read failing leaves the entry
 //   [6] mutations: each one of the rules above removed from a copy of validate.js turns a check red
 // Usage: node test/reissue-list.js
@@ -61,10 +64,15 @@ const good = () => ({ v: 1, channel: 'ea', until: new Date(NOW + 86400000).toISO
     'duo-no-team': { pid: P(5), board: 'classic-duo', depth: 9 }, 'duo-not-his': { pid: P(5), board: 'classic-duo', depth: 9, team: [P(6), P(7)] },
     'duo-twice': { pid: P(5), board: 'classic-duo', depth: 9, team: [P(5), P(5)] }, 'nothing': { pid: P(5) }, 'Bad Id': { pid: P(5), xp: [1, 2] },
     'bad-xp-with-board': { pid: P(5), xp: [9, 2], board: 'classic-solo', depth: 9 },
+    'casual-with-xp': { pid: P(5), xp: [2, 9], board: 'casual-solo', depth: 9 }, 'casual-no-depth': { pid: P(5), board: 'casual-solo' }, 'casual-duo': { pid: P(5), board: 'casual-duo', depth: 9, team: [P(5), P(6)] },
   };
   const L2 = v.loadReissue(listAt(Object.assign(good(), { entries: Object.assign({}, good().entries, bads) })), 'ea', NOW);
   T('[1] each malformed entry is skipped on its own, the good ones stand', !!L2 && J(L2.entries.map((e) => e.id)) === J(['a-solo', 'b-duo', 'c-solo-board']), J(L2 && L2.entries.map((e) => e.id)));
   T('[1] a list of malformed entries only -> null', v.loadReissue(listAt(Object.assign(good(), { entries: bads })), 'ea', NOW) === null);
+}
+{
+  const L = v.loadReissue(listAt(Object.assign(good(), { entries: { 'd-casual': { pid: P(6), board: 'casual-solo', depth: 186 } } })), 'ea', NOW);
+  T('[1] a casual one-player ladder entry: a depth and no xp', !!L && J(L.entries) === J([{ id: 'd-casual', pid: P(6), xp: null, board: 'casual-solo', depth: 186, team: null }]), J(L));
 }
 // ---- [2] XP + KeepBest ----
 {
@@ -77,6 +85,10 @@ const good = () => ({ v: 1, channel: 'ea', until: new Date(NOW + 86400000).toISO
   T('[2] reissueStep: his row below -> written; at the target or above -> not written (nothing lowered)', v.reissueStep(e, v.packClassicScore(39, 99999), null, 1).packed === 400000
     && v.reissueStep(e, 400000, null, 1).packed === 0 && v.reissueStep(e, v.packClassicScore(40, 1), null, 1).packed === 0 && v.reissueStep(e, v.packClassicScore(48, 0), null, 1).packed === 0);
   T('[2] reissueStep: this run\'s best above the target (a settle raised it) -> not written, whatever the row read', v.reissueStep(e, null, v.packClassicScore(41, 0), 1).packed === 0 && v.reissueStep(e, 100000, 450000, 1).packed === 0);
+  const c = { xp: null, board: 'casual-solo', depth: 186 };
+  T('[2] casual-solo: the key of that ladder\'s own packing (a bank of 0), KeepBest, no xp', v.reissuePacked('casual-solo', 186) === v.packEndlessScore(186, 0) && J(v.reissueStep(c, v.packEndlessScore(176, 9e6), null, 1.4)) === J({ gain: 0, packed: v.packEndlessScore(186, 0) })
+    && v.reissueStep(c, v.packEndlessScore(186, 5000), null, 1).packed === 0 && v.reissueStep(c, v.packEndlessScore(176, 0), v.packEndlessScore(190, 0), 1).packed === 0
+    && v.reissuePacked('classic-duo', 40) === v.packClassicScore(40, 0));
   T('[2] reissueStep: no board -> the XP only', J(v.reissueStep({ xp: [14, 39] }, null, null, 1)) === J({ gain: 113, packed: 0 }));
 }
 // ---- [3] the shipped list ----
@@ -178,15 +190,55 @@ const applied = (r, sids) => sids.every((s) => J(xpTo(r, s)) === J([EXPECT[s]]))
   T('[4] past until: nothing', none(run({ list: list({ until: new Date(NOW - 60000).toISOString() }) })));
   T('[4] no list file: nothing', none(H.runCron(world(), null, null, null, 'reissue-list')));
 }
+// ---- [4b] the casual one-player ladder ----
+const C1 = H.SID(9721), C2 = H.SID(9722), C3 = H.SID(9723), C4 = H.SID(9724);
+const CB = { solo: 73, twin: 74, over: 75 }, BUILD = 2026120402;
+const casList = (o) => list(Object.assign({ entries: {
+  'c-up': { pid: v.pid(C1), board: 'casual-solo', depth: 186 }, 'c-high': { pid: v.pid(C2), board: 'casual-solo', depth: 186 },
+  'c-new': { pid: v.pid(C3), board: 'casual-solo', depth: 12 }, 'c-xp': { pid: v.pid(C4), board: 'casual-solo', depth: 12, xp: [2, 12] },
+} }, o || {}));
+const casWorld = () => {
+  const boards = [{ id: BOARD.xp, name: 'progress', entries: [A, B, C1, C2, C3, C4].map((s) => ({ steamID: s, score: 700 })) }, { id: 6, name: 'rating', entries: [] }, { id: 7, name: 'points', entries: [] }, { id: 8, name: 'cp_bank', entries: [] },
+    { id: CB.solo, name: 'endless_board_solo', entries: [{ steamID: C1, score: v.packEndlessScore(176, 3e6), details: [3000000, BUILD] }, { steamID: C2, score: v.packEndlessScore(186, 9e6), details: [9000000, BUILD] }] },
+    { id: CB.twin, name: 'endless_board_solo_s1', entries: [{ steamID: C1, score: v.packEndlessScore(20, 0), details: [0, BUILD] }] },
+    { id: CB.over, name: 'endless_board_overall', entries: [] }, { id: BOARD.duo, name: 'endless_classic_duo', entries: [] }, { id: BOARD.solo, name: 'endless_classic_solo', entries: [] }];
+  return H.shardBoards(recs, boards);
+};
+const casRun = (files, env, script) => H.runCron(casWorld(), Object.assign({ REISSUE_FILE: casList() }, files || {}), env, script, 'reissue-list');
+const casTo = (r, sid) => H.postsOf(r, CB.solo, sid);
+const casUp = (r) => { const p = casTo(r, C1); return p.length === 1 && p[0].score === v.packEndlessScore(186, 0) && J(p[0].details) === J([0, BUILD]); };
+const casQuiet = (r, sids) => sids.every((s) => casTo(r, s).length === 0);
+const casNoXp = (r) => [C1, C2, C3, C4].every((s) => xpTo(r, s).length === 0);
+{
+  const dry = casRun(null, { APPLY_MMR: '0' });
+  T('[4b] the dry run prints the lines, writes and keeps nothing', dry.code === 0 && /reissue c-up: .* no xp; casual solo ladder 176\d{4} -> 1860000 \(depth 186\) \(W397\)/.test(dry.out) && dry.posts.filter((p) => /SetLeaderboardScore/.test(p.url)).length === 0 && J(rxOf(dry)) === '{}', dry.out.slice(-1500));
+  const r = casRun();
+  T('[4b] his row at 176 -> 186: one write, the bank 0, the build of his row kept', r.code === 0 && casUp(r), J(casTo(r, C1)) + r.out.slice(-1500));
+  T('[4b] a row at 186 with a bank stands (not lowered to the bare 186); no row -> written, build 0', casQuiet(r, [C2]) && casTo(r, C3).length === 1 && casTo(r, C3)[0].score === v.packEndlessScore(12, 0) && J(casTo(r, C3)[0].details) === J([0, 0]), J([casTo(r, C2), casTo(r, C3)]));
+  T('[4b] no XP moves; an entry that asks for xp too is not read at all', casNoXp(r) && casQuiet(r, [C4]) && J(Object.keys(rxOf(r)).sort()) === J(['c-high', 'c-new', 'c-up']) && rxOf(r)['c-up'].xp === 0 && rxOf(r)['c-up'].b === 1860000 && rxOf(r)['c-high'].b === 0, J(rxOf(r)));
+  T('[4b] the season twin and the classic ladders are not written', [CB.twin, BOARD.solo, BOARD.duo].every((b) => [C1, C2, C3].every((s) => H.postsOf(r, b, s).length === 0)));
+  const ov = H.postsOf(r, CB.over, C1);
+  T('[4b] the composite casual ladder follows in the same run (186, one player)', ov.length === 1 && ov[0].score === 18600 && J(ov[0].details) === J([18600, BUILD, 1]), J(ov));
+  const s1 = casRun(null, { SEASON_NOW: '2027-01-03T04:00:00Z' });
+  T('[4b] inside season 1: the lifetime row is raised, his season row is not', s1.code === 0 && casUp(s1) && H.postsOf(s1, CB.twin, C1).length === 0, s1.code + ' ' + J(casTo(s1, C1)) + s1.out.slice(-1500));
+  const un = casRun(null, { STUB_THROW: J(['RequestAroundUser&steamid=' + C1 + '&leaderboardid=' + CB.solo + '&']) });
+  T('[4b] his ladder row not read: that entry waits (no write, not done), the others go on; the next run raises it', un.code === 0 && casQuiet(un, [C1]) && !rxOf(un)['c-up'] && !!rxOf(un)['c-new'] && /reissue c-up: .* casual solo row read failed .* waits/.test(un.out)
+    && casUp(casRun(H.advance(un.state, 5 * 60000))), un.code + un.out.slice(-1200));
+  const nw = casRun(null, { STUB_FAIL_POST: J({ endless_board_solo: 500 }) }), nw2 = casRun(H.advance(nw.state, 5 * 60000));
+  T('[4b] the ladder write failed: the entry is done, the row owed is written by the next run', nw.code === 0 && !!rxOf(nw)['c-up'] && nw2.code === 0 && casUp(nw2) && !/reissue c-/.test(nw2.out), J(casTo(nw2, C1)) + nw2.out.slice(-1200));
+  const again = casRun(H.advance(r.state, 5 * 60000));
+  T('[4b] the next run writes nothing again (rx), also over a board that still reads 176', again.code === 0 && casQuiet(again, [C2, C3]) && !/reissue c-/.test(again.out) && Object.keys(rxOf(again)).length === 3, J(casTo(again, C1)) + again.out.slice(-800));
+}
 // ---- [5] wiring ----
 {
   const SRC = H.SRC;
   const iStep = SRC.indexOf('const rl = loadReissue(REISSUE_FILE, KEY_CHANNEL, nowMs);');
   T('[5] the step sits after the settle loop (the likes lane) and before the dry-run return and the write-ahead save', iStep > SRC.indexOf('await processLikes(likeKeys, xpId ? xpState : null);')
     && SRC.indexOf("if (!APPLY_MMR) { console.log('APPLY_MMR=0 dry-run, nothing written'); return; }", iStep) < SRC.indexOf('// ---- O124 seedcap corrections', iStep) && iStep < SRC.indexOf('const saveSettled = (checkpoint) => {'));
-  T('[5] a failing per-account ladder read leaves the entry (try / catch -> waits, before any XP)', /try \{ row = ladderRowScore\(F\.name, await readUserEntry\(F\.id, sid, 'reissue classic ' \+ F\.low\)\); \}\n\s*catch \(err\) \{ nWait\+\+;[^\n]*-- waits \(W397\)'\); continue; \}/.test(SRC)
+  T('[5] a failing per-account ladder read leaves the entry (try / catch -> waits, before any XP)', /try \{ const en = await readUserEntry\(F\.id, sid, 'reissue ' \+ fl\)[^\n]*\}\n\s*catch \(err\) \{ nWait\+\+;[^\n]*-- waits \(W397\)'\); continue; \}/.test(SRC)
     && SRC.indexOf("catch (err) { nWait++;") < SRC.indexOf('const bm = xpBoostMult(xpLevelOf(xp[sid] | 0), !!(spSet && spSet.has(sid)));'));
   T('[5] the writes go through the settle\'s own pools (changedXp + the classic ladder pools: write-ahead, retries)', /if \(st\.gain > 0\) \{ xp\[sid\] = was \+ st\.gain; changedXp\[sid\] = xp\[sid\]; \}/.test(SRC) && /F\.changed\[sid\] = e\.team \?/.test(SRC));
+  T('[5] casual-solo names the casual one-player pool (its best map, its write pool, its board), no season one', SRC.indexOf("e.board === 'casual-solo' ? { id: enSoloId, best: endlessSoloBest, changed: changedEndlessSolo, name: ENDLESS_LB_SOLO } : null;") > 0);
   T('[5] the done mark lives in the chain memory saved with the settle (saveSettled -> saveSolo)', /\(soloState\.rx = soloState\.rx \|\| \{\}\)\[e\.id\] = \{ t: nowMs, xp: st\.gain, b: st\.packed \};/.test(SRC) && /saveSolo\(soloState, nowMs\);\n\s*saveConfessions/.test(SRC));
 }
 // ---- [6] mutations ----
@@ -205,6 +257,7 @@ function mutant(pairs) {
     ['until ignored', [['if (!(until > nowMs)) return null;\n  const ents', 'const ents']], (m) => m.loadReissue(REAL, 'ea', Date.parse('2027-02-01T00:00:00Z')) !== null],
     ['the x0.5 of classic dropped', [['Math.round(computeXpEndless(xp[0], xp[1], bm) * CLASSIC.XP_MUL)', 'Math.round(computeXpEndless(xp[0], xp[1], bm))']], (m) => m.reissueXpGain([15, 40], 1) !== 113],
     ['KeepBest dropped (the target written over a higher row)', [['return { gain, packed: packed > have ? packed : 0 };', 'return { gain, packed };']], (m) => m.reissueStep({ xp: [15, 44], board: 'classic-duo', depth: 44 }, m.packClassicScore(50, 0), null, 1).packed !== 0],
+    ['casual-solo takes xp (paid as classic)', [["    if (board === 'casual-solo' && e.xp != null) continue;\n", '']], (m) => !!m.loadReissue(listAt(Object.assign(good(), { entries: { x: { pid: P(5), xp: [2, 9], board: 'casual-solo', depth: 9 } } }), 'mx'), 'ea', NOW)],
     ['the duo team check dropped', [['team[0] !== team[1] && team.indexOf(e.pid) >= 0', 'true']], (m) => !!m.loadReissue(listAt(Object.assign(good(), { entries: { x: { pid: P(5), board: 'classic-duo', depth: 9, team: [P(6), P(7)] } } }), 'mt'), 'ea', NOW)],
   ];
   for (const [name, pairs, isRed] of pure) {
@@ -219,6 +272,12 @@ function mutant(pairs) {
     ['the done mark not kept', [['(soloState.rx = soloState.rx || {})[e.id] = { t: nowMs, xp: st.gain, b: st.packed };', '']],
       (p) => { const r = run(null, null, null, p); const a = run(null, H.advance(r.state, 5 * 60000), null, p); return xpTo(a, S4).length > 0; }],
     ['the ban check dropped', [["if (bans && bans.has(sid)) { nWait++; console.log(tag + ' fully banned -- waits (W397)'); continue; }", '']], (p) => xpTo(run({ ban: [S4] }, null, null, p), S4).length > 0],
+    ['casual-solo written to the classic pool', [["{ id: enSoloId, best: endlessSoloBest, changed: changedEndlessSolo, name: ENDLESS_LB_SOLO } : null;", '{ id: enClassicSoloId, best: endlessClassicSoloBest, changed: changedEndlessClassicSolo, name: ENDLESS_LB_CLASSIC_SOLO } : null;']], (p) => !casUp(casRun(null, null, p))],
+    ['casual-solo writes the season twin', [["changed: changedEndlessSolo, name: ENDLESS_LB_SOLO } : null;", "changed: new Proxy({}, { set: (o, k, w) => { changedEndlessSolo[k] = w; changedEndlessSoloSeason[k] = w; return true; } }), name: ENDLESS_LB_SOLO } : null;"]],
+      (p) => { const r = casRun(null, { SEASON_NOW: '2027-01-03T04:00:00Z' }, p); return r.code === 0 && H.postsOf(r, CB.twin, C1).length > 0; }],
+    ['the build of his row dropped', [["if (en && e.board === 'casual-solo') build = decodeDetails(en.detailData)[1] >>> 0;", '']], (p) => !casUp(casRun(null, null, p))],
+    ['KeepBest dropped on the casual ladder', [['return { gain, packed: packed > have ? packed : 0 };', 'return { gain, packed };']], (p) => casTo(casRun(null, null, p), C2).length > 0],
+    ['the casual done mark not kept', [['(soloState.rx = soloState.rx || {})[e.id] = { t: nowMs, xp: st.gain, b: st.packed };', '']], (p) => { const r = casRun(null, null, p); const a = casRun(H.advance(r.state, 5 * 60000), null, p); return /reissue c-/.test(a.out); }],
     ['the teammate check dropped (a duo row without its team)', [[" || (e.team || []).some((p) => !sidOf[p])) { nWait++;", ') { nWait++;']], (p) => { const r = run({ noXp: [S3] }, null, null, p); return xpTo(r, S2).length > 0; }],
     ['the dry run keeps the step (the step after the dry-run return)', [["  if (!APPLY_MMR) { console.log('APPLY_MMR=0 dry-run, nothing written'); return; }\n", ''], ['  // W397: the one-shot reissue list (REISSUE_FILE, loadReissue)', "  if (!APPLY_MMR) { console.log('APPLY_MMR=0 dry-run, nothing written'); return; }\n  // W397: the one-shot reissue list (REISSUE_FILE, loadReissue)"]],
       (p) => !/reissue r-solo: /.test(run(null, null, { APPLY_MMR: '0' }, p).out)],

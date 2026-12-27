@@ -7,7 +7,7 @@
 //   no publisher key, no salt, nothing written, no request sent:
 //   - the XP layers and the XP they pay at boost x1.0 and at the highest boost (level x1.3 + supporter pack = x1.4): the job
 //     pays at the account's own boost on the run it applies the entry (his level is not in the public state);
-//   - the classic ladder target (packed key, tie part 0) -- written only if his row on Steam is below it (KeepBest, read then);
+//   - the ladder target (classic, or casual one-player; packed key, tie part 0) -- written only if his row on Steam is below it (KeepBest, read then);
 //   - what the public state says today about the entry's run: the layer this job credited (endless-solo.json runs[run].max,
 //     final / a gap settle), the deepest layer the seed-cap auditor saw for this account on that seed (seedcap.json chain), and
 //     whether the entry is done already (endless-solo.json rx).
@@ -36,7 +36,7 @@ function planRows(list, raw, solo, seedcap) {
     return {
       id: e.id, pid: e.pid.slice(0, 8),
       xp: e.xp ? { layers: e.xp[1] - e.xp[0], from: e.xp[0], to: e.xp[1], at1: v.reissueXpGain(e.xp, 1), atMax: v.reissueXpGain(e.xp, hi) } : null,
-      board: e.board ? { name: e.board, depth: e.depth, packed: v.packClassicScore(e.depth, 0), team: (e.team || []).map((p) => p.slice(0, 8)) } : null,
+      board: e.board ? { name: e.board, depth: e.depth, packed: v.reissuePacked(e.board, e.depth), team: (e.team || []).map((p) => p.slice(0, 8)) } : null,
       run: r.run ? { max: run ? run.max | 0 : null, final: run ? !!run.final : null, gap: !!(run && run.gapT != null), reached: ch ? ch.d | 0 : null } : null,
       done: rx[e.id] || null,
     };

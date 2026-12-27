@@ -4053,19 +4053,21 @@ function loadResettleFree(file, nowMs) {
 //   and says what it is owed: xp [from, to] = the classic depth XP of the layers from -> to (computeXpEndless at the account's
 //   level boost this run x CLASSIC.XP_MUL, the settle's own formula), and optionally a classic lifetime ladder (board
 //   'classic-solo' / 'classic-duo') raised to `depth` -- KeepBest against the row Steam holds for him (read for him alone this
-//   run), tie part 0, the duo row naming `team` (seat order). Each entry is done once: soloState.rx[id] records it with the
-//   settle's state (written ahead of the board writes, Q334), and the writes ride the settle's own XP / ladder pools (their
-//   retries included). The pseudonym maps to his Steam ID through this run's XP board read; an account not found there, a
+//   run), tie part 0, the duo row naming `team` (seat order). Board 'casual-solo' (2026-12-27) = the casual one-player lifetime
+//   ladder, the same way (his row's build stays on it, for the hub's icons); its season twin is not written, and such an entry
+//   takes no xp -- these layers are priced as classic ones (x0.5), a casual run's XP goes on the give-back list. Each entry is done
+//   once: soloState.rx[id] records it with the settle's state (written ahead of the board writes, Q334), and the writes ride the
+//   settle's own XP / ladder pools (their retries included). The pseudonym maps to his Steam ID through this run's XP board read; an account not found there, a
 //   fully banned one, or a ladder read that fails leaves the entry for a later run. Nothing is ever lowered (architecture
 //   decision 10). Inert past `until`, on another channel than `channel`, or when the file is absent / unreadable. The APPLY_MMR=0
 //   dry run prints the same lines and keeps nothing. Only the main path runs it (a run that settles anything); the quiet
 //   returns at the top of main() do not (EA traffic reaches the main path every few runs).
 const REISSUE_FILE = process.env.REISSUE_FILE || require('path').join(__dirname, 'lists', 'reissue.json');   // (beside the code: config, not state)
-const REISSUE_BOARDS = ['classic-solo', 'classic-duo'];
+const REISSUE_BOARDS = ['classic-solo', 'classic-duo', 'casual-solo'];
 const REISSUE_PID = /^[0-9a-f]{16}$/;
 // the list as this run reads it: { until, entries: [{ id, pid, xp: [from, to] | null, board | null, depth, team | null }] } | null.
 //   A malformed entry is skipped on its own (the others stand); xp needs 0 <= from < to, a board needs a depth >= 1, a duo board
-//   a team of two pseudonyms naming the entry's own account.
+//   a team of two pseudonyms naming the entry's own account; a casual-solo entry has no xp (the x0.5 below is classic's).
 function loadReissue(file, channel, nowMs) {
   let j = null;
   try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; }
@@ -4083,6 +4085,7 @@ function loadReissue(file, channel, nowMs) {
     const board = e.board == null ? null : String(e.board);
     if (board != null && REISSUE_BOARDS.indexOf(board) < 0) continue;
     if (board && !(isDepth(e.depth) && e.depth >= 1)) continue;
+    if (board === 'casual-solo' && e.xp != null) continue;
     const team = board === 'classic-duo' && Array.isArray(e.team) ? e.team.map(String) : null;
     if (board === 'classic-duo' && !(team && team.length === 2 && team.every((p) => REISSUE_PID.test(p)) && team[0] !== team[1] && team.indexOf(e.pid) >= 0)) continue;
     if (!xp && !board) continue;
@@ -4182,13 +4185,15 @@ function loadLpGiveback(file, channel, nowMs) {
 }
 // the classic depth XP of an entry's layers at boost bm (creditXpEndless: computeXpEndless x CLASSIC.XP_MUL, rounded)
 function reissueXpGain(xp, bm) { return xp ? Math.round(computeXpEndless(xp[0], xp[1], bm) * CLASSIC.XP_MUL) : 0; }
-// pure: what this run does for one open entry. row = his ladder row as read for him (classicRowScore; null = no row; ignored
+// the ladder key of an entry: its depth, tie part 0, in that ladder's own packing
+function reissuePacked(board, depth) { return board === 'casual-solo' ? packEndlessScore(depth, 0) : packClassicScore(depth, 0); }
+// pure: what this run does for one open entry. row = his ladder row as read for him (ladderRowScore; null = no row; ignored
 //   without a board); best = the ladder's best map value this run (null = none; a settle of this run may have raised it); bm =
 //   his boost. -> { gain, packed } (packed 0 = the ladder is not written: no board, or his row stands at or above the target)
 function reissueStep(e, row, best, bm) {
   const gain = reissueXpGain(e.xp, bm);
   if (!e.board) return { gain, packed: 0 };
-  const packed = packClassicScore(e.depth, 0);
+  const packed = reissuePacked(e.board, e.depth);
   const have = Math.max(row == null ? -1 : row, best == null ? -1 : best);
   return { gain, packed: packed > have ? packed : 0 };
 }
@@ -21415,22 +21420,24 @@ async function main() {
         if (!xpId || !sid || (e.team || []).some((p) => !sidOf[p])) { nWait++; console.log(tag + (e.team ? ' (team ' + e.team.map((p) => p.slice(0, 8)).join('+') + ')' : '') + ' not on this run\'s XP board read -- waits (W397)'); continue; }
         if (bans && bans.has(sid)) { nWait++; console.log(tag + ' fully banned -- waits (W397)'); continue; }
         const F = e.board === 'classic-solo' ? { id: enClassicSoloId, best: endlessClassicSoloBest, changed: changedEndlessClassicSolo, name: ENDLESS_LB_CLASSIC_SOLO, low: 'solo' }
-          : e.board === 'classic-duo' ? classicFam.DUO : null;
-        let row = null;
+          : e.board === 'classic-duo' ? classicFam.DUO
+          : e.board === 'casual-solo' ? { id: enSoloId, best: endlessSoloBest, changed: changedEndlessSolo, name: ENDLESS_LB_SOLO } : null;
+        const fl = e.board === 'casual-solo' ? 'casual solo' : F ? 'classic ' + F.low : '';
+        let row = null, build = 0;
         if (F) {
-          if (!F.id) { nWait++; console.log(tag + ' classic ' + F.low + ' board unresolved -- waits (W397)'); continue; }
-          try { row = ladderRowScore(F.name, await readUserEntry(F.id, sid, 'reissue classic ' + F.low)); }
-          catch (err) { nWait++; console.log(tag + ' classic ' + F.low + ' row read failed (' + String((err && err.message) || err).slice(0, 80) + ') -- waits (W397)'); continue; }
+          if (!F.id) { nWait++; console.log(tag + ' ' + fl + ' board unresolved -- waits (W397)'); continue; }
+          try { const en = await readUserEntry(F.id, sid, 'reissue ' + fl); row = ladderRowScore(F.name, en); if (en && e.board === 'casual-solo') build = decodeDetails(en.detailData)[1] >>> 0; }
+          catch (err) { nWait++; console.log(tag + ' ' + fl + ' row read failed (' + String((err && err.message) || err).slice(0, 80) + ') -- waits (W397)'); continue; }
         }
         const bm = xpBoostMult(xpLevelOf(xp[sid] | 0), !!(spSet && spSet.has(sid)));
         const st = reissueStep(e, row, F ? F.best[sid] : null, bm);
-        if (st.packed) { F.best[sid] = st.packed; F.changed[sid] = e.team ? { s: st.packed, ts: 0, team: e.team.map((p) => sidOf[p]) } : { s: st.packed, ts: 0 }; }
+        if (st.packed) { F.best[sid] = st.packed; F.changed[sid] = e.team ? { s: st.packed, ts: 0, team: e.team.map((p) => sidOf[p]) } : build ? { s: st.packed, ts: 0, build } : { s: st.packed, ts: 0 }; }
         const was = xp[sid] | 0;
         if (st.gain > 0) { xp[sid] = was + st.gain; changedXp[sid] = xp[sid]; }
         (soloState.rx = soloState.rx || {})[e.id] = { t: nowMs, xp: st.gain, b: st.packed };
         nDone++;
         console.log(tag + ' = ' + plog(sid) + (e.xp ? ' xp layers ' + e.xp[0] + '->' + e.xp[1] + (bm !== 1 ? ' boost x' + bm : '') + ' x' + CLASSIC.XP_MUL + ' +' + st.gain + ' (' + was + ' -> ' + (xp[sid] | 0) + ')' : ' no xp')
-          + (F ? '; classic ' + F.low + ' ladder ' + (st.packed ? (row == null ? 'no row' : row) + ' -> ' + st.packed + ' (depth ' + e.depth + ')' : 'row ' + row + ' already at or above depth ' + e.depth + ' -- not written') : '') + ' (W397)');
+          + (F ? '; ' + fl + ' ladder ' + (st.packed ? (row == null ? 'no row' : row) + ' -> ' + st.packed + ' (depth ' + e.depth + ')' : 'row ' + row + ' already at or above depth ' + e.depth + ' -- not written') : '') + ' (W397)');
       }
       RUN.reissue = nDone + ' / ' + nWait;
     }
@@ -22353,7 +22360,7 @@ Object.assign(module.exports, { START_PROOF_ENFORCE, startProof, proofState, pro
 Object.assign(module.exports, { LIKE: likePlan.LIKE, LIKES_FILE, LIKE_BOX_LB, LIKE_COUNT_LB, loadLikes, saveLikes });   // O520 likes lane (client knife 5.4d, W79; test/likes-lane.js)
 Object.assign(module.exports, { rankedSeatMaskOf, mtSansSeats, seatAppliesLp, anyAppliesLp, SEAT_MASK_BASES });   // O716 one queue for quick + ranked: the ranked-seat mask (test/seat-mask.js)
 Object.assign(module.exports, { RESETTLE_FILE, loadResettleFree });   // Q413 / O920 / O922 one-shot re-settlement (test/resettle-once.js)
-Object.assign(module.exports, { REISSUE_FILE, REISSUE_BOARDS, loadReissue, reissueXpGain, reissueStep });   // W397 one-shot reissue list (test/reissue-list.js)
+Object.assign(module.exports, { REISSUE_FILE, REISSUE_BOARDS, loadReissue, reissueXpGain, reissuePacked, reissueStep });   // W397 one-shot reissue list (test/reissue-list.js)
 Object.assign(module.exports, { pwSealName, pwOpenName, pwMapNames, pwKeys });   // O807 (test/pending-writes-no-names.js; the test harnesses open the file with pwMapNames)
 Object.assign(module.exports, { GONE_RETRY_MS, goneHolds, PENDING_W_MAX_MS, PENDING_W_FIELDS });   // O775 waiting writes of accounts answered result 27 (test/pending-writes-gone.js)
 Object.assign(module.exports, { coopResumePerkLoose, PERK_SHAPE_WHY });   // O922 casual co-op resume tolerance (test/coop-resume-perk-loose.js)

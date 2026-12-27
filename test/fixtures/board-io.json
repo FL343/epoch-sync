@@ -829,7 +829,7 @@
    "guard": "eb"
   },
   {
-   "sig": "validate.js | read1 | main | 'reissue classic ' + F.low",
+   "sig": "validate.js | read1 | main | 'reissue ' + fl",
    "n": 1,
    "class": "guard",
    "note": "W397 one-shot reissue: written only above max(row, best map) -- the best map is el-overlaid",
