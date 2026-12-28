@@ -1,44 +1,44 @@
-ELP shadow (O759 / O760) -- day 20261227, season 0. SHADOW ONLY: nothing is written to Steam or to the reconcile state.
+ELP shadow (O759 / O760) -- day 20261228, season 0. SHADOW ONLY: nothing is written to Steam or to the reconcile state.
 
 O760 pass lines: official (head-count blend, published) vs shadow (hybrid log-normal fit + credibility vs prior, TAU 0.3 + EMA 0.3)
 
-[solo] placed N 1295 | official: table 20261227, w 1 | shadow prior: preset | smoothed with 20261226
+[solo] placed N 1301 | official: table 20261228, w 1 | shadow prior: preset | smoothed with 20261227
   tier             bronze   silver     gold platinum  diamond   master grandmas
   official             14       30       35       41       54       79      111
-  shadow                5       16       25       31       38       49       62
-  diff                 -9      -14      -10      -10      -16      -30      -49
+  shadow                5       17       25       31       38       50       63
+  diff                 -9      -13      -10      -10      -16      -29      -48
   credibility        0.99     0.99     0.99     0.99     0.99     0.97     0.96
-  est. error         2.6%     2.5%     2.6%     2.9%     3.5%     4.8%     6.4%
-  jump vs prev       0.1%     0.2%     0.3%     0.4%     0.4%     0.5%     0.5%
-  empirical             6       17       26       30       37       50       67   (the live reading the official job uses at w 1)
-  fit: mu 2.923, sigma 0.484 over 648 players (levels: 5.5 / 16.7 / 25.2 / 31.2 / 39.0 / 50.3 / 64.2)
-  placed players whose skill tier would differ under the shadow lines: 794 of 1295
+  est. error         2.6%     2.5%     2.6%     2.9%     3.5%     4.8%     6.3%
+  jump vs prev       0.5%     0.4%     0.4%     0.4%     0.4%     0.4%     0.5%
+  empirical             6       17       26       30       37       49       63   (the live reading the official job uses at w 1)
+  fit: mu 2.927, sigma 0.483 over 651 players (levels: 5.6 / 16.8 / 25.3 / 31.4 / 39.1 / 50.5 / 64.4)
+  placed players whose skill tier would differ under the shadow lines: 777 of 1301
 
-[duo] placed N 993 | official: table 20261227, w 1 | shadow prior: preset | smoothed with 20261226
+[duo] placed N 1010 | official: table 20261228, w 1 | shadow prior: preset | smoothed with 20261227
   tier             bronze   silver     gold platinum  diamond   master grandmas
   official             14       30       32       35       39       47       57
   shadow                7       19       26       30       34       40       47
   diff                 -7      -11       -6       -5       -5       -7      -10
   credibility        0.99     0.99     0.99     0.99     0.98     0.97     0.94
-  est. error         3.0%     2.8%     3.0%     3.3%     4.0%     5.5%     7.3%
-  jump vs prev       1.7%     1.0%     0.5%     0.3%     0.1%     0.1%     0.3%
-  empirical             7       20       27       30       33       42       53   (the live reading the official job uses at w 1)
-  fit: mu 3.099, sigma 0.288 over 497 players (levels: 7.0 / 19.4 / 26.5 / 30.2 / 34.4 / 40.0 / 46.6)
-  placed players whose skill tier would differ under the shadow lines: 599 of 993
+  est. error         3.0%     2.8%     3.0%     3.3%     3.9%     5.5%     7.2%
+  jump vs prev       2.4%     1.2%     0.4%     0.2%     0.0%     0.2%     0.3%
+  empirical             7       20       27       30       33       41       51   (the live reading the official job uses at w 1)
+  fit: mu 3.104, sigma 0.284 over 505 players (levels: 7.3 / 19.7 / 26.6 / 30.2 / 34.4 / 39.9 / 46.4)
+  placed players whose skill tier would differ under the shadow lines: 619 of 1010
 
-[trio] placed N 107 | official: table 20261227, w 0.167 | shadow prior: preset | smoothed with 20261226
+[trio] placed N 107 | official: table 20261228, w 0.167 | shadow prior: preset | smoothed with 20261227
   tier             bronze   silver     gold platinum  diamond   master grandmas
   official             24       30       33       36       39       44       48
-  shadow                6       17       24       29       36       44       52
-  diff                -18      -13       -9       -7       -3        0       +4
+  shadow                6       17       24       30       36       44       52
+  diff                -18      -13       -9       -6       -3        0       +4
   credibility        0.92     0.92     0.92     0.90     0.86     0.76     0.65
   est. error         9.1%     8.6%     9.1%    10.2%    12.1%    16.8%    22.1%
-  jump vs prev       0.1%     0.6%     0.8%     0.7%     0.7%     0.6%     0.5%
+  jump vs prev       0.1%     0.4%     0.5%     0.5%     0.5%     0.4%     0.3%
   empirical             6       20       29       33       36       38       40   (the live reading the official job uses at w 1)
   fit: mu 2.976, sigma 0.418 over 54 players (levels: 6.0 / 17.5 / 25.5 / 30.7 / 37.1 / 46.3 / 57.4)
   placed players whose skill tier would differ under the shadow lines: 67 of 107
 
-[quad] placed N 60 | official: table 20261227, w 0.033 | shadow prior: preset | smoothed with 20261226
+[quad] placed N 60 | official: table 20261228, w 0.033 | shadow prior: preset | smoothed with 20261227
   tier             bronze   silver     gold platinum  diamond   master grandmas
   official             27       31       35       38       42       47       51
   shadow                5       14       20       27       36       46       55
