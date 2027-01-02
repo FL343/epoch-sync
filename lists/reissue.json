@@ -1,7 +1,7 @@
 {
   "v": 1,
   "channel": "ea",
-  "until": "2027-01-01T00:00:00Z",
+  "until": "2027-01-12T00:00:00Z",
   "about": "W397 (cloud workbench, 2026-11-29): one-shot top-up of five accounts whose classic endless runs settled short of the depth they reached (advisory draft W395; the user chose option one on 2026-11-28 -- top up, take nothing -- and on 2026-11-29 to land it once reviewed). validate.js loadReissue reads this file; each entry is done once (endless-solo.json rx). Pseudonyms only. Basis = public state: seedcap.json chain (the deepest layer each account reached on the run's seed) and endless-solo.json runs (the layer this job credited), at state commits 5ef45f045 (2026-11-28 07:03Z) and 71759e36d (2026-11-28 17:22Z).",
   "entries": {
     "w395-solo-c0293dff": {
@@ -39,6 +39,30 @@
       "xp": [14, 39],
       "run": "T|61b560c5a327768f+e7fdda8db3f4df51|0|1123866155",
       "note": "same run, seedcap chain 39. No ladder (48 already)."
+    },
+    "a115-solo-3d6f8580": {
+      "pid": "3d6f8580d7802655",
+      "board": "classic-solo",
+      "depth": 12,
+      "note": "A115: the layer his signed run reached after a resume; this job settled it at 11. XP in giveback.json (a115-xp)."
+    },
+    "a115-solo-03e3fabc": {
+      "pid": "03e3fabc2390a0ba",
+      "board": "classic-solo",
+      "depth": 53,
+      "note": "A115: the layer his signed run reached after a resume; this job settled it at 20. XP in giveback.json (a115-xp)."
+    },
+    "a115-solo-476a30de": {
+      "pid": "476a30de944fcb75",
+      "board": "classic-solo",
+      "depth": 5,
+      "note": "A115: the layer his signed run reached after a resume; this job settled it at 4. XP in giveback.json (a115-xp)."
+    },
+    "a115-casual-5f85f586": {
+      "pid": "5f85f586f8139e03",
+      "board": "casual-solo",
+      "depth": 186,
+      "note": "A115: the layer his signed run reached after a resume; this job settled it at 176. XP in giveback.json (a115-xp)."
     }
   }
 }
