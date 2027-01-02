@@ -14,7 +14,11 @@
 //       each line on the curve, then the higher, a tie his own -- also where the points are those of before and only the line is not
 //   [6] the second loss factor (TOP_CURVE_HIGH_*): the same random tables at x 0.5, x 2 and x 4 from 9500: at 1 or less nobody loses
 //       more than without the curve, over 1 only who stands at 9500 and over -- never a PROTECTED loss or a turned brawl
-//   [7] the numbers: the ranges, anything else = off and said why; the lines of validate.yml (literals the recovery layers can replay)
+//   [7] the numbers: the ranges, anything else = off and said why; the lines of validate.yml (literals the recovery layers can replay),
+//       and what they say today (LIVE), to the letter
+//   [9] the numbers in force: a loss costs what it always did, a gain is the one of the tables above
+//   The tables run on a loss x 0.6 (ENV, the numbers of season 0), whatever is in force: at x 1 no loss moves, and most of the
+//     mutations below could not be told from the real thing.
 //   [8] over the REAL main(): a match of three at 8500-9500 settles on the curve (the board, the receipt, the log's tag after the
 //       points, the rush shadow's line), off = every write of before, numbers out of range = off with a warning; the lone-1V1 payment
 //       and lateShadow take the same line
@@ -31,6 +35,8 @@ const J = JSON.stringify, SRC = fs.readFileSync(path.join(H.ROOT, 'top-curve.js'
 const load = (src) => { const m = { exports: {} }; new Function('module', 'exports', src).call(m.exports, m, m.exports); return m.exports; };
 const PP = require(path.join(H.ROOT, 'points-plan.js')), TC = require(path.join(H.ROOT, 'top-curve.js'));
 const ENV = { TOP_CURVE: '1', TOP_CURVE_FROM: '8000', TOP_CURVE_TO: '9999', TOP_CURVE_LOSS: '0.6' }, envOf = (o) => Object.assign({}, ENV, o || {});
+// the numbers in force: the lines of validate.yml's run step, all of them. Another number there = this line in the same push
+const LIVE = { TOP_CURVE: '1', TOP_CURVE_FROM: '8000', TOP_CURVE_TO: '9999', TOP_CURVE_LOSS: '1' };
 const onOf = (M, o) => { const p = M.parse(envOf(o), PP); if (!p.cfg) throw new Error('not usable: ' + p.bad); return M.wrap(PP, p.cfg); };
 const line = (S, cur, rank, pc, rush, plan) => S(cur, plan || null, rank, pc, Object.assign({ topSoft: true }, rush > 1 ? { rush } : {}));
 const CONV = { adjDelta: -10, flag: 0, won: false, conv: true }, PROT = { adjDelta: -12, flag: 2, won: false };
@@ -56,11 +62,11 @@ const linesOf = (S, t) => { const pl = PP.matchPlan(t.ps, t.mt, t.tm, t.rush); r
 // the line by the book: the rule written out again on settleLine's own pieces -- each of the two lines of a turned brawl by itself, then
 //   the higher one; the landing under 8000 (7850; a protected loss stops on 8000; a turned brawl by his own points)
 //   (hi: the second loss factor, from 9500; a protected loss and a turned brawl take the smaller of the two)
-function byBook(t, p, end, hi) { const pl = PP.matchPlan(t.ps, t.mt, t.tm, t.rush); return byRow(p.lp, pl && pl[p.steamID], p.rank, t.ps.length, { rush: t.rush, sprint: t.sprint }, end, hi); }
-function byRow(lp, row, rank, pc, mode, end, hi) {
+function byBook(t, p, end, hi, loss) { const pl = PP.matchPlan(t.ps, t.mt, t.tm, t.rush); return byRow(p.lp, pl && pl[p.steamID], p.rank, t.ps.length, { rush: t.rush, sprint: t.sprint }, end, hi, loss); }
+function byRow(lp, row, rank, pc, mode, end, hi, loss) {
   const p = { lp }, w = Math.min(1, (lp - 8000) / (end - 8000));
   const one = (r, sprint) => {
-    const l = PP.settleLine(lp, r, rank, pc, Object.assign({ topSoft: true }, mode, { sprint })), d = l.d0, conv = !!(r && r.conv) || !!mode.conv, safe = conv || !!(r && r.flag === 2), slope = 1 - 0.4 * w;
+    const l = PP.settleLine(lp, r, rank, pc, Object.assign({ topSoft: true }, mode, { sprint })), d = l.d0, conv = !!(r && r.conv) || !!mode.conv, safe = conv || !!(r && r.flag === 2), slope = 1 - (loss ? 1 - loss : 0.4) * w;
     const b = (Math.round(d > 0 ? d * (1 - w) : d * (!hi || p.lp < 9500 ? slope : safe ? Math.min(slope, hi) : hi)) || 0);
     const prot = !!(r && r.flag === 2), e = p.lp + b >= 8000 ? b : prot ? 8000 - p.lp : conv ? b : Math.min(b, 7850 - p.lp);
     return { d0: b, d: e, nv: Math.max(0, Math.min(9999, p.lp + e)), won: l.won };
@@ -76,11 +82,11 @@ function endlessDiff(M) {
   return null;
 }
 // everything asked of the curve while it is on (the two ends it is meant for) -> the list of what is off
-const ENDS = [[9999, 0], [9500, 0]], HIGHS = [[9999, 0.5], [9999, 2], [9999, 4]];
+const ENDS = [[9999, 0], [9500, 0]], HIGHS = [[9999, 0.5], [9999, 2], [9999, 4]], LIVES = [[Number(LIVE.TOP_CURVE_TO), 0, Number(LIVE.TOP_CURVE_LOSS)]];
 function onOff(M, sets, tables) {
   const bad = new Set(), say = (x) => { if (bad.size < 12) bad.add(x); };
-  for (const [end, hi] of sets || ENDS) {
-    const next = maker(4231), S = onOf(M, Object.assign({ TOP_CURVE_TO: String(end) }, hi ? { TOP_CURVE_HIGH_FROM: '9500', TOP_CURVE_HIGH_LOSS: String(hi) } : {})), N = tables || 6000; let moved = 0, floors = 0, more = 0;
+  for (const [end, hi, loss] of sets || ENDS) {
+    const next = maker(4231), S = onOf(M, Object.assign({ TOP_CURVE_TO: String(end) }, loss ? { TOP_CURVE_LOSS: String(loss) } : {}, hi ? { TOP_CURVE_HIGH_FROM: '9500', TOP_CURVE_HIGH_LOSS: String(hi) } : {})), N = tables || 6000; let moved = 0, floors = 0, more = 0;
     for (let i = 0; i < N; i++) {
       const t = next(), o = linesOf(PP.settleLine, t), a = linesOf(S, t), pl = PP.matchPlan(t.ps, t.mt, t.tm, t.rush);
       t.ps.forEach((p, k) => {
@@ -94,12 +100,13 @@ function onOff(M, sets, tables) {
         if (x.nv < 8000 && y.nv >= 8000) say('left the tier: ' + at);
         if (x.clamped && x.nv >= 8000) say('a series landing at the top: ' + at);
         if (Object.is(x.d, -0) || Object.is(x.d0, -0)) say('-0: ' + at);
-        const b = byBook(t, p, end, hi);
+        if (loss === 1 && y.d <= 0 && J(x) !== J(y)) say('a loss moved at x 1: ' + at);
+        const b = byBook(t, p, end, hi, loss);
         if (x.d0 !== b.d0 || x.d !== b.d || x.nv !== b.nv || !!x.floor !== !!b.floor) say('not by the book (' + J(b) + '): ' + at + ' ' + J(x));
         if (!!x.was !== (b.d0 !== y.d0 || b.d !== y.d || !!b.floor !== !!y.floor) || (x.was && J(x.was) !== J(y))) say('was: ' + at + ' ' + J(x));
       });
     }
-    if (!(moved > N / 2 && floors > N / 60) || (hi > 1) !== (more > 0)) say('the curve moved only ' + moved + ' lines, ' + floors + ' of them on the floor; ' + more + ' lost more');
+    if (!(moved > N / (loss === 1 ? 4 : 2) && floors > N / 60) || (hi > 1) !== (more > 0)) say('the curve moved only ' + moved + ' lines, ' + floors + ' of them on the floor; ' + more + ' lost more');
   }
   return [...bad];
 }
@@ -221,6 +228,7 @@ T('[7] the numbers in force', J(CFG) === J({ from: 8000, to: 9999, loss: 0.6, hi
   const lit = Object.keys(env).length >= 4 && Object.values(env).every((x) => /^'[0-9.]+'$/.test(x)), vals = {}; for (const k of Object.keys(env)) vals[k] = env[k].slice(1, -1);
   T('[7] validate.yml run step: TOP_CURVE \'0\' or \'1\' and its numbers, quoted literals that make a curve when it is on', at > 0 && lit && /^[01]$/.test(vals.TOP_CURVE) && TC.parse(Object.assign({}, vals, { TOP_CURVE: '1' }), PP).cfg !== null, J(env));
   const elsewhere = fs.readdirSync(WF).filter((f) => /\.ya?ml$/.test(f) && f !== 'validate.yml' && /\bTOP_CURVE/.test(fs.readFileSync(path.join(WF, f), 'utf8')));
+  T('[7] ... and they are the numbers in force, to the letter: from 8000, to 9999, a loss x 1, no second loss factor', J(vals) === J(LIVE), J(vals));
   T('[7] TOP_CURVE on no other workflow (the twins have no points board)', elsewhere.length === 0, elsewhere.join(','));
 }
 
@@ -260,6 +268,10 @@ const OFFENV = envOf({ TOP_CURVE: '0' });
   T('[8] ... the log says the curve once a run, keeps "pts old+moved->new" whole and names the curve after it; not on a line it did not move',
     / \| pts 9000\+10->9010 .*\[TOP CURVE \+20 -> \+10\]/.test(on.line(A)) && / \| pts 9500-14->9486 .*\[TOP CURVE -20 -> -14\]/.test(on.line(C)) && !/TOP CURVE/.test(on.line(B)) && (on.out.match(/^top curve: on from 8000, no gain from 9999 on, a loss x 0\.6 there \(O1324\)$/gm) || []).length === 2, on.line(A));
   T('[8] ... the rush shadow\'s line takes it too: what a doubled match would settle is + 20, not + 40', /\[rush-shadow x2: \+20/.test(on.line(A)) && /\[rush-shadow x2: \+40/.test(off.line(A)), on.line(A));
+  const live = three(LIVE);
+  T('[9] over the real main(), the numbers in force: 9000 + 10, 8700 as it was, 9500 - 20 (the whole loss), its receipt the same, no curve named on it; the log says x 1 once a run',
+    live.ok && J(R3.map(live.pts)) === J([9010, 8700, 9480]) && live.receipt(A).delta === 10 && live.receipt(C).delta === -20 && /\[TOP CURVE \+20 -> \+10\]/.test(live.line(A)) && / \| pts 9500-20->9480/.test(live.line(C)) && !/TOP CURVE/.test(live.line(C) + live.line(B))
+    && (live.out.match(/^top curve: on from 8000, no gain from 9999 on, a loss x 1 there \(O1324\)$/gm) || []).length === 2 && !/::warning::top curve/.test(live.out), J(R3.map(live.pts)) + ' ' + live.line(C));
   T('[8] numbers out of range: off (every write as off) and a warning each run', bad.ok && bad.writes() === off.writes() && (bad.out.match(/::warning::top curve: off, its numbers are not usable \(TOP_CURVE_FROM \/ TOP_CURVE_TO/g) || []).length === 2, J(R3.map(bad.pts)));
 }
 // a ranked 1V1 only its winner wrote (Q184), paid in the job's other points line: the silent seat was counted once before by another opponent
@@ -314,6 +326,16 @@ T('[8] lateShadow (a late result\'s own line): - 20 off, - 14 on', lateOff(H.VAL
 const tieOff = (M) => { const row = Object.assign({}, CONV, { adjDelta: 0, flag: 2, floor: { adjDelta: 10, flag: 1, won: true, conv: true } }), l = line(onOf(M), 9984, 3, 4, 1, row); return J([l.d, !!l.floor, M.tag(l), M.plainNv(l)]); };
 T('[8] 9984 in a turned brawl, + 10 by the floor without the curve, the brawl\'s own + 0 with it: tagged', tieOff(TC) === J([0, false, ' [TOP CURVE +10 -> +0]', 9994]), tieOff(TC));
 
+// ---- [9] the numbers in force ----
+const liveOff = (M) => {
+  const c = M.parse(LIVE, PP).cfg, c0 = M.parse(ENV, PP).cfg; if (!c) return 'off';
+  for (let cur = 8000; cur <= 9999; cur++) for (let d = 1; d <= 60; d++) { if (M.bend(c, cur, -d) !== -d || M.bend(c, cur, -d, true) !== -d) return 'a loss of ' + d + ' at ' + cur; if (M.bend(c, cur, d) !== M.bend(c0, cur, d)) return 'a gain of ' + d + ' at ' + cur; }
+  const S1 = M.wrap(PP, c), t = [8500, 9000, 9500, 9800, 9900, 9999].map((x) => [line(S1, x, 1, 6).d, line(S1, x, 6, 6).d]);
+  return J(t) === J([[15, -20], [10, -20], [5, -20], [2, -20], [1, -20], [0, -20]]) ? null : J(t);
+};
+T('[9] every loss -1..-60 at every score 8000-9999 is what it was, every gain the one of the tables above; place 1 / 6 of a fair six: 8500 +15/-20, 9000 +10/-20, 9500 +5/-20, 9800 +2/-20, 9900 +1/-20, 9999 0/-20', liveOff(TC) === null, liveOff(TC));
+{ const off = onOff(TC, LIVES); T('[9] the random tables on the numbers in force: every line by the book, no loss moves', off.length === 0, off.join(' | ').slice(0, 900)); }
+
 // ---- [M] mutations ----
 function mut(name, from, to, red) {
   if (SRC.split(from).length !== 2) { T('[M] ' + name, false, 'anchor found ' + (SRC.split(from).length - 1) + ' times'); return; }
@@ -343,6 +365,8 @@ mut('the second factor on top of the slope', ': cfg.highLoss;', ': k * cfg.highL
 mut('the curve before the rush (the undoubled line bent, then doubled)', 'd0 = bend(cfg, cur | 0, l.d0, conv || flag === 2);', 'd0 = Math.round((l.rush || 1) * bend(cfg, cur | 0, Math.round(l.d0 / (l.rush || 1)), conv || flag === 2)) || 0;', (M) => onOff(M).length);
 mut('the curve before the catch-up (only the plain part bent)', 'd0 = bend(cfg, cur | 0, l.d0, conv || flag === 2);', 'cu = plan ? plan.catchUp | 0 : 0, d0 = bend(cfg, cur | 0, l.d0 - cu, conv || flag === 2) + cu;', (M) => roundIt(M).length);
 mut('a number out of range taken as it is', "if (!(loss > 0 && loss <= 1)) return off('TOP_CURVE_LOSS: not over 0, up to 1');", '', (M) => numOff(M).length);
+mut('the loss factor of season 0 whatever the number', '1 - (1 - cfg.loss) * t', '1 - 0.4 * t', (M) => liveOff(M));
+mut('... in the random tables', '1 - (1 - cfg.loss) * t', '1 - 0.4 * t', (M) => onOff(M, LIVES, 1500).length);
 // the wiring: a copy of validate.js with one line changed
 function vmut(name, from, to, red) {
   const f = path.join(H.ROOT, '.mutant-top-curve-' + process.pid + '.js'); let is = false, why = '';
