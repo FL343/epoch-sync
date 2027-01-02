@@ -264,7 +264,7 @@ jobs:
           TOP_CURVE: '1'
           TOP_CURVE_FROM: '8000'
           TOP_CURVE_TO: '9999'
-          TOP_CURVE_LOSS: '0.6'
+          TOP_CURVE_LOSS: '1'
           # O778 (companion KNIFE_O778_LEAVER_EASE_PLAN; the user 2026-11-29 "push it, check it, then switch it on", and his nod
           #   for this line in the rules-073 session): the leaves eased -- the XP table (from 30 events: <= 10% no discount, 10-20%
           #   x0.75, more x0.5; the old one from 20: <= 5% none, 5-15% x0.5, more x0.3) and the ranked leave ladder (the 1st leave = his tier's last place + 10,
